@@ -156,6 +156,11 @@ object WindowCompositor {
             }
         }
 
+        // 5) 设置对话框（模态覆盖内容区；操作态下由设置按钮打开）
+        if (operate && entry.settingsOpen && declarative.frame == moe.lolosia.keelxr.api.WindowFrame.BASELINE) {
+            WindowSettingsCompositor.append(out, manager, entry, colors)
+        }
+
         return DisplayList(
             width = layout.surfaceWidth,
             height = layout.surfaceHeight,

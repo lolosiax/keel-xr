@@ -65,6 +65,11 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
         if (lastActiveKey == key) lastActiveKey = null
     }
 
+    /** 设置对话框当前归属窗口（模态，全局唯一）；null 表示未打开。 */
+    private fun settingsOwner(): WindowEntry? = entries.firstOrNull { it.settingsOpen }
+
+    fun isSettingsModalOpen(): Boolean = settingsOwner() != null
+
     fun setTheme(value: VrcTheme) {
         theme = value
     }
@@ -101,6 +106,7 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
             entry.stripHover = false
             entry.stripHideSinceMs = -1L
             entry.adjusterLitUntilMs = -1L
+            entry.hoveredSettings = null
             if (!enabled) {
                 entry.axesEnabled = false
                 entry.settingsOpen = false
@@ -143,11 +149,11 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
         return true
     }
 
-    /** 只读态冻结：内容事件与键盘只在操作模式且为激活窗口时路由。 */
+    /** 只读态冻结：内容事件与键盘只在操作模式、非设置模态且为激活窗口时路由。 */
     fun canRouteContent(windowKey: String): Boolean =
-        operateMode && entries.any { it.key == windowKey && it.visible }
+        operateMode && !isSettingsModalOpen() && entries.any { it.key == windowKey && it.visible }
 
-    fun keyboardTargetKey(): String? = if (operateMode) activeKey else null
+    fun keyboardTargetKey(): String? = if (operateMode && !isSettingsModalOpen()) activeKey else null
 
     // ------------------------------------------------------------------ 每帧计时推进
 
@@ -204,12 +210,28 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
     /** 指针悬停在某窗口上（归一化坐标 0..1，表面左上原点）；windowKey=null 或负坐标表示离开全部窗口。 */
     fun onPointerMove(windowKey: String?, normX: Float, normY: Float, nowMs: Long): WindowPointerAction {
         if (windowKey == null || normX < 0f || normY < 0f) {
-            for (entry in entries) leavePointer(entry, nowMs)
+            for (entry in entries) {
+                leavePointer(entry, nowMs)
+                entry.hoveredSettings = null
+            }
             return WindowPointerAction.IGNORE
         }
         val entry = window(windowKey) ?: return WindowPointerAction.IGNORE
         if (!entry.visible) return WindowPointerAction.IGNORE
         if (!operateMode) return WindowPointerAction.IGNORE
+        val owner = settingsOwner()
+        if (owner != null) {
+            if (owner.key != windowKey) {
+                owner.hoveredSettings = null
+                return WindowPointerAction.IGNORE
+            }
+            val modalLayout = entry.layout()
+            val sx = normX * modalLayout.surfaceWidth
+            val sy = normY * modalLayout.surfaceHeight
+            val settings = WindowSettingsLayout.compute(entry, this)
+            entry.hoveredSettings = settings.hit(sx, sy)?.first
+            return WindowPointerAction.IGNORE
+        }
         val layout = entry.layout()
         val x = normX * layout.surfaceWidth
         val y = normY * layout.surfaceHeight
@@ -239,6 +261,22 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
         val entry = windowKey?.let { window(it) } ?: return WindowPointerAction.IGNORE
         if (!entry.visible) return WindowPointerAction.IGNORE
         if (!operateMode) return WindowPointerAction.IGNORE
+        val modalOwner = settingsOwner()
+        if (modalOwner != null) {
+            if (modalOwner.key != windowKey) return WindowPointerAction.IGNORE
+            val modalLayout = entry.layout()
+            val sx = normX * modalLayout.surfaceWidth
+            val sy = normY * modalLayout.surfaceHeight
+            val settings = WindowSettingsLayout.compute(entry, this)
+            val settingsHit = settings.hit(sx, sy)
+            entry.hoveredSettings = settingsHit?.first
+            if (settingsHit != null) {
+                activateInternal(entry.key, nowMs, WindowEventSource.USER)
+                applySettingsAction(entry, settingsHit.first, settingsHit.second, nowMs)
+                return WindowPointerAction.CHROME
+            }
+            return WindowPointerAction.IGNORE
+        }
         val layout = entry.layout()
         val x = normX * layout.surfaceWidth
         val y = normY * layout.surfaceHeight
@@ -304,6 +342,10 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
     }
 
     fun onPointerUp(windowKey: String?, normX: Float, normY: Float, nowMs: Long): WindowPointerAction {
+        val modalOwner = settingsOwner()
+        if (modalOwner != null) {
+            return if (windowKey == modalOwner.key) WindowPointerAction.CHROME else WindowPointerAction.IGNORE
+        }
         if (blankDown) {
             blankDown = false
             if (operateMode) setOperateMode(false, nowMs, WindowEventSource.USER)
@@ -337,13 +379,13 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
 
     /** 指针在全部窗口之外按下（控制器射线未命中任何窗口）；操作态下抬起即退出操作模式。 */
     fun onOutsidePointerDown(nowMs: Long): WindowPointerAction {
-        if (!operateMode) return WindowPointerAction.IGNORE
+        if (!operateMode || isSettingsModalOpen()) return WindowPointerAction.IGNORE
         blankDown = true
         return WindowPointerAction.BLANK
     }
 
     fun onOutsidePointerUp(nowMs: Long): WindowPointerAction {
-        if (!blankDown) return WindowPointerAction.IGNORE
+        if (!blankDown || isSettingsModalOpen()) return WindowPointerAction.IGNORE
         blankDown = false
         if (operateMode) setOperateMode(false, nowMs, WindowEventSource.USER)
         return WindowPointerAction.BLANK
@@ -373,10 +415,35 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
 
     fun setFollowSettings(key: String, settings: FollowSettings, nowMs: Long, source: WindowEventSource = WindowEventSource.SETTINGS): Boolean {
         val entry = window(key) ?: return false
+        if (entry.locked) return false
         if (entry.follow == settings) return false
         entry.follow = settings
         emit(WindowEventType.FOLLOW_SETTINGS_CHANGED, entry, source)
         pendingEffects += poseEffect(entry)
+        return true
+    }
+
+    /** 物理宽度（dpi=1 时的卡片宽度，米）；设置对话框精确输入。锁定时禁用。 */
+    fun setWidthMetersAtDpi1(key: String, value: Float, nowMs: Long, source: WindowEventSource = WindowEventSource.SETTINGS): Boolean {
+        val entry = window(key) ?: return false
+        if (entry.locked) return false
+        val clamped = ((value.coerceIn(0.2f, 3.0f) * 100f).roundToInt() / 100f)
+        if (clamped == entry.widthMetersAtDpi1) return false
+        entry.widthMetersAtDpi1 = clamped
+        refreshLodMetrics(entry)
+        pendingEffects += geometryEffect(entry)
+        emit(WindowEventType.SIZE_CHANGED, entry, source)
+        return true
+    }
+
+    /** 覆盖分辨率分档（null = 自动按张角）；供设置对话框或插件强制低/中/高。 */
+    fun setLodOverride(key: String, tier: LodTier?, nowMs: Long, source: WindowEventSource = WindowEventSource.SETTINGS): Boolean {
+        val entry = window(key) ?: return false
+        if (entry.forceLodTierOverride == tier) return false
+        entry.forceLodTierOverride = tier
+        refreshLodMetrics(entry)
+        pendingEffects += lodEffect(entry)
+        emit(WindowEventType.LOD_CHANGED, entry, source)
         return true
     }
 
@@ -481,6 +548,19 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
             h = h * 31 + entry.placement.hashCode()
             h = h * 31 + entry.lodTier.ordinal
             h = h * 31 + if (entry.drag is WindowDrag.Dpi) 1 else 0
+            h = h * 31 + autoExpandToolbar.hashCode()
+            h = h * 31 + entry.settingsOpen.hashCode()
+            h = h * 31 + (entry.hoveredSettings?.ordinal ?: -1)
+            h = h * 31 + (entry.forceLodTierOverride?.ordinal ?: -1)
+            h = h * 31 + (entry.widthMetersAtDpi1 * 100f).roundToInt()
+            h = h * 31 + entry.follow.hashCode()
+            h = h * 31 + (entry.pose.azimuthDeg * 100f).roundToInt()
+            h = h * 31 + (entry.pose.radiusMeters * 1000f).roundToInt()
+            h = h * 31 + (entry.pose.heightMeters * 1000f).roundToInt()
+            h = h * 31 + (entry.pose.localYawDeg * 10f).roundToInt()
+            h = h * 31 + (entry.pose.localPitchDeg * 10f).roundToInt()
+            h = h * 31 + (entry.pose.localRollDeg * 10f).roundToInt()
+            h = h * 31 + entry.lodAngularDeg.roundToInt()
         }
         return h
     }
@@ -501,6 +581,7 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
         entry.tooltipText = null
         entry.tooltipButton = null
         entry.pressedButton = null
+        entry.hoveredSettings = null
         if (entry.stripHover) {
             entry.stripHover = false
             entry.stripHideSinceMs = nowMs
@@ -552,9 +633,177 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
                     setPlacementInternal(entry, WindowPlacementMode.WORLD, WindowEventSource.USER)
                 }
             }
-            WindowChromeButton.SETTINGS -> entry.settingsOpen = !entry.settingsOpen
+            WindowChromeButton.SETTINGS -> {
+                if (!entry.settingsOpen) {
+                    for (other in entries) {
+                        other.settingsOpen = false
+                        other.hoveredSettings = null
+                    }
+                    entry.settingsOpen = true
+                    entry.hoveredSettings = null
+                    entry.stripHover = false
+                    entry.stripHideSinceMs = -1L
+                } else {
+                    entry.settingsOpen = false
+                    entry.hoveredSettings = null
+                }
+            }
             WindowChromeButton.MOVE -> Unit
         }
+    }
+
+    // ---- 设置对话框动作（设计文档 §6.7） ----
+
+    private fun applySettingsAction(entry: WindowEntry, id: WindowSettingsId, part: Int, nowMs: Long) {
+        val settings = WindowSettingsLayout.compute(entry, this)
+        val item = settings.item(id) ?: return
+        if (!item.enabled) return
+        val sign = if (part == 2) 1f else -1f
+        val source = WindowEventSource.SETTINGS
+        when (id) {
+            WindowSettingsId.SHOW_TITLE -> setShowTitleInReadOnly(!showTitleInReadOnly)
+            WindowSettingsId.AUTO_EXPAND -> setAutoExpandToolbar(!autoExpandToolbar)
+            WindowSettingsId.PLACEMENT -> setPlacementInternal(
+                entry,
+                if (entry.placement == WindowPlacementMode.WORLD) WindowPlacementMode.FOLLOW_HEAD else WindowPlacementMode.WORLD,
+                source,
+            )
+            WindowSettingsId.KEEP_HORIZON -> setFollowSettings(
+                entry.key,
+                entry.follow.copy(keepHorizon = !entry.follow.keepHorizon),
+                nowMs,
+                source,
+            )
+            WindowSettingsId.CURVED -> setFollowSettings(
+                entry.key,
+                entry.follow.copy(curvedSurface = !entry.follow.curvedSurface),
+                nowMs,
+                source,
+            )
+            WindowSettingsId.CURVE_RADIUS -> setFollowSettings(
+                entry.key,
+                entry.follow.copy(
+                    curveRadius = (((entry.follow.curveRadius + sign * 0.5f).coerceIn(2f, 12f)) * 2f).roundToInt() / 2f,
+                ),
+                nowMs,
+                source,
+            )
+            WindowSettingsId.FOLLOW_DISTANCE -> setFollowSettings(
+                entry.key,
+                entry.follow.copy(
+                    distance = (((entry.follow.distance + sign * 0.1f).coerceIn(0.5f, 3f)) * 100f).roundToInt() / 100f,
+                ),
+                nowMs,
+                source,
+            )
+            WindowSettingsId.POS_X, WindowSettingsId.POS_Y, WindowSettingsId.POS_Z -> {
+                val world = entry.pose.toWorldTransform()
+                val step = 0.05f * sign
+                val next = when (id) {
+                    WindowSettingsId.POS_X -> entry.pose.withWorldPosition(world.x + step, world.y, world.z)
+                    WindowSettingsId.POS_Y -> entry.pose.withWorldPosition(world.x, world.y + step, world.z)
+                    else -> entry.pose.withWorldPosition(world.x, world.y, world.z + step)
+                }
+                setPose(entry.key, next, nowMs, source)
+            }
+            WindowSettingsId.ROT_YAW, WindowSettingsId.ROT_PITCH, WindowSettingsId.ROT_ROLL -> {
+                val step = 5f * sign
+                val next = when (id) {
+                    WindowSettingsId.ROT_YAW -> entry.pose.copy(localYawDeg = normalizeAngleDeg(entry.pose.localYawDeg + step))
+                    WindowSettingsId.ROT_PITCH -> entry.pose.copy(localPitchDeg = normalizeAngleDeg(entry.pose.localPitchDeg + step))
+                    else -> entry.pose.copy(localRollDeg = normalizeAngleDeg(entry.pose.localRollDeg + step))
+                }
+                setPose(entry.key, next, nowMs, source)
+            }
+            WindowSettingsId.LOGICAL_WIDTH -> setLogicalSize(
+                entry.key,
+                entry.logicalWidthDp + 40f * sign,
+                entry.logicalHeightDp,
+                nowMs,
+                source,
+            )
+            WindowSettingsId.LOGICAL_HEIGHT -> setLogicalSize(
+                entry.key,
+                entry.logicalWidthDp,
+                entry.logicalHeightDp + 40f * sign,
+                nowMs,
+                source,
+            )
+            WindowSettingsId.WIDTH_METERS -> setWidthMetersAtDpi1(entry.key, entry.widthMetersAtDpi1 + 0.05f * sign, nowMs, source)
+            WindowSettingsId.DPI -> setDpi(entry.key, entry.dpi + 0.05f * sign, nowMs, source)
+            WindowSettingsId.LOD_TIER -> {
+                val next = when (entry.forceLodTierOverride) {
+                    null -> LodTier.LOW
+                    LodTier.LOW -> LodTier.MEDIUM
+                    LodTier.MEDIUM -> LodTier.HIGH
+                    LodTier.HIGH -> null
+                }
+                setLodOverride(entry.key, next, nowMs, source)
+            }
+            WindowSettingsId.RESET -> resetToDefaults(entry, nowMs)
+            WindowSettingsId.CLOSE -> {
+                entry.settingsOpen = false
+                entry.hoveredSettings = null
+            }
+        }
+    }
+
+    /** 重置该窗口的位姿、旋转、放置/跟随、尺寸、DPI、物理宽度与分档覆盖到声明默认值。 */
+    private fun resetToDefaults(entry: WindowEntry, nowMs: Long) {
+        if (entry.locked) return
+        val decl = entry.declaration
+        val source = WindowEventSource.SETTINGS
+        var poseChanged = false
+        var rotationChanged = false
+        if (entry.pose != entry.initialPose) {
+            rotationChanged = entry.pose.localYawDeg != entry.initialPose.localYawDeg ||
+                entry.pose.localPitchDeg != entry.initialPose.localPitchDeg ||
+                entry.pose.localRollDeg != entry.initialPose.localRollDeg
+            entry.pose = entry.initialPose
+            poseChanged = true
+        }
+        var placementChanged = false
+        if (entry.placement != decl.placement) {
+            entry.placement = decl.placement
+            placementChanged = true
+            poseChanged = true
+        }
+        var followChanged = false
+        if (entry.follow != decl.follow) {
+            entry.follow = decl.follow
+            followChanged = true
+            poseChanged = true
+        }
+        val sizeChanged = entry.logicalWidthDp != decl.logicalSizePx.widthDp ||
+            entry.logicalHeightDp != decl.logicalSizePx.heightDp ||
+            entry.widthMetersAtDpi1 != decl.widthMetersAtDpi1
+        if (sizeChanged) {
+            entry.logicalWidthDp = decl.logicalSizePx.widthDp
+            entry.logicalHeightDp = decl.logicalSizePx.heightDp
+            entry.widthMetersAtDpi1 = decl.widthMetersAtDpi1
+        }
+        val dpiChanged = entry.dpi != decl.dpi
+        if (dpiChanged) entry.dpi = decl.dpi
+        val lodChanged = entry.forceLodTierOverride != null
+        if (lodChanged) entry.forceLodTierOverride = null
+
+        refreshLodMetrics(entry)
+        if (poseChanged) pendingEffects += poseEffect(entry)
+        if (sizeChanged || dpiChanged) pendingEffects += geometryEffect(entry)
+        if (sizeChanged || dpiChanged || lodChanged) pendingEffects += lodEffect(entry)
+        if (rotationChanged) emit(WindowEventType.ROTATION_CHANGED, entry, source)
+        if (poseChanged) emit(WindowEventType.POSITION_CHANGED, entry, source)
+        if (placementChanged) emit(WindowEventType.PLACEMENT_MODE_CHANGED, entry, source)
+        if (followChanged) emit(WindowEventType.FOLLOW_SETTINGS_CHANGED, entry, source)
+        if (sizeChanged) emit(WindowEventType.SIZE_CHANGED, entry, source)
+        if (dpiChanged) emit(WindowEventType.DPI_CHANGED, entry, source)
+        if (lodChanged) emit(WindowEventType.LOD_CHANGED, entry, source)
+    }
+
+    private fun normalizeAngleDeg(value: Float): Float {
+        var v = (value + 180f) % 360f
+        if (v < 0f) v += 360f
+        return v - 180f
     }
 
     private fun setPlacementInternal(entry: WindowEntry, mode: WindowPlacementMode, source: WindowEventSource): Boolean {
@@ -733,7 +982,7 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
 
     private fun refreshLodMetrics(entry: WindowEntry) {
         val config = entry.lod.config
-        val forced = config.forceTier
+        val forced = entry.forceLodTierOverride ?: config.forceTier
         val effectiveTier = when {
             !config.enabled -> LodTier.HIGH
             forced != null -> forced
@@ -757,7 +1006,7 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
             cardWidthDp = layout.cardWidth,
             cardHeightDp = layout.cardHeight,
             dpi = entry.dpi,
-            widthMetersAtDpi1 = entry.declaration.widthMetersAtDpi1,
+            widthMetersAtDpi1 = entry.widthMetersAtDpi1,
         )
     }
 
@@ -777,13 +1026,13 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
             worldTransform = entry.pose.toWorldTransform(),
             logicalSize = WindowSize(entry.logicalWidthDp, entry.logicalHeightDp),
             dpi = entry.dpi,
-            widthMeters = WindowLodMath.physicalWidthMeters(entry.declaration.widthMetersAtDpi1, entry.dpi),
+            widthMeters = WindowLodMath.physicalWidthMeters(entry.widthMetersAtDpi1, entry.dpi),
             lod = WindowLodState(
                 tier = entry.lodTier,
                 texWidth = entry.lodTexWidth,
                 texHeight = entry.lodTexHeight,
                 angularDeg = entry.lodAngularDeg,
-                auto = config.enabled && config.forceTier == null,
+                auto = config.enabled && config.forceTier == null && entry.forceLodTierOverride == null,
             ),
             follow = entry.follow,
             capabilities = entry.capabilities,

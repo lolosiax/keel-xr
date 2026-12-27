@@ -30,8 +30,13 @@ class WindowEntry(
     var follow: FollowSettings = declaration.follow
     var capabilities: WindowCapabilities = declaration.capabilities
     var pose: WindowPose = initialPose
+    val initialPose: WindowPose = initialPose
+    var widthMetersAtDpi1: Float = declaration.widthMetersAtDpi1
     var axesEnabled: Boolean = false
     var settingsOpen: Boolean = false
+    var hoveredSettings: WindowSettingsId? = null
+    /** 设置里选择的分档覆盖（null = 自动按张角）；与声明里的 forceTier 共同生效。 */
+    var forceLodTierOverride: LodTier? = null
 
     // 悬停 / 提示 / 工具栏计时状态
     var expandedToolbar: Boolean = false

@@ -241,6 +241,7 @@ private fun renderWindowPreview(outDir: File) {
         locked: Boolean = false,
         hoverButton: WindowChromeButton? = null,
         expandToolbar: Boolean = false,
+        settingsOpen: Boolean = false,
         titleReadOnly: Boolean = true,
         declaration: WindowDeclaration = WindowDeclaration(
             key = key,
@@ -258,6 +259,7 @@ private fun renderWindowPreview(outDir: File) {
         if (locked) entry.locked = true
         manager.setOperateMode(operate, 0L)
         if (operate && active) manager.setActiveWindow(entry.key, 1L)
+        if (operate && settingsOpen) entry.settingsOpen = true
         var nowMs = 100L
         if (hoverButton != null) {
             val rect = layout.buttonRect(hoverButton)
@@ -314,9 +316,15 @@ private fun renderWindowPreview(outDir: File) {
         ),
         renderWindow("暗色主题 · 夜蓝云母", VrcColorSchemePresets.VrcBlueBlack, operate = true, active = true),
     )
+    val settingsTiles = listOf(
+        renderWindow("设置对话框 · 浅色", VrcColorSchemePresets.BlueWhite, operate = true, active = true, settingsOpen = true),
+        renderWindow("设置对话框 · 暗色", VrcColorSchemePresets.VrcBlueBlack, operate = true, active = true, settingsOpen = true),
+    )
     writeSheet(File(outDir, "window-states.png"), windowTiles, maxRowWidth = 2700)
+    writeSheet(File(outDir, "window-settings.png"), settingsTiles, maxRowWidth = 1400)
     ImageIO.write(windowTiles[0].second, "png", File(outDir, "window-operate.png"))
     ImageIO.write(windowTiles[4].second, "png", File(outDir, "window-readonly.png"))
+    ImageIO.write(settingsTiles[0].second, "png", File(outDir, "window-settings-open.png"))
 }
 
 private fun writeSheet(

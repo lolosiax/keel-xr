@@ -1,6 +1,6 @@
 # keel-xr 可操作窗口系统设计（OpenVR Window System）
 
-> 状态：P0 基准实现、P1 轮盘与 X 键接线、P2 系统级 3D Surface 与坐标轴 Gizmo 已落地（2026-12-27，布局以 `doc/mockups/window-chrome-mockup.html` 最终确认稿为准）；设置对话框 UI、弧面贴合、自定义边框等留待后续。
+> 状态：P0 基准实现、P1 轮盘与 X 键接线/设置对话框、P2 系统级 3D Surface 与坐标轴 Gizmo 已落地（2026-12-27，布局以 `doc/mockups/window-chrome-mockup.html` 最终确认稿为准）；弧面贴合、自定义边框、设置持久化等留待后续。
 > 关联：[keel-xr-ui-design.md](keel-xr-ui-design.md)（视觉、双目/背景采样、响应式）、[ovr-mock-test-engine.md](ovr-mock-test-engine.md)（测试引擎）、[路线图与待办.md](路线图与待办.md)。
 > 适用模块：`keel-xr-api`（契约）、`keel-xr-ui`（窗口状态机、基准边框绘制与交互）、`keel-xr-openvr`（多 Overlay 宿主、位姿、射线与键盘路由）、`ovr-mock-plugin`（调试与自动化验证）、`keel-plugin-xr-ui`（示例与回归）。
 
@@ -462,8 +462,8 @@ data class WheelDeclaration(
   - `keel-xr-ui` 窗口状态机与基准边框：操作/只读态（只藏控件不改内容尺寸）、唯一激活窗口、空白点击退出、胶囊默认 3 按钮（锁定/长胶囊移动/关闭）、悬浮操作条 1s 自动展开独立扩展工具栏（不推动默认栏）、右下缩放、纵向 DPI（0.5~2.0 步进 0.05，默认 0.34 半透明、悬浮亮起 2.6s）、锁定隐藏 DPI/缩放并禁移动/坐标轴、tooltip 1s、极坐标移动（方位角/半径）、`WindowLodEvaluator`（张角公式、±15% 回差、120ms/600ms 驻留、10Hz 节流）；
   - `keel-xr-openvr` 多 Overlay 窗口宿主（每窗口独立纹理/位姿/键盘、世界极坐标与跟随视线切换、射线拾取按近优先、按下锁定允许越界拖拽、`keel_xr_window_measure` 张角测量、LOD/DPI 纹理重建、事件带窗口 key）；
   - `ovr-mock-plugin` 新增 `/operate` 注入与 `keel_xr_mock_take_operate_request`；插件事件日志；JVM 单测覆盖状态机/锁定门控/尺寸与 DPI 夹取/LOD 阈值与迟滞/极坐标/tooltip 计时/合成裁剪；JVM 预览新增 `window-states.png`（操作/活跃/tooltip/展开/锁定/只读/竖屏/暗色）；
-  - 已在 mock 端到端验证：双窗口渲染、锁定/解锁、空白点击退出、`/operate` 进入、展开工具栏、tooltip、缩放、DPI、极坐标移动、放置模式切换、双窗口激活切换与仅激活窗口键盘输入、LOD 升/降档；设置对话框 UI、轮盘、3D 坐标轴、只读标题开关 UI 留待 P1/P2。
-- **P1**：设置对话框（含 LOD/DPI/变换精确输入）、跟随/世界切换与 `keepHorizon`、平滑跟随、完整工具栏展开、激活高亮、键盘/IME 只给激活窗口、只读态标题开关；**轮盘系统 P1 闭环**——已落地（2026-12-27）：
+  - 已在 mock 端到端验证：双窗口渲染、锁定/解锁、空白点击退出、`/operate` 进入、展开工具栏、tooltip、缩放、DPI、极坐标移动、放置模式切换、双窗口激活切换与仅激活窗口键盘输入、LOD 升/降档。
+- **P1**：**设置对话框 UI**——已落地（2026-12-27）：`WindowSettingsId`/`WindowSettingsStyle`/`WindowSettingsItem`/`WindowSettingsLayout`（380dp 居中两列卡片，显示/跟随/变换/尺寸与密度/分辨率分档 + 重置/关闭）、`WindowSettingsCompositor`（云母卡片、开关/步进器/循环切换/动作按钮、悬停高亮）、`WindowManager` 设置模态（打开期间阻挡其他窗口内容、键盘与空白退出；锁定或能力关闭时几何/DPI/跟随/重置字段禁用，展示型开关仍可改）、`setWidthMetersAtDpi1`/`setLodOverride`/`PositionChanged`+`RotationChanged` 精确步进与 `resetToDefaults`；`WindowSettingsTest` 与预览 `window-settings.png`/`window-settings-open.png`；其余 P1 项（平滑跟随、完整工具栏展开自动逻辑、激活高亮、键盘/IME 只给激活窗口、只读态标题/自动展开/轮盘显隐设置入口、设置持久化）继续；**轮盘系统 P1 闭环**——已落地（2026-12-27）：
   - `keel-xr-api`：`WheelHostMode`/`WheelSector`/`WheelSlot`/`WheelDeclaration`/`WheelEvent`（Opened/Closed/Hover/SlotSelected/Cancel/OperateToggle/DeclarationUpdated，CBOR）与 `WheelContractTest`；
   - `keel-xr-ui`：`wheel/` 包 `WheelDefaults`/`WheelGeometry`/`WheelRegistry`（系统内置右扇区 `wheel.operate`、扇区冲突拒绝与自动分配、隐藏不占位/禁用不可触发）/`WheelManager`（轮盘键按住展开/松开触发、X 键确认与操作模式退出、指针悬停与点击、按扇区注入选择、EXTERNAL 事件流与默认 UI 隐藏、触觉 tick）/`WheelIcons`/`WheelCompositor`（浅色云母主题圆盘与方向卡片、悬停高亮与操作提示）；`WheelSystemTest` 覆盖排序/冲突/显隐/选择/外置事件/合成；JVM 预览新增 `wheel-states.png`、`wheel-open.png`；
   - `keel-xr-openvr`：C ABI 3 新增 `KEEL_XR_UI_EVENT_WHEEL_KEY(11)/WHEEL_X(12)/WHEEL_CANCEL(13)/WHEEL_SELECT(14)` 与 `keel_xr_ui_set_wheel_active`；`action_priority` 按手提权（`/actions/keelxr/in/Wheel` 左 X、`/actions/keelxr/in/Confirm` 右 A，自动生成临时 action 清单；旧运行时回退菜单键/A 键）；轮盘复用多窗口宿主作为跟随头显的独立 Overlay，关闭即注销；
