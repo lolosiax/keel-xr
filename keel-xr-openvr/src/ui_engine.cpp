@@ -21,6 +21,7 @@
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -160,49 +161,24 @@ private:
 /** Direct2D 离屏渲染目标；纹理带 Mip 链并在每次提交前 GenerateMips。 */
 class D2dSurface {
 public:
-    /** width/height 为逻辑尺寸；stereo=true 时纹理宽加倍（左右眼各半，SBS 平行）。 */
-    bool Init(uint32_t width, uint32_t height, bool stereo, std::string& error) {
-        width_ = std::max(1u, width);
-        height_ = std::max(1u, height);
+    /**
+     * width/height 为逻辑尺寸（dp）；scale = dpi × LOD 倍率，决定栅格像素与 D2D DPI；
+     * stereo=true 时纹理宽加倍（左右眼各半，SBS 平行）。
+     */
+    bool Init(uint32_t width_dp, uint32_t height_dp, float scale, bool stereo, std::string& error) {
+        width_ = std::max(1u, width_dp);
+        height_ = std::max(1u, height_dp);
         stereo_ = stereo;
-        texture_width_ = stereo_ ? width_ * 2 : width_;
+        scale_ = std::clamp(scale, 0.05f, 8.0f);
+        per_eye_width_ = std::max(1u, static_cast<uint32_t>(std::lround(width_ * scale_)));
+        per_eye_height_ = std::max(1u, static_cast<uint32_t>(std::lround(height_ * scale_)));
+        texture_width_ = stereo_ ? per_eye_width_ * 2 : per_eye_width_;
         D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
         HRESULT hr = D3D11CreateDevice(
             nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels,
             static_cast<UINT>(std::size(levels)), D3D11_SDK_VERSION, &device_, nullptr, &d3d_ctx_);
         if (FAILED(hr) || device_ == nullptr || d3d_ctx_ == nullptr) {
             error = "创建 D3D11 设备失败";
-            return false;
-        }
-
-        // 渲染目标必须单 Mip（D2D 只能包单 Mip 纹理）；提交纹理单独建完整 Mip 链并 GenerateMips
-        D3D11_TEXTURE2D_DESC desc = {};
-        desc.Width = texture_width_;
-        desc.Height = height_;
-        desc.MipLevels = 1;
-        desc.ArraySize = 1;
-        desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-        desc.SampleDesc.Count = 1;
-        desc.Usage = D3D11_USAGE_DEFAULT;
-        desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-        desc.MiscFlags = 0;
-        hr = device_->CreateTexture2D(&desc, nullptr, &texture_);
-        if (FAILED(hr) || texture_ == nullptr) {
-            error = "创建 Overlay 渲染纹理失败";
-            return false;
-        }
-        D3D11_TEXTURE2D_DESC submit_desc = desc;
-        submit_desc.MipLevels = 0;
-        submit_desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
-        submit_desc.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
-        hr = device_->CreateTexture2D(&submit_desc, nullptr, &submit_texture_);
-        if (FAILED(hr) || submit_texture_ == nullptr) {
-            error = "创建 Overlay 提交纹理失败";
-            return false;
-        }
-        hr = device_->CreateShaderResourceView(submit_texture_.Get(), nullptr, &submit_srv_);
-        if (FAILED(hr) || submit_srv_ == nullptr) {
-            error = "创建 Overlay SRV 失败";
             return false;
         }
 
@@ -228,7 +204,73 @@ public:
             error = "创建 Direct2D 上下文失败";
             return false;
         }
-        d2d_ctx_->SetDpi(96.0f, 96.0f);
+        hr = d2d_ctx_->CreateSolidColorBrush(D2D1::ColorF(D2D1::ColorF::Black), &solid_);
+        if (FAILED(hr)) {
+            error = "创建画刷失败";
+            return false;
+        }
+        hr = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), &dwrite_);
+        if (FAILED(hr) || dwrite_ == nullptr) {
+            error = "创建 DirectWrite 工厂失败";
+            return false;
+        }
+        return CreateTargets(error);
+    }
+
+    /** DPI / LOD / 逻辑尺寸变化时只重建纹理与位图目标，不重建设备。 */
+    bool Resize(uint32_t width_dp, uint32_t height_dp, float scale, std::string& error) {
+        const uint32_t w = std::max(1u, width_dp);
+        const uint32_t h = std::max(1u, height_dp);
+        const float s = std::clamp(scale, 0.05f, 8.0f);
+        if (w == width_ && h == height_ && std::fabs(s - scale_) < 1e-4f && target_ != nullptr) return true;
+        width_ = w;
+        height_ = h;
+        scale_ = s;
+        per_eye_width_ = std::max(1u, static_cast<uint32_t>(std::lround(width_ * scale_)));
+        per_eye_height_ = std::max(1u, static_cast<uint32_t>(std::lround(height_ * scale_)));
+        texture_width_ = stereo_ ? per_eye_width_ * 2 : per_eye_width_;
+        if (d2d_ctx_ != nullptr) d2d_ctx_->SetTarget(nullptr);
+        clip_stack_.clear();
+        target_.Reset();
+        shadow_bitmap_.Reset();
+        submit_srv_.Reset();
+        submit_texture_.Reset();
+        texture_.Reset();
+        return CreateTargets(error);
+    }
+
+    bool CreateTargets(std::string& error) {
+        // 渲染目标必须单 Mip（D2D 只能包单 Mip 纹理）；提交纹理单独建完整 Mip 链并 GenerateMips
+        D3D11_TEXTURE2D_DESC desc = {};
+        desc.Width = texture_width_;
+        desc.Height = per_eye_height_;
+        desc.MipLevels = 1;
+        desc.ArraySize = 1;
+        desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        desc.SampleDesc.Count = 1;
+        desc.Usage = D3D11_USAGE_DEFAULT;
+        desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        desc.MiscFlags = 0;
+        HRESULT hr = device_->CreateTexture2D(&desc, nullptr, &texture_);
+        if (FAILED(hr) || texture_ == nullptr) {
+            error = "创建 Overlay 渲染纹理失败";
+            return false;
+        }
+        D3D11_TEXTURE2D_DESC submit_desc = desc;
+        submit_desc.MipLevels = 0;
+        submit_desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+        submit_desc.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
+        hr = device_->CreateTexture2D(&submit_desc, nullptr, &submit_texture_);
+        if (FAILED(hr) || submit_texture_ == nullptr) {
+            error = "创建 Overlay 提交纹理失败";
+            return false;
+        }
+        hr = device_->CreateShaderResourceView(submit_texture_.Get(), nullptr, &submit_srv_);
+        if (FAILED(hr) || submit_srv_ == nullptr) {
+            error = "创建 Overlay SRV 失败";
+            return false;
+        }
+        const float dpi = 96.0f * scale_;
         ComPtr<IDXGISurface> surface;
         hr = texture_->QueryInterface(__uuidof(IDXGISurface), reinterpret_cast<void**>(surface.GetAddressOf()));
         if (FAILED(hr) || surface == nullptr) {
@@ -244,25 +286,17 @@ public:
         D2D1_BITMAP_PROPERTIES1 bitmap_props = D2D1::BitmapProperties1(
             D2D1_BITMAP_OPTIONS_TARGET,
             D2D1::PixelFormat(DXGI_FORMAT_R8G8B8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
-            96.0f, 96.0f);
+            dpi, dpi);
         hr = d2d_ctx_->CreateBitmapFromDxgiSurface(surface.Get(), &bitmap_props, &target_);
         if (FAILED(hr) || target_ == nullptr) {
             error = "创建 Direct2D 位图目标失败";
             return false;
         }
+        d2d_ctx_->SetDpi(dpi, dpi);
         d2d_ctx_->SetTarget(target_.Get());
         d2d_ctx_->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         d2d_ctx_->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-        hr = d2d_ctx_->CreateSolidColorBrush(D2D1::ColorF(D2D1::ColorF::Black), &solid_);
-        if (FAILED(hr)) {
-            error = "创建画刷失败";
-            return false;
-        }
-        hr = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), &dwrite_);
-        if (FAILED(hr) || dwrite_ == nullptr) {
-            error = "创建 DirectWrite 工厂失败";
-            return false;
-        }
+        shadow_bitmap_.Reset();
         return true;
     }
 
@@ -288,6 +322,8 @@ public:
     }
 
     ID3D11Texture2D* texture() const { return submit_texture_.Get(); }
+    uint32_t per_eye_width_px() const { return per_eye_width_; }
+    uint32_t per_eye_height_px() const { return per_eye_height_; }
 
     void Render(const std::vector<uint8_t>& bytes, std::string& error) {
         if (!d2d_ctx_ || !solid_) {
@@ -314,7 +350,7 @@ public:
             error = "DisplayList 头无效";
             return;
         }
-        const float logical_width = width;
+        const float logical_width = static_cast<float>(width_);
 
         d2d_ctx_->BeginDraw();
         d2d_ctx_->SetTransform(D2D1::Matrix3x2F::Identity());
@@ -475,10 +511,12 @@ private:
 
     bool EnsureShadowBitmap() {
         if (shadow_bitmap_) return true;
+        const float dpi = 96.0f * scale_;
         const D2D1_BITMAP_PROPERTIES1 props = D2D1::BitmapProperties1(
             D2D1_BITMAP_OPTIONS_TARGET,
-            D2D1::PixelFormat(DXGI_FORMAT_R8G8B8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f, 96.0f);
-        return SUCCEEDED(d2d_ctx_->CreateBitmap(D2D1::SizeU(width_, height_), nullptr, 0, &props, &shadow_bitmap_)) &&
+            D2D1::PixelFormat(DXGI_FORMAT_R8G8B8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), dpi, dpi);
+        return SUCCEEDED(d2d_ctx_->CreateBitmap(D2D1::SizeU(per_eye_width_, per_eye_height_), nullptr, 0, &props,
+                                                &shadow_bitmap_)) &&
                shadow_bitmap_ != nullptr;
     }
 
@@ -676,6 +714,9 @@ private:
     uint32_t width_ = 0;
     uint32_t height_ = 0;
     uint32_t texture_width_ = 0;
+    uint32_t per_eye_width_ = 0;
+    uint32_t per_eye_height_ = 0;
+    float scale_ = 1.0f;
     bool stereo_ = false;
     float current_offset_x_ = 0.0f;
     ComPtr<ID3D11Device> device_;
@@ -695,6 +736,7 @@ private:
     ComPtr<ID3D11ShaderResourceView> submit_srv_;
     std::unordered_map<int, ComPtr<IDWriteTextFormat>> formats_;
 };
+constexpr float kPi = 3.14159265358979323846f;
 
 struct UiEngine {
     std::mutex mutex;
@@ -705,24 +747,56 @@ struct UiEngine {
     int32_t init_result = KEEL_XR_E_INIT;
     std::string last_error;
 
-    std::vector<uint8_t> pending_bytes;
-    uint32_t pending_revision = 0;
-    bool pending_has = false;
+    std::deque<keel_xr_window_event> events;
 
-    std::deque<keel_xr_ui_event> events;
-
-    std::atomic<bool> show_request{false};
-    std::atomic<int32_t> visible_request{0};
-    /* 0 = 无请求，1 = 显示虚拟键盘，2 = 隐藏 */
-    std::atomic<int32_t> keyboard_request{0};
-    /* -1 = 无请求，1 = Dashboard，2 = HMD 跟随 */
-    std::atomic<int32_t> mode_request{-1};
-    std::atomic<float> mode_distance{0.0f};
-
-    std::string dump_path;
-    bool dump_requested = false;
-    bool dump_done = false;
+    std::deque<keel_xr_window_config> pending_registers;
+    std::vector<std::string> pending_unregisters;
+    struct PendingFrame {
+        std::vector<uint8_t> bytes;
+        uint32_t revision = 0;
+    };
+    std::unordered_map<std::string, PendingFrame> pending_frames;
+    struct PendingGeometry {
+        uint32_t surface_w = 0;
+        uint32_t surface_h = 0;
+        uint32_t card_w = 0;
+        uint32_t card_h = 0;
+        float dpi = 1.0f;
+        float width_meters_at_dpi1 = 0.9f;
+    };
+    std::unordered_map<std::string, PendingGeometry> pending_geometry;
+    std::unordered_map<std::string, float> pending_lod;
+    struct PendingPolar {
+        float azimuth_deg = 0.0f;
+        float radius = 1.6f;
+        float height = 1.15f;
+    };
+    std::unordered_map<std::string, PendingPolar> pending_polar;
+    struct PendingPlacement {
+        bool follow = false;
+        float distance = 1.6f;
+    };
+    std::unordered_map<std::string, PendingPlacement> pending_placement;
+    std::unordered_map<std::string, bool> pending_visible;
+    struct PendingKeyboard {
+        std::string key;
+        bool show = false;
+    };
+    std::deque<PendingKeyboard> pending_keyboards;
+    struct PendingDump {
+        std::string key;
+        std::string path;
+    };
+    std::deque<PendingDump> pending_dumps;
+    int dump_completed_count = 0;
     int32_t dump_result = KEEL_XR_OK;
+
+    struct Measure {
+        float distance_m = 0.0f;
+        float angular_deg = 0.0f;
+        bool valid = false;
+    };
+    std::unordered_map<std::string, Measure> measurements;
 };
 
 UiEngine& State() {
@@ -735,53 +809,208 @@ void SetError(UiEngine& engine, const std::string& message) {
     engine.last_error = message;
 }
 
-struct OverlaySession {
+void SetEventKey(keel_xr_window_event& out, const std::string& key) {
+    std::memset(out.key, 0, sizeof(out.key));
+    const size_t n = std::min(key.size(), sizeof(out.key) - 1);
+    if (n > 0) std::memcpy(out.key, key.data(), n);
+}
+
+void PushEvent(UiEngine& engine, const keel_xr_window_event& event) {
+    std::lock_guard<std::mutex> lock(engine.mutex);
+    if (static_cast<int>(engine.events.size()) >= kMaxEvents) engine.events.pop_front();
+    engine.events.push_back(event);
+}
+
+void PushPointerEvent(UiEngine& engine, uint32_t type, const std::string& key, float x, float y, int32_t button) {
+    keel_xr_window_event out = {};
+    out.type = type;
+    SetEventKey(out, key);
+    out.x = x;
+    out.y = y;
+    out.button = button;
+    PushEvent(engine, out);
+}
+
+vr::HmdMatrix34_t IdentityMat34() {
+    vr::HmdMatrix34_t m = {};
+    m.m[0][0] = 1.0f;
+    m.m[1][1] = 1.0f;
+    m.m[2][2] = 1.0f;
+    return m;
+}
+
+vr::HmdMatrix34_t MultiplyMat34(const vr::HmdMatrix34_t& a, const vr::HmdMatrix34_t& b) {
+    vr::HmdMatrix34_t out = {};
+    for (int col = 0; col < 3; ++col) {
+        for (int row = 0; row < 3; ++row) {
+            out.m[row][col] = a.m[row][0] * b.m[0][col] + a.m[row][1] * b.m[1][col] + a.m[row][2] * b.m[2][col];
+        }
+    }
+    for (int row = 0; row < 3; ++row) {
+        out.m[row][3] = a.m[row][0] * b.m[0][3] + a.m[row][1] * b.m[1][3] + a.m[row][2] * b.m[2][3] + a.m[row][3];
+    }
+    return out;
+}
+
+struct AnchorBase {
+    float x = 0.0f;
+    float y = 1.6f;
+    float z = 0.0f;
+    float forward_x = 0.0f;
+    float forward_z = -1.0f;
+    float right_x = 1.0f;
+    float right_z = 0.0f;
+};
+
+AnchorBase ComputeAnchorBase(vr::IVRSystem* system) {
+    AnchorBase base;
+    if (system == nullptr) return base;
+    vr::TrackedDevicePose_t poses[vr::k_unMaxTrackedDeviceCount] = {};
+    system->GetDeviceToAbsoluteTrackingPose(vr::TrackingUniverseStanding, 0.0f, poses,
+                                            vr::k_unMaxTrackedDeviceCount);
+    const vr::TrackedDevicePose_t& hmd = poses[vr::k_unTrackedDeviceIndex_Hmd];
+    if (!hmd.bPoseIsValid) return base;
+    const auto& m = hmd.mDeviceToAbsoluteTracking;
+    base.x = m.m[0][3];
+    base.y = m.m[1][3] > 0.2f ? m.m[1][3] : 1.6f;
+    base.z = m.m[2][3];
+    const float fx = -m.m[0][2];
+    const float fz = -m.m[2][2];
+    const float length = std::sqrt(fx * fx + fz * fz);
+    if (length > 1e-4f) {
+        base.forward_x = fx / length;
+        base.forward_z = fz / length;
+        base.right_x = -base.forward_z;
+        base.right_z = base.forward_x;
+    }
+    return base;
+}
+
+struct EngineWindow {
+    std::string key;
+    std::string title;
+    D2dSurface surface;
+    bool surface_ready = false;
+    uint32_t generation = 0;
     vr::IVROverlay* overlay = nullptr;
     vr::VROverlayHandle_t handle = vr::k_ulOverlayHandleInvalid;
-    uint32_t generation = 0;
-    bool is_dashboard = false;
-    bool keyboard_open = false;
-    std::string key;
-    uint32_t width_px = kDefaultWidth;
-    uint32_t height_px = kDefaultHeight;
-    bool world_anchor = false;
-    bool stereo = false;
-    float width_meters = 0.9f;
-    // 世界固定时为 Standing 空间绝对矩阵；否则为相对 HMD 的局部位姿
-    vr::HmdMatrix34_t local_transform = {};
-    // 自行射线拾取的状态（不开启 SteamVR 全局 laser mouse，避免抢占其它应用的手柄输入）
-    vr::TrackedDeviceIndex_t pointer_hand = vr::k_unTrackedDeviceIndexInvalid;
-    bool pointer_down = false;
-    bool pointer_inside = false;
-    float pointer_x = 0.0f;
-    float pointer_y = 0.0f;
 
-    bool Create(const keel_xr_ui_config& config, std::string& error) {
-        keel_xr_native_context native = {};
-        if (keel_xr_get_native_context(&native) != KEEL_XR_OK || native.vr_overlay == nullptr) {
-            error = "OpenVR 会话未启动（请先 keel_xr_session_start）";
+    uint32_t surface_w_dp = 1310;
+    uint32_t surface_h_dp = 766;
+    uint32_t card_w_dp = 1280;
+    uint32_t card_h_dp = 720;
+    float width_meters_at_dpi1 = 0.9f;
+    float dpi = 1.0f;
+    float lod_scale = 1.0f;
+    bool stereo = false;
+
+    bool follow_head = false;
+    float follow_distance = 1.6f;
+    float azimuth_rad = 0.0f;
+    float radius = 1.6f;
+    float height = 1.15f;
+    AnchorBase base;
+    vr::HmdMatrix34_t world_transform = {};
+    vr::HmdMatrix34_t local_transform = {};
+
+    bool visible = true;
+    bool auto_show = true;
+    bool has_frame = false;
+    std::vector<uint8_t> frame;
+    uint32_t revision = 0;
+    bool dirty = false;
+    bool keyboard_open = false;
+
+    float render_scale() const {
+        const float desired = std::max(0.05f, dpi * lod_scale);
+        const float max_w = static_cast<float>(std::max(1u, surface_w_dp));
+        const float max_h = static_cast<float>(std::max(1u, surface_h_dp));
+        const float cap = std::min(2560.0f / max_w, 1600.0f / max_h);
+        return std::max(0.05f, std::min(desired, cap));
+    }
+
+    float card_physical_width_meters() const { return std::max(0.05f, width_meters_at_dpi1 * dpi); }
+
+    float overlay_width_meters() const {
+        const float ratio = static_cast<float>(std::max(1u, surface_w_dp)) / static_cast<float>(std::max(1u, card_w_dp));
+        return card_physical_width_meters() * ratio;
+    }
+
+    void RecomputeWorldTransform() {
+        const float c = std::cos(azimuth_rad);
+        const float s = std::sin(azimuth_rad);
+        float dx = base.forward_x * c + base.right_x * s;
+        float dz = base.forward_z * c + base.right_z * s;
+        const float len = std::sqrt(dx * dx + dz * dz);
+        if (len > 1e-5f) {
+            dx /= len;
+            dz /= len;
+        }
+        // 窗口局部 +Z 正对用户（指向极点），+Y 向上，+X = Y × Z
+        const float zx = -dx;
+        const float zz = -dz;
+        const float xx = zz;
+        const float xz = -zx;
+        world_transform = {};
+        world_transform.m[0][0] = xx;
+        world_transform.m[1][0] = 0.0f;
+        world_transform.m[2][0] = xz;
+        world_transform.m[0][1] = 0.0f;
+        world_transform.m[1][1] = 1.0f;
+        world_transform.m[2][1] = 0.0f;
+        world_transform.m[0][2] = zx;
+        world_transform.m[1][2] = 0.0f;
+        world_transform.m[2][2] = zz;
+        world_transform.m[0][3] = base.x + dx * radius;
+        world_transform.m[1][3] = height;
+        world_transform.m[2][3] = base.z + dz * radius;
+    }
+
+    void UpdateOverlayWidth() {
+        if (overlay == nullptr || handle == vr::k_ulOverlayHandleInvalid) return;
+        overlay->SetOverlayWidthInMeters(handle, overlay_width_meters());
+    }
+
+    void ApplyTransform() {
+        if (overlay == nullptr || handle == vr::k_ulOverlayHandleInvalid) return;
+        if (follow_head) {
+            local_transform = IdentityMat34();
+            local_transform.m[2][3] = -std::max(0.2f, follow_distance);
+            overlay->SetOverlayTransformTrackedDeviceRelative(handle, vr::k_unTrackedDeviceIndex_Hmd, &local_transform);
+        } else {
+            RecomputeWorldTransform();
+            overlay->SetOverlayTransformAbsolute(handle, vr::TrackingUniverseStanding, &world_transform);
+        }
+    }
+
+    bool RebuildSurface(std::string& error) {
+        const float scale = render_scale();
+        if (!surface_ready) {
+            if (!surface.Init(surface_w_dp, surface_h_dp, scale, stereo, error)) return false;
+            surface_ready = true;
+        } else if (!surface.Resize(surface_w_dp, surface_h_dp, scale, error)) {
             return false;
         }
-        overlay = static_cast<vr::IVROverlay*>(native.vr_overlay);
-        generation = native.generation;
-        width_px = std::max(1u, config.width_px ? config.width_px : kDefaultWidth);
-        height_px = std::max(1u, config.height_px ? config.height_px : kDefaultHeight);
-        key = CopyField(config.overlay_key, sizeof(config.overlay_key));
-        if (key.empty()) key = "keel-xr.ui.gallery";
-        std::string title = CopyField(config.overlay_title, sizeof(config.overlay_title));
-        if (title.empty()) title = "Keel XR UI";
-        world_anchor = config.world_anchor != 0;
-        stereo = config.stereo != 0;
-        const bool world_anchor_flag = world_anchor;
-        is_dashboard = !world_anchor && config.dashboard != 0;
-
-        vr::EVROverlayError overlay_error = vr::VROverlayError_None;
-        if (is_dashboard) {
-            vr::VROverlayHandle_t thumb = vr::k_ulOverlayHandleInvalid;
-            overlay_error = overlay->CreateDashboardOverlay(key.c_str(), title.c_str(), &handle, &thumb);
-        } else {
-            overlay_error = overlay->CreateOverlay(key.c_str(), title.c_str(), &handle);
+        UpdateOverlayWidth();
+        if (overlay != nullptr && handle != vr::k_ulOverlayHandleInvalid) {
+            vr::HmdVector2_t mouse_scale = {};
+            mouse_scale.v[0] = static_cast<float>(surface.per_eye_width_px());
+            mouse_scale.v[1] = static_cast<float>(surface.per_eye_height_px());
+            overlay->SetOverlayMouseScale(handle, &mouse_scale);
         }
+        return true;
+    }
+
+    bool CreateOverlay(const keel_xr_native_context& native, std::string& error) {
+        overlay = static_cast<vr::IVROverlay*>(native.vr_overlay);
+        if (overlay == nullptr) {
+            error = "OpenVR Overlay 接口不可用";
+            return false;
+        }
+        generation = native.generation;
+        const std::string overlay_title = title.empty() ? key : title;
+        vr::EVROverlayError overlay_error =
+            overlay->CreateOverlay(key.c_str(), overlay_title.c_str(), &handle);
         if (overlay_error != vr::VROverlayError_None || handle == vr::k_ulOverlayHandleInvalid) {
             error = "创建 Overlay 失败：" + std::string(overlay->GetOverlayErrorNameFromEnum(overlay_error));
             handle = vr::k_ulOverlayHandleInvalid;
@@ -789,145 +1018,85 @@ struct OverlaySession {
         }
         overlay->SetOverlayInputMethod(handle, vr::VROverlayInputMethod_Mouse);
         vr::HmdVector2_t mouse_scale = {};
-        mouse_scale.v[0] = static_cast<float>(width_px);
-        mouse_scale.v[1] = static_cast<float>(height_px);
+        mouse_scale.v[0] = static_cast<float>(std::max(1u, surface.per_eye_width_px()));
+        mouse_scale.v[1] = static_cast<float>(std::max(1u, surface.per_eye_height_px()));
         overlay->SetOverlayMouseScale(handle, &mouse_scale);
         overlay->SetOverlayFlag(handle, vr::VROverlayFlags_IsPremultiplied, true);
         overlay->SetOverlayFlag(handle, vr::VROverlayFlags_SendVRDiscreteScrollEvents, true);
-        if (config.stereo != 0) {
-            overlay->SetOverlayFlag(handle, vr::VROverlayFlags_SideBySide_Parallel, true);
-        }
-        width_meters = config.width_meters > 0.05f ? config.width_meters : 0.9f;
-        overlay->SetOverlayWidthInMeters(handle, width_meters);
-        if (!is_dashboard) {
-            // 注意：不要设置 VROverlayFlags_MakeOverlaysInteractiveIfVisible。
-            // 该标志配合 Mouse 输入方式会在 overlay 可见期间开启 SteamVR 全局 laser mouse，
-            // 抢占所有手柄事件（其它应用/游戏收不到输入）；改为由本引擎自行射线拾取并注入 UI 事件。
-            if (world_anchor_flag) {
-                // 世界固定：按启动时 HMD 的站立空间位姿，把面板摆到面前一定距离、离地一定高度的固定位置，
-                // 朝向使用者；之后不随头显移动/转向，避免遮挡视野或“永远在眼前点不到”。
-                float base_x = 0.0f;
-                float base_y = 1.6f;
-                float base_z = 0.0f;
-                float forward_x = 0.0f;
-                float forward_z = -1.0f;
-                if (native.vr_system != nullptr) {
-                    auto* system = static_cast<vr::IVRSystem*>(native.vr_system);
-                    vr::TrackedDevicePose_t poses[vr::k_unMaxTrackedDeviceCount] = {};
-                    system->GetDeviceToAbsoluteTrackingPose(vr::TrackingUniverseStanding, 0.0f, poses,
-                                                            vr::k_unMaxTrackedDeviceCount);
-                    const vr::TrackedDevicePose_t& hmd = poses[vr::k_unTrackedDeviceIndex_Hmd];
-                    if (hmd.bPoseIsValid) {
-                        const auto& m = hmd.mDeviceToAbsoluteTracking;
-                        base_x = m.m[0][3];
-                        base_y = m.m[1][3];
-                        base_z = m.m[2][3];
-                        // 设备局部 -Z 为视线方向；取水平投影作为面板摆放朝向
-                        const float fx = -m.m[0][2];
-                        const float fz = -m.m[2][2];
-                        const float length = std::sqrt(fx * fx + fz * fz);
-                        if (length > 1e-4f) {
-                            forward_x = fx / length;
-                            forward_z = fz / length;
-                        }
-                    }
-                }
-                const float distance = config.anchor_distance_meters > 0.2f ? config.anchor_distance_meters : 1.6f;
-                const float lateral = config.anchor_lateral_meters;
-                const float height =
-                    config.anchor_height_meters > 0.1f ? config.anchor_height_meters : 1.15f;
-                // 水平右向量 = cross(forward, up) = (-fz, 0, fx)
-                const float right_x = -forward_z;
-                const float right_z = forward_x;
-                const float center_x = base_x + forward_x * distance + right_x * lateral;
-                const float center_z = base_z + forward_z * distance + right_z * lateral;
-                const float center_y = height;
-                vr::HmdMatrix34_t transform = {};
-                transform.m[0][0] = right_x;
-                transform.m[1][0] = 0.0f;
-                transform.m[2][0] = right_z;
-                transform.m[0][1] = 0.0f;
-                transform.m[1][1] = 1.0f;
-                transform.m[2][1] = 0.0f;
-                transform.m[0][2] = -forward_x;
-                transform.m[1][2] = 0.0f;
-                transform.m[2][2] = -forward_z;
-                transform.m[0][3] = center_x;
-                transform.m[1][3] = center_y;
-                transform.m[2][3] = center_z;
-                // 若眼高低于设定的面板中心高度，把面板夹到眼高以下，避免顶在视线正前方
-                if (base_y > 0.2f && center_y > base_y - 0.15f) {
-                    transform.m[1][3] = std::max(0.35f, base_y - 0.25f);
-                }
-                local_transform = transform;
-                overlay->SetOverlayTransformAbsolute(handle, vr::TrackingUniverseStanding, &transform);
-            } else {
-                vr::HmdMatrix34_t transform = {};
-                transform.m[0][0] = 1.0f;
-                transform.m[1][1] = 1.0f;
-                transform.m[2][2] = 1.0f;
-                const float distance = config.hmd_distance_meters > 0.2f ? config.hmd_distance_meters : 1.2f;
-                transform.m[2][3] = -distance;
-                local_transform = transform;
-                overlay->SetOverlayTransformTrackedDeviceRelative(handle, vr::k_unTrackedDeviceIndex_Hmd, &transform);
-            }
-            pointer_hand = vr::k_unTrackedDeviceIndexInvalid;
-            pointer_down = false;
-            pointer_inside = false;
-            pointer_x = 0.0f;
-            pointer_y = 0.0f;
-        }
-        if (config.auto_show != 0) {
-            if (is_dashboard) {
-                overlay->ShowDashboard(key.c_str());
-            } else {
-                overlay->ShowOverlay(handle);
-            }
+        if (stereo) overlay->SetOverlayFlag(handle, vr::VROverlayFlags_SideBySide_Parallel, true);
+        UpdateOverlayWidth();
+        ApplyTransform();
+        if (auto_show && visible) {
+            overlay->ShowOverlay(handle);
         }
         return true;
     }
 
-    void ShowKeyboard() {
-        if (overlay == nullptr || handle == vr::k_ulOverlayHandleInvalid) return;
-        overlay->ShowKeyboardForOverlay(handle, vr::k_EGamepadTextInputModeNormal,
-                                        vr::k_EGamepadTextInputLineModeSingleLine, vr::KeyboardFlag_Modal, "输入", 128,
-                                        "", 0);
-        keyboard_open = true;
-    }
-
-    void HideKeyboard() {
+    void DestroyOverlay() {
         if (keyboard_open && overlay != nullptr) overlay->HideKeyboard();
         keyboard_open = false;
-    }
-
-    void Destroy() {
-        HideKeyboard();
         if (overlay != nullptr && handle != vr::k_ulOverlayHandleInvalid) {
             overlay->DestroyOverlay(handle);
         }
         handle = vr::k_ulOverlayHandleInvalid;
         overlay = nullptr;
     }
+
+    void RenderAndSubmit(UiEngine& engine) {
+        if (!surface_ready || !has_frame || overlay == nullptr || handle == vr::k_ulOverlayHandleInvalid) return;
+        std::string error;
+        surface.Render(frame, error);
+        if (!error.empty()) {
+            SetError(engine, error);
+            return;
+        }
+        vr::Texture_t texture = {};
+        texture.handle = surface.texture();
+        texture.eType = vr::TextureType_DirectX;
+        texture.eColorSpace = vr::ColorSpace_Auto;
+        const vr::EVROverlayError overlay_error = overlay->SetOverlayTexture(handle, &texture);
+        if (overlay_error != vr::VROverlayError_None) {
+            SetError(engine, std::string("SetOverlayTexture 失败：") +
+                                 overlay->GetOverlayErrorNameFromEnum(overlay_error));
+        }
+    }
+
+    void HideKeyboardIfOpen() {
+        if (keyboard_open && overlay != nullptr) overlay->HideKeyboard();
+        keyboard_open = false;
+    }
+
+    void ShowKeyboard(const keel_xr_native_context& native) {
+        (void)native;
+        if (overlay == nullptr || handle == vr::k_ulOverlayHandleInvalid) return;
+        overlay->ShowKeyboardForOverlay(handle, vr::k_EGamepadTextInputModeNormal,
+                                        vr::k_EGamepadTextInputLineModeSingleLine, vr::KeyboardFlag_Modal, "输入", 128,
+                                        "", 0);
+        keyboard_open = true;
+    }
 };
 
-void PushEvent(UiEngine& engine, const keel_xr_ui_event& event) {
-    std::lock_guard<std::mutex> lock(engine.mutex);
-    if (static_cast<int>(engine.events.size()) >= kMaxEvents) engine.events.pop_front();
-    engine.events.push_back(event);
+EngineWindow* FindWindow(std::vector<std::unique_ptr<EngineWindow>>& windows, const std::string& key) {
+    for (auto& item : windows) {
+        if (item != nullptr && item->key == key) return item.get();
+    }
+    return nullptr;
 }
 
-void PollOverlayEvents(UiEngine& engine, OverlaySession& session) {
-    if (session.overlay == nullptr || session.handle == vr::k_ulOverlayHandleInvalid) return;
+void PollWindowOverlayEvents(UiEngine& engine, EngineWindow& window) {
+    if (window.overlay == nullptr || window.handle == vr::k_ulOverlayHandleInvalid) return;
     vr::VREvent_t event = {};
-    while (session.overlay->PollNextOverlayEvent(session.handle, &event, sizeof(event))) {
-        keel_xr_ui_event out = {};
+    while (window.overlay->PollNextOverlayEvent(window.handle, &event, sizeof(event))) {
+        keel_xr_window_event out = {};
+        SetEventKey(out, window.key);
         switch (event.eventType) {
             case vr::VREvent_MouseMove:
             case vr::VREvent_MouseButtonDown:
             case vr::VREvent_MouseButtonUp: {
-                const float x = std::clamp(event.data.mouse.x / static_cast<float>(session.width_px), 0.0f, 1.0f);
-                const float y =
-                    1.0f - std::clamp(event.data.mouse.y / static_cast<float>(session.height_px), 0.0f, 1.0f);
+                const float pw = static_cast<float>(std::max(1u, window.surface.per_eye_width_px()));
+                const float ph = static_cast<float>(std::max(1u, window.surface.per_eye_height_px()));
+                const float x = std::clamp(event.data.mouse.x / pw, 0.0f, 1.0f);
+                const float y = 1.0f - std::clamp(event.data.mouse.y / ph, 0.0f, 1.0f);
                 if (event.eventType == vr::VREvent_MouseMove) {
                     out.type = KEEL_XR_UI_EVENT_POINTER_MOVE;
                 } else {
@@ -954,20 +1123,20 @@ void PollOverlayEvents(UiEngine& engine, OverlaySession& session) {
                 break;
             }
             case vr::VREvent_KeyboardCharInput: {
-                // SteamVR 键盘把输入以 UTF-8 片段（最多 7 字节）送来，退格通常是单个 0x08
                 std::vector<uint32_t> codes;
                 AppendUtf8Codepoints(event.data.keyboard.cNewInput, codes);
                 for (uint32_t code : codes) {
-                    out = {};
+                    keel_xr_window_event key_event = {};
+                    SetEventKey(key_event, window.key);
                     if (code == 0x08 || code == 0x7F) {
-                        out.type = KEEL_XR_UI_EVENT_KEY_BACKSPACE;
+                        key_event.type = KEEL_XR_UI_EVENT_KEY_BACKSPACE;
                     } else if (code == '\n' || code == '\r') {
-                        out.type = KEEL_XR_UI_EVENT_KEY_ENTER;
+                        key_event.type = KEEL_XR_UI_EVENT_KEY_ENTER;
                     } else {
-                        out.type = KEEL_XR_UI_EVENT_KEY_CHAR;
-                        out.codepoint = code;
+                        key_event.type = KEEL_XR_UI_EVENT_KEY_CHAR;
+                        key_event.codepoint = code;
                     }
-                    PushEvent(engine, out);
+                    PushEvent(engine, key_event);
                 }
                 break;
             }
@@ -979,6 +1148,7 @@ void PollOverlayEvents(UiEngine& engine, OverlaySession& session) {
             case vr::VREvent_KeyboardClosed: {
                 out.type = KEEL_XR_UI_EVENT_KEY_CLOSE;
                 PushEvent(engine, out);
+                window.keyboard_open = false;
                 break;
             }
             default:
@@ -987,22 +1157,9 @@ void PollOverlayEvents(UiEngine& engine, OverlaySession& session) {
     }
 }
 
-vr::HmdMatrix34_t MultiplyMat34(const vr::HmdMatrix34_t& a, const vr::HmdMatrix34_t& b) {
-    vr::HmdMatrix34_t out = {};
-    for (int col = 0; col < 3; ++col) {
-        for (int row = 0; row < 3; ++row) {
-            out.m[row][col] = a.m[row][0] * b.m[0][col] + a.m[row][1] * b.m[1][col] + a.m[row][2] * b.m[2][col];
-        }
-    }
-    for (int row = 0; row < 3; ++row) {
-        out.m[row][3] = a.m[row][0] * b.m[0][3] + a.m[row][1] * b.m[1][3] + a.m[row][2] * b.m[2][3] + a.m[row][3];
-    }
-    return out;
-}
-
-/** 控制器射线与面板求交；面板局部 +X 右、+Y 上、+Z 朝观察者，uv 左上原点。 */
-bool IntersectOverlayRay(const OverlaySession& session, const vr::HmdMatrix34_t& panel,
-                         const vr::HmdMatrix34_t& device, float& out_x, float& out_y) {
+/** 控制器射线与窗口面板求交（面板局部 +X 右、+Y 上、+Z 朝观察者，uv 左上原点）。 */
+bool IntersectWindowRay(const EngineWindow& window, const vr::HmdMatrix34_t& panel,
+                        const vr::HmdMatrix34_t& device, bool bounded, float& out_t, float& out_x, float& out_y) {
     const float cx = panel.m[0][3];
     const float cy = panel.m[1][3];
     const float cz = panel.m[2][3];
@@ -1015,7 +1172,6 @@ bool IntersectOverlayRay(const OverlaySession& session, const vr::HmdMatrix34_t&
     const float nx = panel.m[0][2];
     const float ny = panel.m[1][2];
     const float nz = panel.m[2][2];
-    // 控制器指向：设备局部 -Z
     float dx = -device.m[0][2];
     float dy = -device.m[1][2];
     float dz = -device.m[2][2];
@@ -1034,41 +1190,64 @@ bool IntersectOverlayRay(const OverlaySession& session, const vr::HmdMatrix34_t&
     const float hx = ox + dx * t - cx;
     const float hy = oy + dy * t - cy;
     const float hz = oz + dz * t - cz;
-    const float half_w = session.width_meters * 0.5f;
-    const float aspect = static_cast<float>(session.width_px) / static_cast<float>(std::max(1u, session.height_px));
+    const float half_w = window.overlay_width_meters() * 0.5f;
+    const float aspect = static_cast<float>(std::max(1u, window.surface_w_dp)) /
+                         static_cast<float>(std::max(1u, window.surface_h_dp));
     const float half_h = half_w / std::max(aspect, 0.05f);
     const float s = (hx * rx + hy * ry + hz * rz) / half_w;
     const float u = (hx * ux + hy * uy + hz * uz) / half_h;
-    if (std::fabs(s) > 1.0f || std::fabs(u) > 1.0f) return false;
+    if (bounded && (std::fabs(s) > 1.0f || std::fabs(u) > 1.0f)) return false;
+    out_t = t;
     out_x = (s + 1.0f) * 0.5f;
     out_y = (1.0f - u) * 0.5f;
     return true;
 }
 
-/**
- * 自行射线拾取控制器：不开启 SteamVR 全局 laser mouse，只读取手柄位姿与扳机状态；
- * 命中面板时向 UI 事件队列注入 POINTER_MOVE/DOWN/UP，避免抢占游戏/其它插件的手柄输入。
- * 按下后锁定该手直到松开，避免双手同时指向时指针跳动。
- */
-void PollControllerPointer(UiEngine& engine, OverlaySession& session) {
-    if (session.is_dashboard || session.overlay == nullptr || session.handle == vr::k_ulOverlayHandleInvalid) return;
-    keel_xr_native_context native = {};
-    if (keel_xr_get_native_context(&native) != KEEL_XR_OK || native.vr_system == nullptr) return;
-    auto* system = static_cast<vr::IVRSystem*>(native.vr_system);
-    if (system == nullptr) return;
+struct PointerPumpState {
+    vr::TrackedDeviceIndex_t hand = vr::k_unTrackedDeviceIndexInvalid;
+    bool down = false;
+    std::string key;
+    float x = 0.0f;
+    float y = 0.0f;
+    bool outside_down = false;
+    std::string hover_key;
+    float last_move_x = 0.0f;
+    float last_move_y = 0.0f;
+    bool has_last_move = false;
+};
 
-    vr::HmdMatrix34_t panel = session.local_transform;
-    if (!session.world_anchor) {
-        vr::TrackedDevicePose_t hmd_pose = {};
-        system->GetDeviceToAbsoluteTrackingPose(vr::TrackingUniverseStanding, 0.0f, &hmd_pose, 1);
-        if (!hmd_pose.bPoseIsValid) return;
-        panel = MultiplyMat34(hmd_pose.mDeviceToAbsoluteTracking, session.local_transform);
+void SendMoveDedup(UiEngine& engine, PointerPumpState& state, const std::string& key, float x, float y) {
+    if (state.has_last_move && state.hover_key == key && std::fabs(state.last_move_x - x) < 1e-4f &&
+        std::fabs(state.last_move_y - y) < 1e-4f) {
+        return;
     }
+    state.hover_key = key;
+    state.last_move_x = x;
+    state.last_move_y = y;
+    state.has_last_move = true;
+    PushPointerEvent(engine, KEEL_XR_UI_EVENT_POINTER_MOVE, key, x, y, 0);
+}
+
+void PollWindowsPointer(UiEngine& engine, std::vector<std::unique_ptr<EngineWindow>>& windows,
+                        vr::IVRSystem* system, const vr::TrackedDevicePose_t& hmd_pose, bool hmd_valid,
+                        PointerPumpState& state) {
+    if (system == nullptr) return;
+    auto panelFor = [&](const EngineWindow& window, vr::HmdMatrix34_t& panel) -> bool {
+        if (window.follow_head) {
+            if (!hmd_valid) return false;
+            panel = MultiplyMat34(hmd_pose.mDeviceToAbsoluteTracking, window.local_transform);
+            return true;
+        }
+        panel = window.world_transform;
+        return true;
+    };
 
     vr::TrackedDeviceIndex_t candidates[2] = {vr::k_unTrackedDeviceIndexInvalid, vr::k_unTrackedDeviceIndexInvalid};
     int candidate_count = 0;
-    if (session.pointer_down && session.pointer_hand != vr::k_unTrackedDeviceIndexInvalid) {
-        candidates[candidate_count++] = session.pointer_hand;
+    if (state.down && state.hand != vr::k_unTrackedDeviceIndexInvalid) {
+        candidates[candidate_count++] = state.hand;
+    } else if (state.outside_down && state.hand != vr::k_unTrackedDeviceIndexInvalid) {
+        candidates[candidate_count++] = state.hand;
     } else {
         const vr::TrackedDeviceIndex_t right =
             system->GetTrackedDeviceIndexForControllerRole(vr::TrackedControllerRole_RightHand);
@@ -1078,105 +1257,151 @@ void PollControllerPointer(UiEngine& engine, OverlaySession& session) {
         if (left != vr::k_unTrackedDeviceIndexInvalid) candidates[candidate_count++] = left;
     }
 
-    bool any_inside = false;
-    for (int i = 0; i < candidate_count && !any_inside; ++i) {
+    bool hit_any = false;
+    for (int i = 0; i < candidate_count && !hit_any; ++i) {
         const vr::TrackedDeviceIndex_t index = candidates[i];
-        vr::VRControllerState_t state = {};
+        vr::VRControllerState_t controller_state = {};
         vr::TrackedDevicePose_t pose = {};
-        if (!system->GetControllerStateWithPose(vr::TrackingUniverseStanding, index, &state, sizeof(state), &pose)) {
+        if (!system->GetControllerStateWithPose(vr::TrackingUniverseStanding, index, &controller_state,
+                                                sizeof(controller_state), &pose)) {
             continue;
         }
         if (!pose.bPoseIsValid) continue;
-        const bool pressed = (state.ulButtonPressed & vr::ButtonMaskFromId(vr::k_EButton_SteamVR_Trigger)) != 0;
-        float x = 0.0f;
-        float y = 0.0f;
-        const bool inside = IntersectOverlayRay(session, panel, pose.mDeviceToAbsoluteTracking, x, y);
-        if (!inside) {
-            if (session.pointer_down && index == session.pointer_hand && !pressed) {
-                // 按下中移出面板后松开：在最后位置补一次抬起
-                keel_xr_ui_event up = {};
-                up.type = KEEL_XR_UI_EVENT_POINTER_UP;
-                up.x = session.pointer_x;
-                up.y = session.pointer_y;
-                up.button = 0;
-                PushEvent(engine, up);
-                session.pointer_down = false;
-                session.pointer_hand = vr::k_unTrackedDeviceIndexInvalid;
+        const bool pressed =
+            (controller_state.ulButtonPressed & vr::ButtonMaskFromId(vr::k_EButton_SteamVR_Trigger)) != 0;
+
+        if (state.down && index == state.hand) {
+            hit_any = true;
+            EngineWindow* window = FindWindow(windows, state.key);
+            float t = 0.0f;
+            float nx = 0.0f;
+            float ny = 0.0f;
+            bool inside = false;
+            vr::HmdMatrix34_t panel = {};
+            if (window != nullptr && window->visible && window->surface_ready && window->handle != vr::k_ulOverlayHandleInvalid &&
+                panelFor(*window, panel)) {
+                // 按下后锁定窗口并允许指针移出面板边界（缩放/DPI/移动拖拽需要越界坐标）
+                inside = IntersectWindowRay(*window, panel, pose.mDeviceToAbsoluteTracking, false, t, nx, ny);
+            }
+            if (inside) {
+                state.x = nx;
+                state.y = ny;
+                PushPointerEvent(engine, KEEL_XR_UI_EVENT_POINTER_MOVE, state.key, nx, ny, 0);
+                state.hover_key = state.key;
+                state.last_move_x = nx;
+                state.last_move_y = ny;
+                state.has_last_move = true;
+                if (!pressed) {
+                    PushPointerEvent(engine, KEEL_XR_UI_EVENT_POINTER_UP, state.key, nx, ny, 0);
+                    state.down = false;
+                    state.hand = vr::k_unTrackedDeviceIndexInvalid;
+                    state.key.clear();
+                }
+            } else if (!pressed) {
+                PushPointerEvent(engine, KEEL_XR_UI_EVENT_POINTER_UP, state.key, state.x, state.y, 0);
+                state.down = false;
+                state.hand = vr::k_unTrackedDeviceIndexInvalid;
+                state.key.clear();
             }
             continue;
         }
-        any_inside = true;
-        const bool moved = !session.pointer_inside || std::fabs(x - session.pointer_x) > 1e-4f ||
-                           std::fabs(y - session.pointer_y) > 1e-4f;
-        session.pointer_inside = true;
-        session.pointer_x = x;
-        session.pointer_y = y;
-        if (moved) {
-            keel_xr_ui_event move = {};
-            move.type = KEEL_XR_UI_EVENT_POINTER_MOVE;
-            move.x = x;
-            move.y = y;
-            PushEvent(engine, move);
+        if (state.outside_down && index == state.hand) {
+            hit_any = true;
+            if (!pressed) {
+                PushPointerEvent(engine, KEEL_XR_UI_EVENT_POINTER_UP, "", -1.0f, -1.0f, 0);
+                state.outside_down = false;
+                state.hand = vr::k_unTrackedDeviceIndexInvalid;
+            }
+            continue;
         }
-        if (pressed && !session.pointer_down) {
-            session.pointer_down = true;
-            session.pointer_hand = index;
-            keel_xr_ui_event down = {};
-            down.type = KEEL_XR_UI_EVENT_POINTER_DOWN;
-            down.x = x;
-            down.y = y;
-            down.button = 0;
-            PushEvent(engine, down);
-            system->TriggerHapticPulse(index, 0, 1200);
-        } else if (!pressed && session.pointer_down && index == session.pointer_hand) {
-            session.pointer_down = false;
-            session.pointer_hand = vr::k_unTrackedDeviceIndexInvalid;
-            keel_xr_ui_event up = {};
-            up.type = KEEL_XR_UI_EVENT_POINTER_UP;
-            up.x = x;
-            up.y = y;
-            up.button = 0;
-            PushEvent(engine, up);
+
+        // 未按下：从近到远找命中窗口
+        EngineWindow* best_window = nullptr;
+        float best_t = 1e9f;
+        float best_x = 0.0f;
+        float best_y = 0.0f;
+        bool best_found = false;
+        for (auto& item : windows) {
+            if (item == nullptr || !item->visible || !item->surface_ready ||
+                item->handle == vr::k_ulOverlayHandleInvalid) {
+                continue;
+            }
+            vr::HmdMatrix34_t panel = {};
+            if (!panelFor(*item, panel)) continue;
+            float t = 0.0f;
+            float nx = 0.0f;
+            float ny = 0.0f;
+            if (!IntersectWindowRay(*item, panel, pose.mDeviceToAbsoluteTracking, true, t, nx, ny)) continue;
+            if (t < best_t) {
+                best_t = t;
+                best_x = nx;
+                best_y = ny;
+                best_window = item.get();
+                best_found = true;
+            }
+        }
+        if (best_found && best_window != nullptr) {
+            hit_any = true;
+            if (pressed) {
+                state.down = true;
+                state.hand = index;
+                state.key = best_window->key;
+                state.x = best_x;
+                state.y = best_y;
+                state.hover_key = best_window->key;
+                state.last_move_x = best_x;
+                state.last_move_y = best_y;
+                state.has_last_move = true;
+                PushPointerEvent(engine, KEEL_XR_UI_EVENT_POINTER_DOWN, best_window->key, best_x, best_y, 0);
+                system->TriggerHapticPulse(index, 0, 1200);
+            } else {
+                SendMoveDedup(engine, state, best_window->key, best_x, best_y);
+            }
+        } else if (pressed) {
+            hit_any = true;
+            state.outside_down = true;
+            state.hand = index;
+            PushPointerEvent(engine, KEEL_XR_UI_EVENT_POINTER_DOWN, "", -1.0f, -1.0f, 0);
         }
     }
-    if (!any_inside && session.pointer_inside && !session.pointer_down) {
-        // 指向离开面板：发一次面板外坐标，让 UI 清除悬停态
-        session.pointer_inside = false;
-        keel_xr_ui_event move = {};
-        move.type = KEEL_XR_UI_EVENT_POINTER_MOVE;
-        move.x = -1.0f;
-        move.y = -1.0f;
-        PushEvent(engine, move);
+    if (!hit_any && state.hover_key.size() > 0) {
+        SendMoveDedup(engine, state, "", -1.0f, -1.0f);
     }
 }
 
-void EngineThreadMain(keel_xr_ui_config config) {
+void PollOperateHotkey(UiEngine& engine, vr::IVRSystem* system, bool& right_down, bool& left_down) {
+    if (system == nullptr) return;
+    const vr::ETrackedControllerRole roles[2] = {vr::TrackedControllerRole_RightHand,
+                                                 vr::TrackedControllerRole_LeftHand};
+    bool* flags[2] = {&right_down, &left_down};
+    for (int i = 0; i < 2; ++i) {
+        const vr::TrackedDeviceIndex_t index = system->GetTrackedDeviceIndexForControllerRole(roles[i]);
+        if (index == vr::k_unTrackedDeviceIndexInvalid) {
+            *flags[i] = false;
+            continue;
+        }
+        vr::VRControllerState_t controller_state = {};
+        if (!system->GetControllerState(index, &controller_state, sizeof(controller_state))) {
+            *flags[i] = false;
+            continue;
+        }
+        const bool menu =
+            (controller_state.ulButtonPressed & vr::ButtonMaskFromId(vr::k_EButton_ApplicationMenu)) != 0;
+        if (menu && !*flags[i]) {
+            keel_xr_window_event out = {};
+            out.type = KEEL_XR_UI_EVENT_OPERATE;
+            out.codepoint = 0;  // toggle
+            PushEvent(engine, out);
+        }
+        *flags[i] = menu;
+    }
+}
+
+void EngineThreadMain() {
     UiEngine& engine = State();
-    D2dSurface surface;
-    OverlaySession session;
+    std::vector<std::unique_ptr<EngineWindow>> windows;
     std::string error;
 
-    auto fail = [&](const std::string& message) {
-        {
-            std::lock_guard<std::mutex> lock(engine.mutex);
-            engine.last_error = message;
-            engine.init_result = KEEL_XR_E_INIT;
-            engine.init_done = true;
-            engine.running.store(false);
-        }
-        engine.cv.notify_all();
-    };
-
-    if (!surface.Init(std::max(1u, config.width_px), std::max(1u, config.height_px), config.stereo != 0, error)) {
-        fail(error);
-        surface.Release();
-        return;
-    }
-    if (!session.Create(config, error)) {
-        fail(error);
-        surface.Release();
-        return;
-    }
     {
         std::lock_guard<std::mutex> lock(engine.mutex);
         engine.last_error.clear();
@@ -1185,123 +1410,269 @@ void EngineThreadMain(keel_xr_ui_config config) {
     }
     engine.cv.notify_all();
 
+    PointerPumpState pointer_state;
+    bool menu_right_down = false;
+    bool menu_left_down = false;
+    typedef int32_t (*MockTakeOperateFn)(void);
+    MockTakeOperateFn mock_take_operate = nullptr;
+    HMODULE mock_module = nullptr;
+
     while (engine.running.load()) {
-        // 会话换代（SteamVR 重启 / 设备重建）时重建 overlay handle
+        // ---- 收集主线程提交的指令 ----
+        std::deque<keel_xr_window_config> registers;
+        std::vector<std::string> unregisters;
+        std::unordered_map<std::string, UiEngine::PendingFrame> frames;
+        std::unordered_map<std::string, UiEngine::PendingGeometry> geometries;
+        std::unordered_map<std::string, float> lods;
+        std::unordered_map<std::string, UiEngine::PendingPolar> polars;
+        std::unordered_map<std::string, UiEngine::PendingPlacement> placements;
+        std::unordered_map<std::string, bool> visibles;
+        std::deque<UiEngine::PendingKeyboard> keyboards;
+        std::deque<UiEngine::PendingDump> dumps;
+        {
+            std::lock_guard<std::mutex> lock(engine.mutex);
+            registers.swap(engine.pending_registers);
+            unregisters.swap(engine.pending_unregisters);
+            frames.swap(engine.pending_frames);
+            geometries.swap(engine.pending_geometry);
+            lods.swap(engine.pending_lod);
+            polars.swap(engine.pending_polar);
+            placements.swap(engine.pending_placement);
+            visibles.swap(engine.pending_visible);
+            keyboards.swap(engine.pending_keyboards);
+            dumps.swap(engine.pending_dumps);
+        }
+
         keel_xr_native_context native = {};
-        if (keel_xr_get_native_context(&native) == KEEL_XR_OK && native.generation != session.generation) {
-            session.Destroy();
-            std::string recreate_error;
-            if (!session.Create(config, recreate_error)) {
-                SetError(engine, recreate_error);
-            } else {
-                SetError(engine, "");
+        const bool native_ok = keel_xr_get_native_context(&native) == KEEL_XR_OK && native.vr_overlay != nullptr;
+        vr::IVRSystem* system = native_ok ? static_cast<vr::IVRSystem*>(native.vr_system) : nullptr;
+        if (native_ok && native.generation != 0 && mock_module == nullptr) {
+            mock_module = GetModuleHandleW(L"openvr_api.dll");
+            if (mock_module != nullptr) {
+                mock_take_operate = reinterpret_cast<MockTakeOperateFn>(
+                    reinterpret_cast<void*>(GetProcAddress(mock_module, "keel_xr_mock_take_operate_request")));
             }
         }
 
-        PollOverlayEvents(engine, session);
-        // 普通 overlay 自行做控制器射线拾取（不走 SteamVR 全局 laser mouse，避免抢占手柄输入）
-        PollControllerPointer(engine, session);
-
-        const int32_t mode_request = engine.mode_request.exchange(-1);
-        if (mode_request != -1) {
-            keel_xr_ui_config updated = config;
-            updated.world_anchor = 0;  // 显式切换 Dashboard / HMD 跟随时退出世界固定模式
-            updated.dashboard = mode_request == 1 ? 1u : 0u;
-            if (mode_request != 1 && engine.mode_distance.load() > 0.2f) {
-                updated.hmd_distance_meters = engine.mode_distance.load();
-            }
-            session.Destroy();
-            std::string mode_error;
-            if (!session.Create(updated, mode_error)) {
-                SetError(engine, mode_error);
-            } else {
-                config = updated;
-                SetError(engine, "");
-            }
-        }
-
-        const int32_t keyboard_request = engine.keyboard_request.exchange(0);
-        if (keyboard_request != 0) {
-            if (keyboard_request == 1) {
-                session.ShowKeyboard();
-            } else {
-                session.HideKeyboard();
-            }
-        }
-
-        if (engine.show_request.exchange(false) && session.overlay != nullptr &&
-            session.handle != vr::k_ulOverlayHandleInvalid) {
-            if (session.is_dashboard) {
-                session.overlay->ShowDashboard(session.key.c_str());
-            } else {
-                session.overlay->ShowOverlay(session.handle);
-            }
-        }
-        const int32_t visible_request = engine.visible_request.exchange(0);
-        if (visible_request != 0 && session.overlay != nullptr && session.handle != vr::k_ulOverlayHandleInvalid) {
-            if (visible_request > 0) {
-                if (session.is_dashboard) {
-                    session.overlay->ShowDashboard(session.key.c_str());
-                } else {
-                    session.overlay->ShowOverlay(session.handle);
-                }
-            } else {
-                session.overlay->HideOverlay(session.handle);
-            }
-        }
-
-        std::vector<uint8_t> frame;
-        uint32_t revision = 0;
-        bool has_frame = false;
-        {
-            std::lock_guard<std::mutex> lock(engine.mutex);
-            if (engine.pending_has) {
-                frame.swap(engine.pending_bytes);
-                revision = engine.pending_revision;
-                engine.pending_has = false;
-                has_frame = true;
-            }
-        }
-        if (has_frame) {
-            std::string render_error;
-            surface.Render(frame, render_error);
-            if (!render_error.empty()) {
-                SetError(engine, render_error);
-            } else if (session.overlay != nullptr && session.handle != vr::k_ulOverlayHandleInvalid &&
-                       surface.texture() != nullptr) {
-                vr::Texture_t texture = {};
-                texture.handle = surface.texture();
-                texture.eType = vr::TextureType_DirectX;
-                texture.eColorSpace = vr::ColorSpace_Auto;
-                const vr::EVROverlayError overlay_error = session.overlay->SetOverlayTexture(session.handle, &texture);
-                if (overlay_error != vr::VROverlayError_None) {
-                    SetError(engine, std::string("SetOverlayTexture 失败：") +
-                                         session.overlay->GetOverlayErrorNameFromEnum(overlay_error));
-                } else {
-                    SetError(engine, "");
+        // ---- 注销 ----
+        for (const std::string& key : unregisters) {
+            for (auto it = windows.begin(); it != windows.end(); ++it) {
+                if (*it != nullptr && (*it)->key == key) {
+                    (*it)->DestroyOverlay();
+                    (*it)->surface.Release();
+                    windows.erase(it);
+                    break;
                 }
             }
-            (void)revision;
+        }
+        // ---- 注册 ----
+        for (const keel_xr_window_config& config : registers) {
+            std::string key = CopyField(config.key, sizeof(config.key));
+            if (key.empty()) continue;
+            for (auto it = windows.begin(); it != windows.end(); ++it) {
+                if (*it != nullptr && (*it)->key == key) {
+                    (*it)->DestroyOverlay();
+                    (*it)->surface.Release();
+                    windows.erase(it);
+                    break;
+                }
+            }
+            auto window = std::make_unique<EngineWindow>();
+            window->key = key;
+            window->title = CopyField(config.title, sizeof(config.title));
+            window->card_w_dp = std::max(1u, config.card_width_dp ? config.card_width_dp : 1280u);
+            window->card_h_dp = std::max(1u, config.card_height_dp ? config.card_height_dp : 720u);
+            window->surface_w_dp = std::max(1u, config.surface_width_dp ? config.surface_width_dp : window->card_w_dp + 30u);
+            window->surface_h_dp = std::max(1u, config.surface_height_dp ? config.surface_height_dp : window->card_h_dp + 46u);
+            window->width_meters_at_dpi1 = config.width_meters_at_dpi1 > 0.05f ? config.width_meters_at_dpi1 : 0.9f;
+            window->dpi = config.dpi > 0.05f ? config.dpi : 1.0f;
+            window->stereo = config.stereo != 0;
+            window->auto_show = config.auto_show != 0;
+            window->visible = true;
+            window->base = ComputeAnchorBase(system);
+            window->follow_head = config.world_anchor == 0;
+            const float distance = config.anchor_distance_meters > 0.2f ? config.anchor_distance_meters : 1.6f;
+            const float lateral = config.anchor_lateral_meters;
+            const float height_m = config.anchor_height_meters > 0.1f ? config.anchor_height_meters : 1.15f;
+            window->follow_distance = distance;
+            window->radius = std::max(0.5f, std::sqrt(distance * distance + lateral * lateral));
+            window->azimuth_rad = static_cast<float>(std::atan2(lateral, distance));
+            window->height = height_m;
+            if (!window->RebuildSurface(error)) {
+                SetError(engine, error);
+                window->surface.Release();
+                continue;
+            }
+            if (native_ok) {
+                if (!window->CreateOverlay(native, error)) SetError(engine, error);
+            }
+            windows.push_back(std::move(window));
         }
 
-        bool do_dump = false;
-        std::string dump_path;
-        {
-            std::lock_guard<std::mutex> lock(engine.mutex);
-            if (engine.dump_requested) {
-                engine.dump_requested = false;
-                dump_path = engine.dump_path;
-                do_dump = true;
+        // ---- 会话换代：重建 Overlay 句柄 ----
+        if (native_ok) {
+            for (auto& item : windows) {
+                if (item == nullptr) continue;
+                if (item->overlay != nullptr && item->generation != native.generation) {
+                    item->DestroyOverlay();
+                    item->overlay = nullptr;
+                    if (!item->CreateOverlay(native, error)) SetError(engine, error);
+                    if (item->visible && item->auto_show && item->handle != vr::k_ulOverlayHandleInvalid) {
+                        item->overlay->ShowOverlay(item->handle);
+                    }
+                    item->dirty = true;
+                } else if (item->overlay == nullptr) {
+                    if (!item->CreateOverlay(native, error)) SetError(engine, error);
+                    item->dirty = true;
+                }
             }
         }
-        if (do_dump) {
-            std::string dump_error;
-            const bool ok = surface.DumpBmp(dump_path, dump_error);
-            {
-                std::lock_guard<std::mutex> lock(engine.mutex);
+
+        // ---- 几何 / LOD / 位姿 / 可见性 ----
+        for (auto& [key, geometry] : geometries) {
+            EngineWindow* window = FindWindow(windows, key);
+            if (window == nullptr) continue;
+            window->surface_w_dp = std::max(1u, geometry.surface_w ? geometry.surface_w : window->surface_w_dp);
+            window->surface_h_dp = std::max(1u, geometry.surface_h ? geometry.surface_h : window->surface_h_dp);
+            window->card_w_dp = std::max(1u, geometry.card_w ? geometry.card_w : window->card_w_dp);
+            window->card_h_dp = std::max(1u, geometry.card_h ? geometry.card_h : window->card_h_dp);
+            window->dpi = geometry.dpi > 0.05f ? geometry.dpi : window->dpi;
+            window->width_meters_at_dpi1 =
+                geometry.width_meters_at_dpi1 > 0.05f ? geometry.width_meters_at_dpi1 : window->width_meters_at_dpi1;
+            if (!window->RebuildSurface(error)) SetError(engine, error);
+            window->dirty = true;
+        }
+        for (auto& [key, scale] : lods) {
+            EngineWindow* window = FindWindow(windows, key);
+            if (window == nullptr || scale <= 0.0f) continue;
+            if (std::fabs(window->lod_scale - scale) < 1e-4f) continue;
+            window->lod_scale = scale;
+            if (!window->RebuildSurface(error)) SetError(engine, error);
+            window->dirty = true;
+        }
+        for (auto& [key, polar] : polars) {
+            EngineWindow* window = FindWindow(windows, key);
+            if (window == nullptr) continue;
+            window->follow_head = false;
+            window->azimuth_rad = polar.azimuth_deg * static_cast<float>(kPi) / 180.0f;
+            window->radius = std::clamp(polar.radius, 0.2f, 20.0f);
+            window->height = polar.height;
+            window->ApplyTransform();
+        }
+        for (auto& [key, placement] : placements) {
+            EngineWindow* window = FindWindow(windows, key);
+            if (window == nullptr) continue;
+            window->follow_head = placement.follow;
+            if (placement.distance > 0.1f) window->follow_distance = placement.distance;
+            window->ApplyTransform();
+        }
+        for (auto& [key, visible] : visibles) {
+            EngineWindow* window = FindWindow(windows, key);
+            if (window == nullptr) continue;
+            window->visible = visible;
+            if (window->overlay != nullptr && window->handle != vr::k_ulOverlayHandleInvalid) {
+                if (visible) window->overlay->ShowOverlay(window->handle);
+                else window->overlay->HideOverlay(window->handle);
+            }
+        }
+        for (auto& [key, frame] : frames) {
+            EngineWindow* window = FindWindow(windows, key);
+            if (window == nullptr) continue;
+            window->frame = std::move(frame.bytes);
+            window->revision = frame.revision;
+            window->has_frame = true;
+            window->dirty = true;
+        }
+        for (const UiEngine::PendingKeyboard& request : keyboards) {
+            if (request.show) {
+                for (auto& item : windows) {
+                    if (item != nullptr && item->key != request.key) item->HideKeyboardIfOpen();
+                }
+                EngineWindow* window = FindWindow(windows, request.key);
+                if (window != nullptr) window->ShowKeyboard(native);
+            } else {
+                EngineWindow* window = FindWindow(windows, request.key);
+                if (window != nullptr) window->HideKeyboardIfOpen();
+            }
+        }
+
+        // ---- HMD 位姿与窗口测量 ----
+        vr::TrackedDevicePose_t hmd_pose = {};
+        bool hmd_valid = false;
+        if (system != nullptr) {
+            system->GetDeviceToAbsoluteTrackingPose(vr::TrackingUniverseStanding, 0.0f, &hmd_pose, 1);
+            hmd_valid = hmd_pose.bPoseIsValid;
+        }
+        {
+            std::unordered_map<std::string, UiEngine::Measure> measurements;
+            for (auto& item : windows) {
+                if (item == nullptr) continue;
+                UiEngine::Measure measure;
+                if (hmd_valid) {
+                    vr::HmdMatrix34_t panel = item->world_transform;
+                    if (item->follow_head) panel = MultiplyMat34(hmd_pose.mDeviceToAbsoluteTracking, item->local_transform);
+                    const float hx = hmd_pose.mDeviceToAbsoluteTracking.m[0][3];
+                    const float hy = hmd_pose.mDeviceToAbsoluteTracking.m[1][3];
+                    const float hz = hmd_pose.mDeviceToAbsoluteTracking.m[2][3];
+                    const float dx = panel.m[0][3] - hx;
+                    const float dy = panel.m[1][3] - hy;
+                    const float dz = panel.m[2][3] - hz;
+                    const float distance = std::sqrt(dx * dx + dy * dy + dz * dz);
+                    if (distance > 0.05f) {
+                        const float width = item->card_physical_width_meters();
+                        const float angle = static_cast<float>(2.0 * std::atan(width / (2.0 * distance)) * 180.0 / kPi);
+                        measure.distance_m = distance;
+                        measure.angular_deg = angle;
+                        measure.valid = true;
+                    }
+                }
+                measurements[item->key] = measure;
+            }
+            std::lock_guard<std::mutex> lock(engine.mutex);
+            engine.measurements.swap(measurements);
+        }
+
+        // ---- 事件泵 ----
+        for (auto& item : windows) {
+            if (item != nullptr) PollWindowOverlayEvents(engine, *item);
+        }
+        PollWindowsPointer(engine, windows, system, hmd_pose, hmd_valid, pointer_state);
+        PollOperateHotkey(engine, system, menu_right_down, menu_left_down);
+        if (mock_take_operate != nullptr) {
+            const int32_t request = mock_take_operate();
+            if (request != 0) {
+                keel_xr_window_event out = {};
+                out.type = KEEL_XR_UI_EVENT_OPERATE;
+                // mock: 1=toggle, 2=enter, 3=exit
+                out.codepoint = request == 2 ? 1u : (request == 3 ? 2u : 0u);
+                PushEvent(engine, out);
+            }
+        }
+
+        // ---- 渲染脏窗口 ----
+        for (auto& item : windows) {
+            if (item == nullptr) continue;
+            if (item->dirty && item->has_frame) {
+                item->RenderAndSubmit(engine);
+                item->dirty = false;
+            }
+        }
+
+        // ---- 帧导出请求 ----
+        if (!dumps.empty()) {
+            std::lock_guard<std::mutex> lock(engine.mutex);
+            for (const UiEngine::PendingDump& dump : dumps) {
+                EngineWindow* window = FindWindow(windows, dump.key);
+                std::string dump_error;
+                bool ok = false;
+                if (window != nullptr && window->surface_ready) {
+                    ok = window->surface.DumpBmp(dump.path, dump_error);
+                } else {
+                    dump_error = "未找到窗口或纹理";
+                }
                 engine.dump_result = ok ? KEEL_XR_OK : KEEL_XR_E_IO;
                 if (!ok) engine.last_error = dump_error;
-                engine.dump_done = true;
+                engine.dump_completed_count += 1;
             }
             engine.cv.notify_all();
         }
@@ -1309,14 +1680,26 @@ void EngineThreadMain(keel_xr_ui_config config) {
         std::this_thread::sleep_for(std::chrono::milliseconds(8));
     }
 
-    session.Destroy();
-    surface.Release();
+    for (auto& item : windows) {
+        if (item != nullptr) {
+            item->DestroyOverlay();
+            item->surface.Release();
+        }
+    }
+    windows.clear();
     {
         std::lock_guard<std::mutex> lock(engine.mutex);
         engine.init_done = false;
-        engine.pending_has = false;
-        engine.pending_bytes.clear();
         engine.events.clear();
+        engine.measurements.clear();
+        engine.pending_frames.clear();
+        engine.pending_geometry.clear();
+        engine.pending_lod.clear();
+        engine.pending_polar.clear();
+        engine.pending_placement.clear();
+        engine.pending_visible.clear();
+        engine.pending_keyboards.clear();
+        engine.pending_dumps.clear();
     }
 }
 
@@ -1324,14 +1707,8 @@ void EngineThreadMain(keel_xr_ui_config config) {
 
 extern "C" {
 
-int32_t keel_xr_ui_start(const keel_xr_ui_config* config) {
+int32_t keel_xr_ui_start(void) {
     UiEngine& engine = State();
-    const keel_xr_ui_config empty = {};
-    const keel_xr_ui_config source = config != nullptr ? *config : empty;
-    if (source.abi_version != 0 && source.abi_version != KEEL_XR_UI_ABI_VERSION) {
-        SetError(engine, "keel_xr_ui_config.abi_version 不匹配");
-        return KEEL_XR_E_INVALID_ARG;
-    }
     std::thread old_thread;
     {
         std::lock_guard<std::mutex> lock(engine.mutex);
@@ -1339,25 +1716,13 @@ int32_t keel_xr_ui_start(const keel_xr_ui_config* config) {
         if (engine.thread.joinable()) old_thread = std::move(engine.thread);
     }
     if (old_thread.joinable()) old_thread.join();
-
-    keel_xr_ui_config normalized = source;
-    normalized.abi_version = KEEL_XR_UI_ABI_VERSION;
-    if (normalized.width_px == 0) normalized.width_px = kDefaultWidth;
-    if (normalized.height_px == 0) normalized.height_px = kDefaultHeight;
-    if (normalized.width_meters <= 0.0f) normalized.width_meters = 0.9f;
-    if (normalized.hmd_distance_meters <= 0.0f) normalized.hmd_distance_meters = 1.2f;
-    if (normalized.overlay_title[0] == '\0') {
-        std::snprintf(normalized.overlay_title, sizeof(normalized.overlay_title), "%s", "Keel XR UI");
-    }
-
     {
         std::lock_guard<std::mutex> lock(engine.mutex);
         engine.init_done = false;
         engine.init_result = KEEL_XR_E_INIT;
-        engine.keyboard_request.store(0);
-        engine.mode_request.store(-1);
+        engine.dump_completed_count = 0;
         engine.running.store(true);
-        engine.thread = std::thread(EngineThreadMain, normalized);
+        engine.thread = std::thread(EngineThreadMain);
     }
     std::unique_lock<std::mutex> lock(engine.mutex);
     const bool ready = engine.cv.wait_for(lock, std::chrono::seconds(15), [&engine] { return engine.init_done; });
@@ -1393,18 +1758,141 @@ int32_t keel_xr_ui_is_running(void) {
     return engine.running.load() && engine.init_result == KEEL_XR_OK ? 1 : 0;
 }
 
-int32_t keel_xr_ui_submit(const uint8_t* data, uint32_t length, uint32_t revision) {
-    if (data == nullptr || length == 0) return KEEL_XR_E_INVALID_ARG;
+int32_t keel_xr_window_register(const keel_xr_window_config* config) {
+    if (config == nullptr || config->key[0] == '\0') return KEEL_XR_E_INVALID_ARG;
     UiEngine& engine = State();
     std::lock_guard<std::mutex> lock(engine.mutex);
     if (!engine.running.load()) return KEEL_XR_E_NOT_RUNNING;
-    engine.pending_bytes.assign(data, data + length);
-    engine.pending_revision = revision;
-    engine.pending_has = true;
+    engine.pending_registers.push_back(*config);
     return KEEL_XR_OK;
 }
 
-int32_t keel_xr_ui_poll_event(keel_xr_ui_event* out) {
+int32_t keel_xr_window_unregister(const char* key) {
+    if (key == nullptr || key[0] == '\0') return KEEL_XR_E_INVALID_ARG;
+    UiEngine& engine = State();
+    std::lock_guard<std::mutex> lock(engine.mutex);
+    if (!engine.running.load()) return KEEL_XR_E_NOT_RUNNING;
+    engine.pending_unregisters.emplace_back(key);
+    return KEEL_XR_OK;
+}
+
+int32_t keel_xr_window_submit(const char* key, const uint8_t* data, uint32_t length, uint32_t revision) {
+    if (key == nullptr || key[0] == '\0' || data == nullptr || length == 0) return KEEL_XR_E_INVALID_ARG;
+    UiEngine& engine = State();
+    std::lock_guard<std::mutex> lock(engine.mutex);
+    if (!engine.running.load()) return KEEL_XR_E_NOT_RUNNING;
+    UiEngine::PendingFrame frame;
+    frame.bytes.assign(data, data + length);
+    frame.revision = revision;
+    engine.pending_frames[std::string(key)] = std::move(frame);
+    return KEEL_XR_OK;
+}
+
+int32_t keel_xr_window_set_geometry(const char* key, uint32_t surface_width_dp, uint32_t surface_height_dp,
+                                    uint32_t card_width_dp, uint32_t card_height_dp, float dpi,
+                                    float width_meters_at_dpi1) {
+    if (key == nullptr || key[0] == '\0') return KEEL_XR_E_INVALID_ARG;
+    UiEngine& engine = State();
+    std::lock_guard<std::mutex> lock(engine.mutex);
+    if (!engine.running.load()) return KEEL_XR_E_NOT_RUNNING;
+    UiEngine::PendingGeometry geometry;
+    geometry.surface_w = surface_width_dp;
+    geometry.surface_h = surface_height_dp;
+    geometry.card_w = card_width_dp;
+    geometry.card_h = card_height_dp;
+    geometry.dpi = dpi;
+    geometry.width_meters_at_dpi1 = width_meters_at_dpi1;
+    engine.pending_geometry[std::string(key)] = geometry;
+    return KEEL_XR_OK;
+}
+
+int32_t keel_xr_window_set_lod(const char* key, float scale) {
+    if (key == nullptr || key[0] == '\0' || scale <= 0.0f) return KEEL_XR_E_INVALID_ARG;
+    UiEngine& engine = State();
+    std::lock_guard<std::mutex> lock(engine.mutex);
+    if (!engine.running.load()) return KEEL_XR_E_NOT_RUNNING;
+    engine.pending_lod[std::string(key)] = scale;
+    return KEEL_XR_OK;
+}
+
+int32_t keel_xr_window_set_polar_pose(const char* key, float azimuth_deg, float radius_m, float height_m) {
+    if (key == nullptr || key[0] == '\0') return KEEL_XR_E_INVALID_ARG;
+    UiEngine& engine = State();
+    std::lock_guard<std::mutex> lock(engine.mutex);
+    if (!engine.running.load()) return KEEL_XR_E_NOT_RUNNING;
+    UiEngine::PendingPolar polar;
+    polar.azimuth_deg = azimuth_deg;
+    polar.radius = radius_m;
+    polar.height = height_m;
+    engine.pending_polar[std::string(key)] = polar;
+    return KEEL_XR_OK;
+}
+
+int32_t keel_xr_window_set_placement(const char* key, uint32_t follow_head, float distance_m) {
+    if (key == nullptr || key[0] == '\0') return KEEL_XR_E_INVALID_ARG;
+    UiEngine& engine = State();
+    std::lock_guard<std::mutex> lock(engine.mutex);
+    if (!engine.running.load()) return KEEL_XR_E_NOT_RUNNING;
+    UiEngine::PendingPlacement placement;
+    placement.follow = follow_head != 0;
+    placement.distance = distance_m;
+    engine.pending_placement[std::string(key)] = placement;
+    return KEEL_XR_OK;
+}
+
+int32_t keel_xr_window_set_visible(const char* key, int32_t visible) {
+    if (key == nullptr || key[0] == '\0') return KEEL_XR_E_INVALID_ARG;
+    UiEngine& engine = State();
+    std::lock_guard<std::mutex> lock(engine.mutex);
+    if (!engine.running.load()) return KEEL_XR_E_NOT_RUNNING;
+    engine.pending_visible[std::string(key)] = visible != 0;
+    return KEEL_XR_OK;
+}
+
+int32_t keel_xr_window_show_keyboard(const char* key, int32_t show) {
+    if (key == nullptr || key[0] == '\0') return KEEL_XR_E_INVALID_ARG;
+    UiEngine& engine = State();
+    std::lock_guard<std::mutex> lock(engine.mutex);
+    if (!engine.running.load()) return KEEL_XR_E_NOT_RUNNING;
+    UiEngine::PendingKeyboard request;
+    request.key = key;
+    request.show = show != 0;
+    engine.pending_keyboards.push_back(std::move(request));
+    return KEEL_XR_OK;
+}
+
+int32_t keel_xr_window_measure(const char* key, float* out_distance_m, float* out_angular_deg) {
+    if (key == nullptr || key[0] == '\0' || out_distance_m == nullptr || out_angular_deg == nullptr) {
+        return KEEL_XR_E_INVALID_ARG;
+    }
+    UiEngine& engine = State();
+    std::lock_guard<std::mutex> lock(engine.mutex);
+    const auto it = engine.measurements.find(key);
+    if (it == engine.measurements.end() || !it->second.valid) return KEEL_XR_E_NOT_FOUND;
+    *out_distance_m = it->second.distance_m;
+    *out_angular_deg = it->second.angular_deg;
+    return KEEL_XR_OK;
+}
+
+int32_t keel_xr_window_save_frame_bmp(const char* key, const char* path_utf8) {
+    if (key == nullptr || key[0] == '\0' || path_utf8 == nullptr || path_utf8[0] == '\0') {
+        return KEEL_XR_E_INVALID_ARG;
+    }
+    UiEngine& engine = State();
+    std::unique_lock<std::mutex> lock(engine.mutex);
+    if (!engine.running.load()) return KEEL_XR_E_NOT_RUNNING;
+    const int before = engine.dump_completed_count;
+    UiEngine::PendingDump dump;
+    dump.key = key;
+    dump.path = path_utf8;
+    engine.pending_dumps.push_back(std::move(dump));
+    const bool done = engine.cv.wait_for(lock, std::chrono::seconds(3),
+                                         [&engine, before] { return engine.dump_completed_count > before; });
+    if (!done) return KEEL_XR_E_IO;
+    return engine.dump_result;
+}
+
+int32_t keel_xr_ui_poll_event(keel_xr_window_event* out) {
     if (out == nullptr) return KEEL_XR_E_INVALID_ARG;
     UiEngine& engine = State();
     std::lock_guard<std::mutex> lock(engine.mutex);
@@ -1412,49 +1900,6 @@ int32_t keel_xr_ui_poll_event(keel_xr_ui_event* out) {
     *out = engine.events.front();
     engine.events.pop_front();
     return KEEL_XR_OK;
-}
-
-int32_t keel_xr_ui_show_dashboard(void) {
-    UiEngine& engine = State();
-    if (!engine.running.load()) return KEEL_XR_E_NOT_RUNNING;
-    engine.show_request.store(true);
-    return KEEL_XR_OK;
-}
-
-int32_t keel_xr_ui_set_visible(int32_t visible) {
-    UiEngine& engine = State();
-    if (!engine.running.load()) return KEEL_XR_E_NOT_RUNNING;
-    engine.visible_request.store(visible != 0 ? 1 : 2);
-    return KEEL_XR_OK;
-}
-
-int32_t keel_xr_ui_show_keyboard(int32_t show) {
-    UiEngine& engine = State();
-    if (!engine.running.load()) return KEEL_XR_E_NOT_RUNNING;
-    engine.keyboard_request.store(show != 0 ? 1 : 2);
-    return KEEL_XR_OK;
-}
-
-int32_t keel_xr_ui_set_overlay_mode(int32_t dashboard, float hmd_distance_meters) {
-    UiEngine& engine = State();
-    if (!engine.running.load()) return KEEL_XR_E_NOT_RUNNING;
-    engine.mode_distance.store(hmd_distance_meters);
-    engine.mode_request.store(dashboard != 0 ? 1 : 2);
-    return KEEL_XR_OK;
-}
-
-int32_t keel_xr_ui_save_frame_bmp(const char* path_utf8) {
-    if (path_utf8 == nullptr || path_utf8[0] == '\0') return KEEL_XR_E_INVALID_ARG;
-    UiEngine& engine = State();
-    std::unique_lock<std::mutex> lock(engine.mutex);
-    if (!engine.running.load()) return KEEL_XR_E_NOT_RUNNING;
-    engine.dump_path = path_utf8;
-    engine.dump_requested = true;
-    engine.dump_done = false;
-    engine.cv.notify_all();
-    const bool done = engine.cv.wait_for(lock, std::chrono::seconds(3), [&engine] { return engine.dump_done; });
-    if (!done) return KEEL_XR_E_IO;
-    return engine.dump_result;
 }
 
 const char* keel_xr_ui_last_error(void) {

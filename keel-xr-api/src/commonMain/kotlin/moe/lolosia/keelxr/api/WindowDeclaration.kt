@@ -1,0 +1,32 @@
+package moe.lolosia.keelxr.api
+
+import kotlinx.serialization.Serializable
+
+/**
+ * 窗口声明：拥有者定义标题/材质/边框/默认纵横比/物理宽度与能力，
+ * 几何、锁定、操作模式/激活态由运行时权威维护并回推状态快照。
+ */
+@Serializable
+data class WindowDeclaration(
+    val key: String,
+    val title: String = "",
+    val background: WindowBackground = WindowBackground.OPAQUE,
+    val frame: WindowFrame = WindowFrame.BASELINE,
+    val aspect: WindowAspect = WindowAspect.LANDSCAPE_16_9,
+    val logicalSizePx: WindowSize = WindowSize.Landscape16x9,
+    val dpi: Float = 1.0f,
+    val widthMetersAtDpi1: Float = 0.9f,
+    val lod: WindowLodConfig = WindowLodConfig(),
+    val placement: WindowPlacementMode = WindowPlacementMode.WORLD,
+    val follow: FollowSettings = FollowSettings(),
+    val capabilities: WindowCapabilities = WindowCapabilities(),
+    val customRegions: List<ChromeRegion> = emptyList(),
+) {
+    companion object {
+        /** 生成指定纵横比预设对应的默认逻辑尺寸。 */
+        fun defaultLogicalSize(aspect: WindowAspect): WindowSize = when (aspect) {
+            WindowAspect.PORTRAIT_9_16 -> WindowSize.Portrait9x16
+            WindowAspect.LANDSCAPE_16_9, WindowAspect.FREE -> WindowSize.Landscape16x9
+        }
+    }
+}

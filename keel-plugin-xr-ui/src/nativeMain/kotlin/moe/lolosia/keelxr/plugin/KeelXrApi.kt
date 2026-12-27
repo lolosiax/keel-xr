@@ -2,8 +2,8 @@ package moe.lolosia.keelxr.plugin
 
 import kotlinx.cinterop.*
 import keelxrui.keel_xr_session_config
-import keelxrui.keel_xr_ui_config
-import keelxrui.keel_xr_ui_event
+import keelxrui.keel_xr_window_config
+import keelxrui.keel_xr_window_event
 import platform.windows.FreeLibrary
 import platform.windows.GetFullPathNameW
 import platform.windows.GetProcAddress
@@ -25,65 +25,137 @@ class KeelXrApi private constructor(private val module: HMODULE) {
     private val sessionLastErrorFn: CPointer<CFunction<() -> CPointer<kotlinx.cinterop.ByteVar>?>>? =
         GetProcAddress(module, "keel_xr_last_error")?.reinterpret()
 
-    private val uiStartFn: CPointer<CFunction<(CPointer<keel_xr_ui_config>?) -> Int>>? =
+    private val uiStartFn: CPointer<CFunction<() -> Int>>? =
         GetProcAddress(module, "keel_xr_ui_start")?.reinterpret()
     private val uiStopFn: CPointer<CFunction<() -> Int>>? =
         GetProcAddress(module, "keel_xr_ui_stop")?.reinterpret()
     private val uiIsRunningFn: CPointer<CFunction<() -> Int>>? =
         GetProcAddress(module, "keel_xr_ui_is_running")?.reinterpret()
-    private val uiSubmitFn: CPointer<CFunction<(CPointer<kotlinx.cinterop.UByteVar>?, UInt, UInt) -> Int>>? =
-        GetProcAddress(module, "keel_xr_ui_submit")?.reinterpret()
-    private val uiPollEventFn: CPointer<CFunction<(CPointer<keel_xr_ui_event>?) -> Int>>? =
-        GetProcAddress(module, "keel_xr_ui_poll_event")?.reinterpret()
-    private val uiShowDashboardFn: CPointer<CFunction<() -> Int>>? =
-        GetProcAddress(module, "keel_xr_ui_show_dashboard")?.reinterpret()
-    private val uiSetVisibleFn: CPointer<CFunction<(Int) -> Int>>? =
-        GetProcAddress(module, "keel_xr_ui_set_visible")?.reinterpret()
-    private val uiShowKeyboardFn: CPointer<CFunction<(Int) -> Int>>? =
-        GetProcAddress(module, "keel_xr_ui_show_keyboard")?.reinterpret()
-    private val uiSetOverlayModeFn: CPointer<CFunction<(Int, Float) -> Int>>? =
-        GetProcAddress(module, "keel_xr_ui_set_overlay_mode")?.reinterpret()
     private val uiLastErrorFn: CPointer<CFunction<() -> CPointer<kotlinx.cinterop.ByteVar>?>>? =
         GetProcAddress(module, "keel_xr_ui_last_error")?.reinterpret()
-    private val uiSaveFrameFn: CPointer<CFunction<(CPointer<ByteVar>?) -> Int>>? =
-        GetProcAddress(module, "keel_xr_ui_save_frame_bmp")?.reinterpret()
+    private val uiPollEventFn: CPointer<CFunction<(CPointer<keel_xr_window_event>?) -> Int>>? =
+        GetProcAddress(module, "keel_xr_ui_poll_event")?.reinterpret()
+
+    private val windowRegisterFn: CPointer<CFunction<(CPointer<keel_xr_window_config>?) -> Int>>? =
+        GetProcAddress(module, "keel_xr_window_register")?.reinterpret()
+    private val windowUnregisterFn: CPointer<CFunction<(CPointer<ByteVar>?) -> Int>>? =
+        GetProcAddress(module, "keel_xr_window_unregister")?.reinterpret()
+    private val windowSubmitFn: CPointer<CFunction<(CPointer<ByteVar>?, CPointer<UByteVar>?, UInt, UInt) -> Int>>? =
+        GetProcAddress(module, "keel_xr_window_submit")?.reinterpret()
+    private val windowSetGeometryFn: CPointer<CFunction<(CPointer<ByteVar>?, UInt, UInt, UInt, UInt, Float, Float) -> Int>>? =
+        GetProcAddress(module, "keel_xr_window_set_geometry")?.reinterpret()
+    private val windowSetLodFn: CPointer<CFunction<(CPointer<ByteVar>?, Float) -> Int>>? =
+        GetProcAddress(module, "keel_xr_window_set_lod")?.reinterpret()
+    private val windowSetPolarPoseFn: CPointer<CFunction<(CPointer<ByteVar>?, Float, Float, Float) -> Int>>? =
+        GetProcAddress(module, "keel_xr_window_set_polar_pose")?.reinterpret()
+    private val windowSetPlacementFn: CPointer<CFunction<(CPointer<ByteVar>?, UInt, Float) -> Int>>? =
+        GetProcAddress(module, "keel_xr_window_set_placement")?.reinterpret()
+    private val windowSetVisibleFn: CPointer<CFunction<(CPointer<ByteVar>?, Int) -> Int>>? =
+        GetProcAddress(module, "keel_xr_window_set_visible")?.reinterpret()
+    private val windowShowKeyboardFn: CPointer<CFunction<(CPointer<ByteVar>?, Int) -> Int>>? =
+        GetProcAddress(module, "keel_xr_window_show_keyboard")?.reinterpret()
+    private val windowMeasureFn: CPointer<CFunction<(CPointer<ByteVar>?, CPointer<FloatVar>?, CPointer<FloatVar>?) -> Int>>? =
+        GetProcAddress(module, "keel_xr_window_measure")?.reinterpret()
+    private val windowSaveFrameFn: CPointer<CFunction<(CPointer<ByteVar>?, CPointer<ByteVar>?) -> Int>>? =
+        GetProcAddress(module, "keel_xr_window_save_frame_bmp")?.reinterpret()
 
     private val missing: Boolean =
         sessionStartFn == null || sessionStopFn == null || sessionIsRunningFn == null || sessionLastErrorFn == null ||
-            uiStartFn == null || uiStopFn == null || uiIsRunningFn == null || uiSubmitFn == null ||
-            uiPollEventFn == null || uiShowDashboardFn == null || uiSetVisibleFn == null || uiLastErrorFn == null
+            uiStartFn == null || uiStopFn == null || uiIsRunningFn == null || uiLastErrorFn == null || uiPollEventFn == null ||
+            windowRegisterFn == null || windowUnregisterFn == null || windowSubmitFn == null ||
+            windowSetGeometryFn == null || windowSetLodFn == null || windowSetPolarPoseFn == null ||
+            windowSetPlacementFn == null || windowSetVisibleFn == null || windowShowKeyboardFn == null ||
+            windowMeasureFn == null || windowSaveFrameFn == null
 
     fun sessionStart(config: CPointer<keel_xr_session_config>): Int = sessionStartFn?.invoke(config) ?: -1
     fun sessionStop(): Int = sessionStopFn?.invoke() ?: -1
     fun sessionIsRunning(): Int = sessionIsRunningFn?.invoke() ?: 0
     fun sessionLastError(): String = sessionLastErrorFn?.invoke()?.toKString().orEmpty()
 
-    fun uiStart(config: CPointer<keel_xr_ui_config>): Int = uiStartFn?.invoke(config) ?: -1
+    fun uiStart(): Int = uiStartFn?.invoke() ?: -1
     fun uiStop(): Int = uiStopFn?.invoke() ?: -1
     fun uiIsRunning(): Int = uiIsRunningFn?.invoke() ?: 0
-    fun uiShowDashboard(): Int = uiShowDashboardFn?.invoke() ?: -1
-    fun uiSetVisible(visible: Boolean): Int = uiSetVisibleFn?.invoke(if (visible) 1 else 0) ?: -1
-    fun uiShowKeyboard(show: Boolean): Int = uiShowKeyboardFn?.invoke(if (show) 1 else 0) ?: -1
-    fun uiSetOverlayMode(dashboard: Boolean, hmdDistanceMeters: Float): Int =
-        uiSetOverlayModeFn?.invoke(if (dashboard) 1 else 0, hmdDistanceMeters) ?: -1
     fun uiLastError(): String = uiLastErrorFn?.invoke()?.toKString().orEmpty()
+    fun pollEvent(out: CPointer<keel_xr_window_event>): Int = uiPollEventFn?.invoke(out) ?: -1
 
-    fun submit(bytes: ByteArray, revision: Int): Int = bytes.usePinned { pinned ->
-        uiSubmitFn?.invoke(pinned.addressOf(0).reinterpret(), bytes.size.toUInt(), revision.toUInt()) ?: -1
+    fun windowRegister(config: CPointer<keel_xr_window_config>): Int = windowRegisterFn?.invoke(config) ?: -1
+
+    fun windowUnregister(key: String): Int = withCString(key) { keyPtr ->
+        windowUnregisterFn?.invoke(keyPtr) ?: -1
     }
 
-    fun pollEvent(out: CPointer<keel_xr_ui_event>): Int = uiPollEventFn?.invoke(out) ?: -1
+    fun windowSubmit(key: String, bytes: ByteArray, revision: Int): Int = bytes.usePinned { pinned ->
+        withCString(key) { keyPtr ->
+            windowSubmitFn?.invoke(keyPtr, pinned.addressOf(0).reinterpret(), bytes.size.toUInt(), revision.toUInt()) ?: -1
+        }
+    }
 
-    fun saveFrameBmp(path: String): Int = memScoped {
-        val utf8 = path.encodeToByteArray()
-        val buffer = allocArray<ByteVar>(utf8.size + 1)
-        for (i in utf8.indices) buffer[i] = utf8[i]
-        buffer[utf8.size] = 0
-        uiSaveFrameFn?.invoke(buffer) ?: -1
+    fun windowSetGeometry(
+        key: String,
+        surfaceWidthDp: Float,
+        surfaceHeightDp: Float,
+        cardWidthDp: Float,
+        cardHeightDp: Float,
+        dpi: Float,
+        widthMetersAtDpi1: Float,
+    ): Int = withCString(key) { keyPtr ->
+        windowSetGeometryFn?.invoke(
+            keyPtr,
+            surfaceWidthDp.toUInt(),
+            surfaceHeightDp.toUInt(),
+            cardWidthDp.toUInt(),
+            cardHeightDp.toUInt(),
+            dpi,
+            widthMetersAtDpi1,
+        ) ?: -1
+    }
+
+    fun windowSetLod(key: String, scale: Float): Int = withCString(key) { keyPtr ->
+        windowSetLodFn?.invoke(keyPtr, scale) ?: -1
+    }
+
+    fun windowSetPolarPose(key: String, azimuthDeg: Float, radiusMeters: Float, heightMeters: Float): Int =
+        withCString(key) { keyPtr ->
+            windowSetPolarPoseFn?.invoke(keyPtr, azimuthDeg, radiusMeters, heightMeters) ?: -1
+        }
+
+    fun windowSetPlacement(key: String, followHead: Boolean, distanceMeters: Float): Int = withCString(key) { keyPtr ->
+        windowSetPlacementFn?.invoke(keyPtr, if (followHead) 1u else 0u, distanceMeters) ?: -1
+    }
+
+    fun windowSetVisible(key: String, visible: Boolean): Int = withCString(key) { keyPtr ->
+        windowSetVisibleFn?.invoke(keyPtr, if (visible) 1 else 0) ?: -1
+    }
+
+    fun windowShowKeyboard(key: String, show: Boolean): Int = withCString(key) { keyPtr ->
+        windowShowKeyboardFn?.invoke(keyPtr, if (show) 1 else 0) ?: -1
+    }
+
+    fun windowMeasure(key: String): Pair<Float, Float>? = memScoped {
+        val distance = alloc<FloatVar>()
+        val angular = alloc<FloatVar>()
+        val rc = withCString(key) { keyPtr ->
+            windowMeasureFn?.invoke(keyPtr, distance.ptr, angular.ptr) ?: -1
+        }
+        if (rc == 0) distance.value to angular.value else null
+    }
+
+    fun windowSaveFrameBmp(key: String, path: String): Int = withCString(key) { keyPtr ->
+        withCString(path) { pathPtr ->
+            windowSaveFrameFn?.invoke(keyPtr, pathPtr) ?: -1
+        }
     }
 
     fun close() {
         FreeLibrary(module)
+    }
+
+    private inline fun <T> withCString(text: String, block: (CPointer<ByteVar>) -> T): T = memScoped {
+        val utf8 = text.encodeToByteArray()
+        val buffer = allocArray<ByteVar>(utf8.size + 1)
+        for (i in utf8.indices) buffer[i] = utf8[i]
+        buffer[utf8.size] = 0
+        block(buffer)
     }
 
     companion object {

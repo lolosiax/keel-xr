@@ -1,0 +1,1380 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>keel-xr 可操作窗口 · 基准边框 UI 示例</title>
+<style>
+  :root {
+    --font: "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
+    --panel-bg: #141c2b;
+    --panel-border: #253247;
+    --panel-text: #dbe6f5;
+    --panel-muted: #8ea0b8;
+    --stage-bg: #0b1220;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    font-family: var(--font);
+    background: #0a101a;
+    color: #e8f0fb;
+    overflow: hidden;
+  }
+
+  .app { display: flex; height: 100vh; min-height: 700px; }
+
+  /* ---------------- 左侧控制/说明面板 ---------------- */
+  .panel {
+    width: 304px;
+    flex: none;
+    background: var(--panel-bg);
+    border-right: 1px solid var(--panel-border);
+    padding: 16px 14px 18px;
+    overflow-y: auto;
+    font-size: 12px;
+    color: var(--panel-text);
+  }
+  .panel h1 { font-size: 16px; margin: 0 0 2px; letter-spacing: .2px; }
+  .panel .sub { color: var(--panel-muted); font-size: 11px; margin-bottom: 14px; line-height: 1.5; }
+  .group { margin-bottom: 14px; }
+  .group-title {
+    font-size: 11px; color: var(--panel-muted); text-transform: uppercase;
+    letter-spacing: .8px; margin: 0 0 8px;
+  }
+  .seg { display: flex; gap: 6px; }
+  .seg button {
+    flex: 1; padding: 7px 8px; border-radius: 8px; cursor: pointer;
+    border: 1px solid #2b3a52; background: #1b2638; color: #cdd9ec; font-family: var(--font); font-size: 12px;
+  }
+  .seg button.on { background: #2f6fed; border-color: #4f8bff; color: #fff; }
+  .row-line { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 7px 0; }
+  .row-line label { color: var(--panel-text); }
+  .row-line input[type=checkbox] { accent-color: #4f8bff; width: 15px; height: 15px; }
+  select {
+    background: #1b2638; color: #dbe6f5; border: 1px solid #2b3a52; border-radius: 8px;
+    padding: 5px 8px; font-family: var(--font); font-size: 12px; width: 142px;
+  }
+  input[type=range] { width: 142px; accent-color: #4f8bff; }
+  .lod-box {
+    margin-top: 8px; padding: 9px 10px; border-radius: 10px; background: #1a2537;
+    border: 1px solid #26364d; line-height: 1.7; font-size: 11px; color: #b7c8de;
+  }
+  .lod-box b { color: #fff; }
+  .lod-tier {
+    display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: 11px;
+    background: rgba(79, 139, 255, .2); color: #9dc0ff; border: 1px solid rgba(79, 139, 255, .35);
+  }
+  .hint { color: var(--panel-muted); line-height: 1.75; font-size: 11px; margin: 0; padding-left: 16px; }
+  .hint li { margin-bottom: 3px; }
+  .restore-row { display: flex; gap: 6px; margin-top: 6px; }
+  .restore-row button {
+    flex: 1; padding: 6px; border-radius: 8px; cursor: pointer; font-family: var(--font); font-size: 12px;
+    border: 1px solid #2b3a52; background: #1b2638; color: #cdd9ec;
+  }
+  .restore-row button:disabled { opacity: .4; cursor: default; }
+
+  /* ---------------- 舞台（模拟 VR 场景） ---------------- */
+  .stage {
+    flex: 1; position: relative; overflow: auto; background: var(--stage-bg);
+    display: flex; align-items: center; justify-content: center;
+  }
+  .stage-inner {
+    position: relative; width: 1120px; height: 760px; flex: none; overflow: hidden;
+    border-radius: 16px;
+    box-shadow: 0 0 0 1px #22314a, 0 30px 80px rgba(0,0,0,.55);
+  }
+  .scene {
+    position: absolute; inset: 0;
+    background:
+      radial-gradient(1200px 480px at 68% 10%, rgba(86, 152, 232, .30), transparent 62%),
+      linear-gradient(180deg, #172640 0%, #22395c 42%, #16243b 62%, #0e1728 100%);
+  }
+  .scene::before {
+    content: ""; position: absolute; left: -20%; right: -20%; bottom: -4%; height: 46%;
+    background:
+      linear-gradient(180deg, rgba(84, 140, 214, .26), rgba(20, 34, 56, 0) 55%),
+      repeating-linear-gradient(90deg, rgba(120, 170, 240, .16) 0 1px, transparent 1px 92px),
+      repeating-linear-gradient(0deg, rgba(120, 170, 240, .14) 0 1px, transparent 1px 62px);
+    transform: perspective(420px) rotateX(58deg); transform-origin: bottom center;
+    mask-image: linear-gradient(180deg, transparent 0%, #000 42%);
+    -webkit-mask-image: linear-gradient(180deg, transparent 0%, #000 42%);
+  }
+  .cube { position: absolute; border-radius: 10px; pointer-events: none; }
+  .cube.sky {
+    width: 84px; height: 84px; left: 470px; top: 596px;
+    background: linear-gradient(145deg, #9bdcff, #4fb6f4 70%, #2a8fd6);
+    box-shadow: 0 24px 46px rgba(10, 40, 70, .45), inset 0 2px 10px rgba(255,255,255,.55);
+    transform: rotate(14deg) skewY(-4deg);
+  }
+  .cube.lav {
+    width: 52px; height: 52px; left: 604px; top: 646px;
+    background: linear-gradient(145deg, #e4d1ff, #b798f5 70%, #8c6bd8);
+    box-shadow: 0 18px 30px rgba(30, 20, 70, .45), inset 0 2px 8px rgba(255,255,255,.55);
+    transform: rotate(-8deg);
+  }
+  .scene-caption {
+    position: absolute; left: 20px; top: 16px; font-size: 12px; color: rgba(205, 225, 250, .55);
+    letter-spacing: .4px; pointer-events: none;
+  }
+
+  /* ---------------- 窗口（Cloud Mica 变量按主题覆盖） ---------------- */
+  body.theme-blue {
+    --win-bg: linear-gradient(180deg, rgba(248, 251, 255, .965), rgba(237, 243, 253, .945));
+    --win-border: rgba(255, 255, 255, .72);
+    --win-shadow: rgba(8, 22, 48, .42);
+    --text: #172236;
+    --muted: #5d6d85;
+    --card-bg: rgba(255, 255, 255, .74);
+    --card-border: rgba(255, 255, 255, .86);
+    --card-shadow: rgba(30, 58, 104, .10);
+    --capsule-bg: rgba(250, 252, 255, .86);
+    --capsule-border: rgba(255, 255, 255, .85);
+    --capsule-shadow: rgba(16, 38, 76, .28);
+    --hover-bg: rgba(47, 111, 237, .10);
+    --accent: #2f6fed;
+    --accent-soft: rgba(47, 111, 237, .14);
+    --chip-bg: rgba(47, 111, 237, .10);
+    --chip-text: #1f5bd6;
+    --btn-bg: rgba(255, 255, 255, .82);
+    --btn-border: rgba(46, 74, 122, .16);
+    --input-bg: rgba(255, 255, 255, .78);
+    --track-bg: rgba(32, 58, 100, .12);
+    --dot-blue: #3b82f6;
+  }
+  body.theme-purple {
+    --win-bg: linear-gradient(180deg, rgba(252, 248, 255, .965), rgba(244, 236, 253, .945));
+    --win-border: rgba(255, 255, 255, .74);
+    --win-shadow: rgba(34, 12, 62, .42);
+    --text: #251a3a;
+    --muted: #6f6288;
+    --card-bg: rgba(255, 255, 255, .74);
+    --card-border: rgba(255, 255, 255, .86);
+    --card-shadow: rgba(84, 40, 140, .10);
+    --capsule-bg: rgba(252, 249, 255, .88);
+    --capsule-border: rgba(255, 255, 255, .86);
+    --capsule-shadow: rgba(44, 18, 84, .28);
+    --hover-bg: rgba(140, 92, 246, .12);
+    --accent: #8b5cf6;
+    --accent-soft: rgba(139, 92, 246, .15);
+    --chip-bg: rgba(139, 92, 246, .11);
+    --chip-text: #6d3ee0;
+    --btn-bg: rgba(255, 255, 255, .84);
+    --btn-border: rgba(90, 62, 140, .16);
+    --input-bg: rgba(255, 255, 255, .8);
+    --track-bg: rgba(60, 36, 110, .12);
+    --dot-blue: #8b5cf6;
+  }
+  body.theme-dark {
+    --win-bg: linear-gradient(180deg, rgba(30, 42, 62, .95), rgba(19, 28, 44, .95));
+    --win-border: rgba(132, 168, 226, .24);
+    --win-shadow: rgba(0, 0, 0, .58);
+    --text: #e7effc;
+    --muted: #98aac4;
+    --card-bg: rgba(43, 58, 84, .62);
+    --card-border: rgba(124, 158, 214, .18);
+    --card-shadow: rgba(0, 0, 0, .22);
+    --capsule-bg: rgba(30, 43, 64, .86);
+    --capsule-border: rgba(126, 162, 220, .22);
+    --capsule-shadow: rgba(0, 0, 0, .45);
+    --hover-bg: rgba(96, 156, 255, .18);
+    --accent: #5a9bff;
+    --accent-soft: rgba(90, 155, 255, .18);
+    --chip-bg: rgba(90, 155, 255, .16);
+    --chip-text: #a8c8ff;
+    --btn-bg: rgba(56, 76, 108, .72);
+    --btn-border: rgba(126, 162, 220, .22);
+    --input-bg: rgba(20, 30, 48, .62);
+    --track-bg: rgba(140, 176, 234, .18);
+    --dot-blue: #5a9bff;
+  }
+
+  /* 窗口外壳透明：只有 window-card 是云母窗口本体；底部胶囊行、DPI 竖条、缩放按钮在窗口外部 */
+  .window {
+    position: absolute;
+    display: flex; flex-direction: column;
+    background: transparent;
+    color: var(--text);
+    overflow: visible;
+    user-select: none;
+  }
+  .window-card {
+    position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column;
+    border-radius: 20px;
+    background: var(--win-bg);
+    border: 1px solid var(--win-border);
+    box-shadow: 0 26px 64px var(--win-shadow), inset 0 1px 0 rgba(255, 255, 255, .55);
+    backdrop-filter: blur(22px) saturate(118%);
+    -webkit-backdrop-filter: blur(22px) saturate(118%);
+    overflow: hidden;
+    transition: box-shadow .18s ease, border-color .18s ease, background .2s ease;
+  }
+  .win-main { left: 330px; top: 96px; width: 756px; height: 428px; }
+  .win-small { left: 56px; top: 150px; width: 244px; height: 448px; }
+  .win-small .window-card { border-radius: 18px; }
+  .window.active .window-card {
+    border-color: color-mix(in srgb, var(--accent) 55%, var(--win-border));
+    box-shadow: 0 30px 74px var(--win-shadow), 0 0 0 2px var(--accent-soft), inset 0 1px 0 rgba(255, 255, 255, .6);
+  }
+  .window.closed { display: none; }
+
+  /* 透明背板：内容区透出场景，卡片为毛玻璃 */
+  body.transparent .window .window-card {
+    background: rgba(255, 255, 255, .05);
+    border-color: rgba(255, 255, 255, .28);
+    box-shadow: 0 24px 60px rgba(0, 0, 0, .38);
+    backdrop-filter: blur(4px);
+  }
+  body.transparent .window.active .window-card {
+    border-color: color-mix(in srgb, var(--accent) 60%, rgba(255,255,255,.3));
+  }
+  body.transparent .window .titlebar { color: #f4f9ff; text-shadow: 0 1px 8px rgba(4, 12, 28, .65); }
+  body.transparent .window .content { background: transparent; }
+  body.transparent .window .content-head .content-title { color: #f4f9ff; text-shadow: 0 1px 6px rgba(4, 12, 28, .5); }
+  body.transparent .window .content-head .content-sub { color: rgba(226, 238, 255, .74); }
+  body.transparent .window .small-note { color: rgba(226, 238, 255, .74); }
+  body.transparent .window .card {
+    background: rgba(248, 251, 255, .56);
+    backdrop-filter: blur(16px) saturate(135%);
+    -webkit-backdrop-filter: blur(16px) saturate(135%);
+    border-color: rgba(255, 255, 255, .65);
+  }
+  body.theme-dark.transparent .window .card { background: rgba(28, 42, 66, .56); border-color: rgba(140,176,234,.25); }
+
+  /* 标题行 */
+  .titlebar {
+    height: 34px; flex: none; display: flex; align-items: center; justify-content: center;
+    padding: 0 14px; font-size: 13.5px; font-weight: 600; letter-spacing: .3px;
+  }
+  .titlebar .title-text { max-width: 78%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .win-small .titlebar { height: 30px; font-size: 12.5px; }
+
+  /* 内容区（在 window-card 内自由填充；内容尺寸不随控件显隐变化） */
+  .content {
+    flex: 1; min-height: 0; min-width: 0; padding: 2px 14px 8px 14px; overflow: hidden;
+    background: transparent;
+  }
+  /* 纵向 DPI 竖条：位于窗口本体右侧外部，默认低透明度，悬浮/亮起时清晰 */
+  .dpi-col {
+    position: absolute; right: -30px; top: 34px; bottom: 46px; width: 30px; z-index: 6;
+    display: flex; flex-direction: column; align-items: center;
+    justify-content: center; gap: 8px;
+    opacity: .34; transition: opacity .3s ease;
+  }
+  .dpi-col:hover, .dpi-col.lit { opacity: 1; }
+  .win-small .dpi-col { right: -28px; top: 30px; bottom: 40px; width: 28px; }
+  .dpi-value {
+    font-size: 9px; color: var(--muted); font-variant-numeric: tabular-nums; line-height: 1;
+  }
+  .dpi-track {
+    position: relative; width: 22px; height: 128px; cursor: ns-resize; touch-action: none;
+  }
+  .dpi-track::before {
+    content: ""; position: absolute; left: 50%; top: 2px; bottom: 2px; width: 4px;
+    transform: translateX(-50%); border-radius: 4px; background: var(--track-bg);
+  }
+  .dpi-thumb {
+    position: absolute; left: 50%; width: 14px; height: 14px; border-radius: 50%;
+    transform: translate(-50%, 50%);
+    background: #fff; border: 2px solid var(--accent);
+    box-shadow: 0 2px 7px rgba(20, 40, 90, .32); bottom: 33.3%;
+    pointer-events: none;
+  }
+  .dpi-bubble {
+    position: absolute; right: 34px; top: 50%; transform: translateY(-50%);
+    background: rgba(16, 24, 38, .9); color: #fff; font-size: 11px; padding: 3px 8px;
+    border-radius: 7px; white-space: nowrap; display: none; pointer-events: none;
+  }
+  .dpi-col.dragging .dpi-bubble { display: block; }
+
+  /* 底部操作区：位于窗口本体外部；胶囊居中，左右无内容区域保持透明 */
+  .chrome-strip {
+    height: 46px; flex: none; display: grid; grid-template-columns: 1fr auto 1fr;
+    align-items: center; padding: 6px 0 0 0; background: transparent;
+  }
+  .win-small .chrome-strip { height: 40px; padding-top: 5px; }
+  .right-slot { justify-self: end; display: flex; align-items: center; }
+
+  .capsule {
+    display: flex; align-items: center; gap: 3px;
+    padding: 4px 5px; border-radius: 999px;
+    background: var(--capsule-bg);
+    border: 1px solid var(--capsule-border);
+    box-shadow: 0 6px 18px var(--capsule-shadow), inset 0 1px 0 rgba(255, 255, 255, .5);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+  }
+  .win-small .capsule { padding: 3px 4px; gap: 2px; }
+  .cbtn {
+    position: relative; width: 30px; height: 30px; border-radius: 50%; border: 0;
+    display: grid; place-items: center; cursor: pointer; color: var(--text);
+    background: transparent; padding: 0; font-family: var(--font);
+    transition: background .12s ease, color .12s ease, opacity .12s ease;
+  }
+  .win-small .cbtn { width: 26px; height: 26px; }
+  .cbtn:hover { background: var(--hover-bg); }
+  .cbtn:active { background: var(--action-soft, var(--accent-soft)); }
+  .cbtn.active { background: var(--accent-soft); color: var(--accent); }
+  .cbtn.disabled, body.locked .cbtn[data-action="move"], body.locked .cbtn[data-action="axes"] {
+    opacity: .32; cursor: not-allowed;
+  }
+  .cbtn.wide {
+    width: 118px; border-radius: 999px; display: flex; align-items: center; justify-content: center; gap: 5px;
+    background: color-mix(in srgb, var(--accent) 7%, transparent);
+    border: 1px solid color-mix(in srgb, var(--accent) 18%, transparent);
+  }
+  .cbtn.wide:hover { background: var(--accent-soft); }
+  .win-small .cbtn.wide { width: 82px; }
+  .cbtn.wide .grip-dots { display: grid; grid-template-columns: repeat(3, 4px); gap: 3px; }
+  .cbtn.wide .grip-dots i { width: 4px; height: 4px; border-radius: 50%; background: currentColor; opacity: .55; }
+  .cbtn.wide .move-arrows { opacity: .75; }
+  /* 完整工具栏：独立按钮组浮在默认操作栏左侧，不推动默认操作栏位置；悬浮操作区 1s 后自动显示 */
+  .dock { position: relative; display: flex; align-items: center; justify-content: center; }
+  .capsule.ext-group {
+    position: absolute; right: calc(100% + 8px); top: 50%;
+    transform: translateY(-50%) translateX(6px);
+    opacity: 0; pointer-events: none;
+    transition: opacity .18s ease, transform .18s ease;
+  }
+  body.ext-visible .capsule.ext-group {
+    opacity: 1; pointer-events: auto; transform: translateY(-50%) translateX(0);
+  }
+  .win-small .capsule.ext-group { right: calc(100% + 6px); }
+
+  .resize-btn {
+    width: 30px; height: 30px; border-radius: 10px; border: 1px solid var(--capsule-border);
+    background: var(--capsule-bg); color: var(--text); display: grid; place-items: center;
+    cursor: nwse-resize; box-shadow: 0 4px 12px var(--capsule-shadow); padding: 0;
+    backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+    opacity: .34; transition: opacity .3s ease, background .15s ease, box-shadow .2s ease;
+  }
+  .win-small .resize-btn { width: 26px; height: 26px; border-radius: 8px; }
+  .resize-btn:hover, .resize-btn.lit {
+    opacity: 1; background: var(--hover-bg);
+    box-shadow: 0 0 0 2px var(--accent-soft), 0 4px 14px var(--capsule-shadow);
+  }
+  /* 锁定后 DPI 栏与右下角缩放按钮不可见（保留位置，不影响内容区尺寸） */
+  body.locked .resize-btn,
+  body.locked .dpi-col { visibility: hidden; opacity: 0; pointer-events: none; }
+  body.locked .setting-geom { opacity: .55; pointer-events: none; }
+
+  /* 只读态：仅隐藏控件（保留占位），内容区域尺寸不变、不可交互 */
+  body.mode-readonly .chrome-strip,
+  body.mode-readonly .dpi-col,
+  body.mode-readonly .titlebar { visibility: hidden; }
+  body.mode-readonly.show-title-readonly .titlebar { visibility: visible; }
+  body.mode-readonly .gizmo,
+  body.mode-readonly .dialog,
+  body.mode-readonly .shade { display: none !important; }
+  body.mode-readonly .window .content { pointer-events: none; filter: saturate(.94); }
+  body.mode-readonly .window .window-card {
+    border-color: var(--win-border);
+    box-shadow: 0 26px 64px var(--win-shadow), inset 0 1px 0 rgba(255, 255, 255, .55);
+  }
+
+  /* 窗口内容组件 */
+  .content-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+  .content-title { font-size: 13px; font-weight: 650; line-height: 1.35; }
+  .content-sub { font-size: 10px; color: var(--muted); margin-top: 1px; }
+  .chips { display: flex; gap: 5px; flex: none; }
+  .chip {
+    border: 0; border-radius: 999px; padding: 4px 9px; font-size: 10.5px; cursor: pointer;
+    background: var(--chip-bg); color: var(--chip-text); font-family: var(--font); font-weight: 600;
+  }
+  .chip.on { background: var(--accent); color: #fff; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; height: calc(100% - 36px); }
+  .card {
+    background: var(--card-bg); border: 1px solid var(--card-border); border-radius: 12px;
+    padding: 8px 10px; box-shadow: 0 3px 12px var(--card-shadow); min-height: 0; overflow: hidden;
+    display: flex; flex-direction: column; gap: 6px;
+  }
+  .card-title { font-size: 10.5px; font-weight: 650; color: var(--muted); letter-spacing: .4px; }
+  .row { display: flex; gap: 6px; align-items: center; }
+  .row.between { justify-content: space-between; }
+  .btn {
+    border: 1px solid var(--btn-border); background: var(--btn-bg); color: var(--text);
+    border-radius: 8px; padding: 5px 12px; font-size: 11px; font-family: var(--font); cursor: pointer;
+  }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  .label { font-size: 11px; color: var(--text); }
+  .switch {
+    width: 28px; height: 16px; border-radius: 999px; background: var(--track-bg); position: relative; flex: none;
+  }
+  .switch::after {
+    content: ""; position: absolute; left: 2px; top: 2px; width: 12px; height: 12px; border-radius: 50%;
+    background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.25);
+  }
+  .switch.on { background: var(--accent); }
+  .switch.on::after { left: 14px; }
+  .input {
+    width: 100%; border: 1px solid var(--btn-border); background: var(--input-bg); color: var(--text);
+    border-radius: 8px; padding: 6px 9px; font-size: 11px; font-family: var(--font); outline: none;
+  }
+  .input:focus { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+  .slider { position: relative; height: 16px; display: flex; align-items: center; }
+  .slider::before { content: ""; position: absolute; left: 0; right: 0; height: 4px; border-radius: 4px; background: var(--track-bg); }
+  .slider-fill { position: absolute; left: 0; height: 4px; border-radius: 4px; background: var(--accent); }
+  .slider-thumb {
+    position: absolute; width: 12px; height: 12px; border-radius: 50%; background: #fff; border: 2px solid var(--accent);
+    transform: translateX(-50%); box-shadow: 0 1px 4px rgba(0,0,0,.2);
+  }
+  .progress { height: 5px; border-radius: 4px; background: var(--track-bg); overflow: hidden; }
+  .progress > div { height: 100%; background: var(--accent); border-radius: 4px; }
+  .materials { display: flex; gap: 6px; flex: 1; min-height: 0; }
+  .mat {
+    flex: 1; border-radius: 9px; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    font-size: 10px; gap: 2px; border: 1px solid var(--card-border); color: var(--text);
+  }
+  .mat em { font-style: normal; font-size: 9px; color: var(--muted); }
+  .mat.mica { background: linear-gradient(160deg, rgba(255,255,255,.86), rgba(236,244,255,.58)); }
+  .mat.glass { background: rgba(255,255,255,.45); }
+  .mat.gauze { background: rgba(255,255,255,.22); }
+  body.theme-dark .mat.mica { background: linear-gradient(160deg, rgba(96,124,168,.55), rgba(40,56,84,.45)); }
+  body.theme-dark .mat.glass { background: rgba(96,124,168,.3); }
+  body.theme-dark .mat.gauze { background: rgba(96,124,168,.14); }
+  .kv { display: flex; justify-content: space-between; font-size: 10.5px; color: var(--muted); line-height: 1.5; }
+  .kv b { color: var(--text); font-weight: 600; }
+
+  /* 小窗口内容 */
+  .small-content { padding: 2px 10px 8px; display: flex; flex-direction: column; gap: 8px; }
+  .small-content .content-head { margin-bottom: 0; }
+  .list-card { gap: 0; padding: 4px 8px; flex: none; }
+  .list-item { display: flex; gap: 7px; align-items: center; padding: 7px 0; border-bottom: 1px solid var(--btn-border); }
+  .list-item:last-child { border-bottom: 0; }
+  .list-item b { display: block; font-size: 10.5px; font-weight: 600; }
+  .list-item small { font-size: 9.5px; color: var(--muted); }
+  .dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
+  .dot.blue { background: var(--dot-blue); }
+  .dot.green { background: #2fa55a; }
+  .dot.amber { background: #e0a020; }
+  .small-note { font-size: 10px; color: var(--muted); text-align: center; margin-top: auto; }
+
+  /* 坐标轴（假 3D billboard Surface） */
+  .gizmo {
+    position: absolute; left: 904px; top: 538px; width: 196px; height: 216px; z-index: 40;
+    border-radius: 18px; padding: 10px;
+    background: radial-gradient(120% 120% at 30% 20%, rgba(64, 92, 140, .72), rgba(18, 28, 46, .82));
+    border: 1px solid rgba(160, 196, 248, .34);
+    box-shadow: 0 20px 46px rgba(0, 0, 0, .45), inset 0 1px 0 rgba(255, 255, 255, .22);
+    backdrop-filter: blur(14px) saturate(125%);
+    -webkit-backdrop-filter: blur(14px) saturate(125%);
+    color: #e9f2ff; display: none; flex-direction: column; align-items: center;
+  }
+  body.mode-operate.axes-on:not(.locked) .gizmo { display: flex; }
+  .gizmo .g-head { width: 100%; display: flex; justify-content: space-between; font-size: 10px; color: #b9cdeb; }
+  .gizmo svg { width: 160px; height: 160px; margin-top: -2px; }
+  .gizmo .g-foot { font-size: 9.5px; color: #9fb5d6; margin-top: -4px; text-align: center; line-height: 1.45; }
+  .gizmo .g-foot b { color: #cfe2ff; font-weight: 600; }
+
+  /* 设置对话框 */
+  .shade {
+    position: absolute; inset: 0; z-index: 50; display: none;
+    background: rgba(6, 12, 24, .34); backdrop-filter: blur(2px);
+  }
+  body.dialog-open.mode-operate .shade { display: block; }
+  .dialog {
+    position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+    width: 430px; max-height: 590px; z-index: 55; display: none; flex-direction: column;
+    border-radius: 18px; background: var(--win-bg); border: 1px solid var(--win-border);
+    box-shadow: 0 30px 70px rgba(4, 12, 28, .5), inset 0 1px 0 rgba(255,255,255,.5);
+    color: var(--text); backdrop-filter: blur(22px);
+  }
+  body.dialog-open.mode-operate .dialog { display: flex; }
+  .dialog-head {
+    display: flex; align-items: center; justify-content: center; height: 38px; font-size: 13px; font-weight: 650;
+    position: relative; flex: none;
+  }
+  .dialog-head .d-close {
+    position: absolute; right: 10px; top: 7px; width: 26px; height: 26px; border-radius: 50%;
+    border: 0; background: transparent; color: var(--text); cursor: pointer; display: grid; place-items: center;
+  }
+  .dialog-head .d-close:hover { background: var(--hover-bg); }
+  .dialog-body { padding: 2px 16px 10px; overflow-y: auto; font-size: 11.5px; }
+  .d-sec { margin-bottom: 10px; }
+  .d-sec-title { font-size: 10px; font-weight: 650; color: var(--muted); letter-spacing: .6px; margin-bottom: 6px; }
+  .d-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 10px; }
+  .d-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 26px; }
+  .d-field { display: flex; align-items: center; gap: 5px; font-size: 11px; color: var(--muted); }
+  .d-field input {
+    width: 58px; border: 1px solid var(--btn-border); background: var(--input-bg); color: var(--text);
+    border-radius: 7px; padding: 4px 6px; font-size: 11px; font-family: var(--font); text-align: right;
+  }
+  .d-grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+  .d-grid-3 .d-field { justify-content: space-between; }
+  .d-grid-3 .d-field input { width: 100%; }
+  .dialog-foot { padding: 8px 16px 12px; display: flex; justify-content: flex-end; gap: 8px; flex: none; }
+  .dialog-foot .btn { padding: 6px 14px; }
+
+  /* 悬浮提示（约 1s 后出现） */
+  .tooltip {
+    position: fixed; z-index: 120; display: none; pointer-events: none;
+    background: rgba(14, 22, 36, .94); color: #f2f7ff; font-size: 11.5px; line-height: 1;
+    padding: 7px 10px; border-radius: 8px; white-space: nowrap;
+    box-shadow: 0 8px 22px rgba(0, 0, 0, .38); border: 1px solid rgba(140, 176, 234, .22);
+  }
+  .tooltip::after {
+    content: ""; position: absolute; left: 50%; bottom: -4px; width: 8px; height: 8px;
+    background: rgba(14, 22, 36, .94); border-right: 1px solid rgba(140, 176, 234, .22);
+    border-bottom: 1px solid rgba(140, 176, 234, .22); transform: translateX(-50%) rotate(45deg);
+  }
+  .state-pill {
+    position: absolute; left: 20px; bottom: 14px; z-index: 20; font-size: 11px; color: rgba(208, 224, 246, .78);
+    background: rgba(10, 18, 32, .5); border: 1px solid rgba(134, 170, 226, .22); padding: 6px 10px; border-radius: 999px;
+    backdrop-filter: blur(8px); pointer-events: none;
+  }
+</style>
+</head>
+<body class="theme-blue mode-operate show-title-readonly">
+  <div class="app">
+    <aside class="panel">
+      <h1>可操作窗口 · 基准边框</h1>
+      <div class="sub">keel-xr 窗口系统设计示例（浅色云母 / Cloud Mica）。先看效果，确认后再开始实现。</div>
+
+      <div class="group">
+        <div class="group-title">操作模式</div>
+        <div class="seg">
+          <button id="btnReadonly" type="button">只读（冻结）</button>
+          <button id="btnOperate" type="button" class="on">操作（轮盘 X）</button>
+        </div>
+      </div>
+
+      <div class="group">
+        <div class="group-title">窗口状态</div>
+        <div class="row-line"><label for="chkExpanded">悬浮操作区 1 秒自动展开完整工具栏</label><input id="chkExpanded" type="checkbox" checked /></div>
+        <div class="row-line"><label for="chkTransparent">透明背板（毛玻璃卡片）</label><input id="chkTransparent" type="checkbox" /></div>
+        <div class="row-line"><label for="chkTitle">只读态显示标题</label><input id="chkTitle" type="checkbox" checked /></div>
+        <div class="row-line"><label for="chkLocked">锁定位置</label><input id="chkLocked" type="checkbox" /></div>
+        <div class="row-line"><label for="chkAxes">坐标轴（假 3D Surface）</label><input id="chkAxes" type="checkbox" /></div>
+        <div class="row-line"><label for="chkDialog">设置对话框</label><input id="chkDialog" type="checkbox" /></div>
+        <div class="row-line"><label for="chkSmall">显示 9:16 第二窗口</label><input id="chkSmall" type="checkbox" checked /></div>
+      </div>
+
+      <div class="group">
+        <div class="group-title">主题</div>
+        <div class="row-line">
+          <label for="selTheme">云母配色</label>
+          <select id="selTheme">
+            <option value="blue">蓝白云母（默认）</option>
+            <option value="purple">紫白云母</option>
+            <option value="dark">夜蓝云母</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="group">
+        <div class="group-title">窗口 LOD 演示</div>
+        <div class="row-line">
+          <label for="rngDistance">与眼睛距离</label>
+          <input id="rngDistance" type="range" min="0.5" max="3" step="0.1" value="1.6" />
+        </div>
+        <div class="lod-box" id="lodBox"></div>
+      </div>
+
+      <div class="group">
+        <div class="group-title">交互提示</div>
+        <ul class="hint">
+          <li>图标按钮悬浮约 1 秒出现提示（同 title）</li>
+          <li>悬浮下方操作区约 1 秒：完整工具栏以独立按钮组出现在默认操作栏左侧，不推动默认栏</li>
+          <li>拖动底部胶囊长条移动窗口</li>
+          <li>DPI 竖条与右下缩放按钮默认半透明，悬浮亮起约数秒</li>
+          <li>锁定后 DPI 竖条与缩放按钮隐藏，移动/坐标轴禁用</li>
+          <li>点击窗口切换激活（仅激活窗口收键盘）</li>
+          <li>操作模式下点击舞台空白处 → 退出为只读（内容区尺寸不变，仅隐藏控件）</li>
+        </ul>
+        <div class="restore-row">
+          <button id="btnRestore" type="button" disabled>恢复已关闭窗口</button>
+        </div>
+      </div>
+    </aside>
+
+    <main class="stage" id="stage">
+      <div class="stage-inner" id="stageInner">
+        <div class="scene" id="scene"></div>
+        <div class="cube sky"></div>
+        <div class="cube lav"></div>
+        <div class="scene-caption">模拟 VR 场景（3D 背景） · 可操作窗口浮于场景之上</div>
+
+        <!-- 9:16 小窗口 -->
+        <section class="window win-small active" id="winSmall" aria-label="通知窗口">
+          <div class="window-card">
+            <div class="titlebar"><span class="title-text">通知</span></div>
+            <div class="content small-content">
+              <div class="content-head">
+                <div>
+                  <div class="content-title">通知</div>
+                  <div class="content-sub">9:16 · 720×1280dp</div>
+                </div>
+              </div>
+              <div class="card list-card">
+                <div class="list-item"><span class="dot blue"></span><div><b>窗口系统就绪</b><small>操作模式已进入</small></div></div>
+                <div class="list-item"><span class="dot green"></span><div><b>LOD 自动分档</b><small>靠近升高、远离降档</small></div></div>
+                <div class="list-item"><span class="dot amber"></span><div><b>位置已固定</b><small>世界坐标不跟随头显</small></div></div>
+              </div>
+              <input class="input" placeholder="快捷输入（仅激活窗口）" />
+              <div class="small-note">点击本窗口可切换为激活窗口</div>
+            </div>
+          </div>
+          <div class="dpi-col" data-tip="DPI 调整（锁定位置后禁用）">
+            <div class="dpi-value">1.00</div>
+            <div class="dpi-track" data-win="small">
+              <div class="dpi-bubble">DPI 1.00</div>
+              <div class="dpi-thumb" style="bottom:33.3%"></div>
+            </div>
+          </div>
+          <div class="chrome-strip">
+            <div></div>
+            <div class="dock">
+              <div class="capsule ext-group">
+              <button class="cbtn ext" data-action="settings" data-tip="设置" type="button">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="3.1"/><path d="M12 2.8v2.6M12 18.6v2.6M4.5 4.5l1.8 1.8M17.7 17.7l1.8 1.8M2.8 12h2.6M18.6 12h2.6M4.5 19.5l1.8-1.8M17.7 6.3l1.8-1.8"/></svg>
+              </button>
+              <button class="cbtn ext" data-action="placement" data-tip="跟随视线" type="button">
+                <span class="ico-eye"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2.2 12s3.6-6.4 9.8-6.4S21.8 12 21.8 12s-3.6 6.4-9.8 6.4S2.2 12 2.2 12z"/><circle cx="12" cy="12" r="2.5"/></svg></span>
+                <span class="ico-globe" hidden><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="8.6"/><path d="M3.4 12h17.2M12 3.4c2.5 2.5 3.8 5.5 3.8 8.6s-1.3 6.1-3.8 8.6c-2.5-2.5-3.8-5.5-3.8-8.6S9.5 5.9 12 3.4z"/></svg></span>
+              </button>
+              <button class="cbtn ext" data-action="axes" data-tip="坐标轴" type="button">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke-width="1.9" stroke-linecap="round"><path d="M12 12V4" stroke="#e5484d"/><path d="M12 12L5.5 18" stroke="#2fa55a"/><path d="M12 12l6.5 6" stroke="#3b82f6"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/></svg>
+              </button>
+              </div>
+              <div class="capsule">
+              <button class="cbtn" data-action="lock" data-tip="锁定位置" type="button">
+                <span class="ico-lock"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="5" y="11" width="14" height="9" rx="2.2"/><path d="M8 11V8.2a4 4 0 0 1 8 0V11"/></svg></span>
+                <span class="ico-unlock" hidden><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="5" y="11" width="14" height="9" rx="2.2"/><path d="M8 11V8.2a4 4 0 0 1 7.6-1.7"/></svg></span>
+              </button>
+              <button class="cbtn wide" data-action="move" data-tip="按住拖动位置" type="button">
+                <span class="grip-dots"><i></i><i></i><i></i><i></i><i></i><i></i></span>
+              </button>
+              <button class="cbtn" data-action="close" data-tip="关闭" type="button">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></svg>
+              </button>
+              </div>
+            </div>
+            <div class="right-slot">
+              <button class="resize-btn" data-win="small" data-tip="拖拽调整窗口大小" type="button">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 18L18 6M18 10.5V6h-4.5M6 13.5V18h4.5"/></svg>
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <!-- 16:9 主窗口 -->
+        <section class="window win-main active" id="winMain" aria-label="主窗口">
+          <div class="window-card">
+            <div class="titlebar"><span class="title-text">窗口与材质示例</span></div>
+            <div class="content">
+              <div class="content-head">
+                <div>
+                  <div class="content-title">窗口与材质示例</div>
+                  <div class="content-sub">16:9 · 1280×720dp · Cloud Mica</div>
+                </div>
+                <div class="chips">
+                  <button class="chip" id="chipTransparent" type="button">透明背板</button>
+                  <button class="chip" id="chipTheme" type="button">紫白云母</button>
+                </div>
+              </div>
+              <div class="grid">
+                <div class="card">
+                  <div class="card-title">基础控件</div>
+                  <div class="row">
+                    <button class="btn primary" type="button">主要按钮</button>
+                    <button class="btn" type="button">次要</button>
+                  </div>
+                  <div class="row between"><span class="label">跟随系统主题</span><span class="switch on"></span></div>
+                  <div class="row between"><span class="label">云母卡片</span><span class="switch on"></span></div>
+                </div>
+                <div class="card">
+                  <div class="card-title">输入与进度</div>
+                  <input class="input" id="mainInput" placeholder="点击输入（仅激活窗口接收键盘）" />
+                  <div class="slider"><div class="slider-fill" style="width:62%"></div><div class="slider-thumb" style="left:62%"></div></div>
+                  <div class="progress"><div style="width:48%"></div></div>
+                </div>
+                <div class="card">
+                  <div class="card-title">材质透明度</div>
+                  <div class="materials">
+                    <div class="mat mica"><span>云母</span><em>92%</em></div>
+                    <div class="mat glass"><span>玻璃</span><em>62%</em></div>
+                    <div class="mat gauze"><span>轻纱</span><em>25%</em></div>
+                  </div>
+                </div>
+                <div class="card">
+                  <div class="card-title">状态</div>
+                  <div class="kv"><span>激活窗口</span><b id="kvActive">主窗口</b></div>
+                  <div class="kv"><span>放置模式</span><b id="kvPlacement">锁定世界坐标</b></div>
+                  <div class="kv"><span>位置锁定</span><b id="kvLocked">未锁定</b></div>
+                  <div class="kv"><span>分辨率档位</span><b id="kvLod">MEDIUM · 0.75×</b></div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="dpi-col" data-tip="DPI 调整（锁定位置后禁用）">
+            <div class="dpi-value" id="dpiValueMain">1.00</div>
+            <div class="dpi-track" data-win="main">
+              <div class="dpi-bubble" id="dpiBubbleMain">DPI 1.00</div>
+              <div class="dpi-thumb" id="dpiThumbMain" style="bottom:33.3%"></div>
+            </div>
+          </div>
+          <div class="chrome-strip">
+            <div></div>
+            <div class="dock">
+              <div class="capsule ext-group">
+              <button class="cbtn ext" data-action="settings" data-tip="设置" type="button">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="3.1"/><path d="M12 2.8v2.6M12 18.6v2.6M4.5 4.5l1.8 1.8M17.7 17.7l1.8 1.8M2.8 12h2.6M18.6 12h2.6M4.5 19.5l1.8-1.8M17.7 6.3l1.8-1.8"/></svg>
+              </button>
+              <button class="cbtn ext" data-action="placement" data-tip="跟随视线" type="button">
+                <span class="ico-eye"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2.2 12s3.6-6.4 9.8-6.4S21.8 12 21.8 12s-3.6 6.4-9.8 6.4S2.2 12 2.2 12z"/><circle cx="12" cy="12" r="2.5"/></svg></span>
+                <span class="ico-globe" hidden><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="8.6"/><path d="M3.4 12h17.2M12 3.4c2.5 2.5 3.8 5.5 3.8 8.6s-1.3 6.1-3.8 8.6c-2.5-2.5-3.8-5.5-3.8-8.6S9.5 5.9 12 3.4z"/></svg></span>
+              </button>
+              <button class="cbtn ext" data-action="axes" data-tip="坐标轴" type="button">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke-width="1.9" stroke-linecap="round"><path d="M12 12V4" stroke="#e5484d"/><path d="M12 12L5.5 18" stroke="#2fa55a"/><path d="M12 12l6.5 6" stroke="#3b82f6"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/></svg>
+              </button>
+              </div>
+              <div class="capsule">
+              <button class="cbtn" data-action="lock" data-tip="锁定位置" type="button">
+                <span class="ico-lock"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="5" y="11" width="14" height="9" rx="2.2"/><path d="M8 11V8.2a4 4 0 0 1 8 0V11"/></svg></span>
+                <span class="ico-unlock" hidden><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="5" y="11" width="14" height="9" rx="2.2"/><path d="M8 11V8.2a4 4 0 0 1 7.6-1.7"/></svg></span>
+              </button>
+              <button class="cbtn wide" data-action="move" data-tip="按住拖动位置" type="button">
+                <span class="grip-dots"><i></i><i></i><i></i><i></i><i></i><i></i></span>
+              </button>
+              <button class="cbtn" data-action="close" data-tip="关闭" type="button">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></svg>
+              </button>
+              </div>
+            </div>
+            <div class="right-slot">
+              <button class="resize-btn" data-win="main" data-tip="拖拽调整窗口大小" type="button">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 18L18 6M18 10.5V6h-4.5M6 13.5V18h4.5"/></svg>
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <!-- 坐标轴（假 3D billboard Surface） -->
+        <div class="gizmo" id="gizmo">
+          <div class="g-head"><span>坐标轴</span><span>假 3D Surface</span></div>
+          <svg viewBox="0 0 160 160" aria-hidden="true">
+            <ellipse cx="80" cy="86" rx="52" ry="18" fill="none" stroke="rgba(120,170,255,.28)" stroke-width="1.4" stroke-dasharray="4 4"/>
+            <ellipse cx="80" cy="86" rx="17" ry="50" fill="none" stroke="rgba(120,170,255,.24)" stroke-width="1.3" stroke-dasharray="4 4"/>
+            <ellipse cx="80" cy="86" rx="47" ry="47" fill="none" stroke="rgba(120,170,255,.22)" stroke-width="1.2" stroke-dasharray="3 5"/>
+            <!-- 刻度 -->
+            <g stroke="rgba(214,230,255,.55)" stroke-width="1.2">
+              <path d="M112 102l4-2.4M118 105.5l3-2.4M124 109l3-2.4"/>
+              <path d="M50 72l4-2.4M44 68.5l4-2.4M38 65l4-2.4"/>
+            </g>
+            <!-- X 红 -->
+            <path d="M80 86L134 118" stroke="#ff6b6f" stroke-width="2.4" stroke-linecap="round"/>
+            <path d="M134 118l-9.5-1.2M134 118l-3.6-8.8" stroke="#ff6b6f" stroke-width="2.4" stroke-linecap="round"/>
+            <!-- Y 绿 -->
+            <path d="M80 86L80 20" stroke="#4fd37a" stroke-width="2.4" stroke-linecap="round"/>
+            <path d="M80 20l-5.6 8.4M80 20l5.6 8.4" stroke="#4fd37a" stroke-width="2.4" stroke-linecap="round"/>
+            <!-- Z 蓝 -->
+            <path d="M80 86L26 116" stroke="#5b9bff" stroke-width="2.4" stroke-linecap="round"/>
+            <path d="M26 116l9.6-1.6M26 116l3.8-8.8" stroke="#5b9bff" stroke-width="2.4" stroke-linecap="round"/>
+            <circle cx="80" cy="86" r="4.2" fill="#f4f8ff"/>
+            <text x="140" y="130" fill="#ff8b8f" font-size="10" font-family="var(--font)">X</text>
+            <text x="74" y="14" fill="#6fe092" font-size="10" font-family="var(--font)">Y</text>
+            <text x="12" y="130" fill="#82b4ff" font-size="10" font-family="var(--font)">Z</text>
+          </svg>
+          <div class="g-foot"><b>大刻度 0.10m / 15°</b> · 小刻度 0.01m / 5°<br/>吸附 · 独立 Overlay 正对眼睛</div>
+        </div>
+
+        <!-- 设置对话框 -->
+        <div class="shade" id="shade"></div>
+        <div class="dialog" id="dialog">
+          <div class="dialog-head">
+            窗口设置
+            <button class="d-close" id="dialogClose" type="button" aria-label="关闭">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></svg>
+            </button>
+          </div>
+          <div class="dialog-body">
+            <div class="d-sec">
+              <div class="d-sec-title">显示与工具栏</div>
+              <div class="d-row"><span>只读态显示标题</span><span class="switch on" id="dSwitchTitle"></span></div>
+              <div class="d-row"><span>悬浮下方操作区 1 秒自动展开完整工具栏</span><span class="switch on" id="dSwitchExpanded"></span></div>
+            </div>
+            <div class="d-sec">
+              <div class="d-sec-title">跟随与弧面</div>
+              <div class="d-row"><span>跟随视线 / 锁定世界坐标</span>
+                <select id="dPlacement" style="width:132px">
+                  <option value="world">锁定世界坐标</option>
+                  <option value="follow">跟随视线</option>
+                </select>
+              </div>
+              <div class="d-row"><span>跟随视野时保持与地面水平</span><span class="switch on" id="dSwitchHorizon"></span></div>
+              <div class="d-row"><span>贴合视角球弧面</span><span class="switch" id="dSwitchCurved"></span></div>
+            </div>
+            <div class="d-sec setting-geom">
+              <div class="d-sec-title">变换（精确输入，锁定位置时禁用）</div>
+              <div class="d-grid-3">
+                <label class="d-field">X <input value="0.82" /></label>
+                <label class="d-field">Y <input value="1.15" /></label>
+                <label class="d-field">Z <input value="-1.75" /></label>
+              </div>
+              <div class="d-grid-3" style="margin-top:6px">
+                <label class="d-field">Yaw <input value="0" /></label>
+                <label class="d-field">Pitch <input value="0" /></label>
+                <label class="d-field">Roll <input value="0" /></label>
+              </div>
+              <div class="d-grid" style="margin-top:6px">
+                <label class="d-field">宽（dp）<input value="1280" /></label>
+                <label class="d-field">高（dp）<input value="720" /></label>
+                <label class="d-field">物理宽（m）<input value="0.90" /></label>
+                <label class="d-field">DPI<input value="1.00" /></label>
+              </div>
+            </div>
+            <div class="d-sec">
+              <div class="d-sec-title">分辨率分档（Window LOD）</div>
+              <div class="d-row"><span>模式</span>
+                <select id="dLodMode" style="width:132px">
+                  <option value="auto">自动（按张角）</option>
+                  <option value="low">强制 LOW</option>
+                  <option value="medium">强制 MEDIUM</option>
+                  <option value="high">强制 HIGH</option>
+                </select>
+              </div>
+              <div class="lod-box" id="dLodBox" style="margin-top:6px"></div>
+            </div>
+          </div>
+          <div class="dialog-foot">
+            <button class="btn" id="dialogReset" type="button">重置</button>
+            <button class="btn primary" id="dialogDone" type="button">完成</button>
+          </div>
+        </div>
+
+        <div class="state-pill" id="statePill">操作模式 · 激活：主窗口</div>
+      </div>
+    </main>
+  </div>
+
+  <div class="tooltip" id="tooltip"></div>
+
+<script>
+(function () {
+  const body = document.body;
+  const stageInner = document.getElementById('stageInner');
+  const tooltip = document.getElementById('tooltip');
+  const statePill = document.getElementById('statePill');
+  const params = new URLSearchParams(location.search);
+
+  const state = {
+    mode: 'operate',
+    active: 'main',
+    placement: 'world',
+    locked: false,
+    axes: false,
+    autoExpand: true,      // 悬浮下方操作区 1 秒自动展开完整工具栏
+    hoverExt: false,       // 当前是否因悬浮而展开
+    forceExt: false,       // URL 预览强制展开
+    transparent: false,
+    titleReadOnly: true,
+    dialog: false,
+    smallVisible: true,
+    theme: 'blue',
+    distance: 1.6,
+    dpi: 1.0,
+    closed: new Set(),
+  };
+
+  /* ---------------- LOD 计算（与设计文档 6.3 一致） ---------------- */
+  const W_METERS = 0.9;           // 物理宽度（dpi=1）
+  const LOGICAL_W = 1280;
+  const LOGICAL_H = 720;
+  function computeLod(distance, dpi) {
+    const w = W_METERS * dpi;
+    const theta = 2 * Math.atan(w / (2 * distance)) * 180 / Math.PI;
+    const baseW = LOGICAL_W * dpi;
+    let tier = 'LOW', scale = 0.5;
+    if (theta >= 48) { tier = 'HIGH'; scale = 1.0; }
+    else if (theta >= 24) { tier = 'MEDIUM'; scale = 0.75; }
+    const texW = Math.round(baseW * scale);
+    const texH = Math.round(LOGICAL_H * dpi * scale);
+    return { theta, tier, scale, texW, texH };
+  }
+
+  /* ---------------- 状态应用 ---------------- */
+  function setMode(mode) {
+    state.mode = mode;
+    body.classList.toggle('mode-operate', mode === 'operate');
+    body.classList.toggle('mode-readonly', mode === 'readonly');
+    document.getElementById('btnOperate').classList.toggle('on', mode === 'operate');
+    document.getElementById('btnReadonly').classList.toggle('on', mode === 'readonly');
+    hideTooltip();
+    clearAdjustersLight();
+    resetExtHover();
+    if (mode === 'readonly') {
+      state.dialog = false;
+      state.axes = false;
+      updateUI();
+    } else {
+      if (!state.active || !windowEl(state.active) || windowEl(state.active).classList.contains('closed')) {
+        state.active = state.smallVisible && !isClosed('small') ? 'small' : 'main';
+      }
+      updateUI();
+    }
+  }
+
+  function isClosed(key) { return state.closed.has(key); }
+  function windowEl(key) { return key === 'small' ? document.getElementById('winSmall') : document.getElementById('winMain'); }
+
+  function setActive(key) {
+    if (state.mode !== 'operate') return;
+    if (!windowEl(key) || isClosed(key)) return;
+    state.active = key;
+    const ae = document.activeElement;
+    if (ae && ae !== document.body) {
+      const owner = ae.closest('.window');
+      if (owner && owner !== windowEl(key)) ae.blur();
+    }
+    updateUI();
+  }
+
+  function hideTooltip() {
+    clearTimeout(tooltipTimer);
+    tooltip.style.display = 'none';
+    tooltipActive = null;
+  }
+
+  function updateUI() {
+    body.classList.toggle('theme-blue', state.theme === 'blue');
+    body.classList.toggle('theme-purple', state.theme === 'purple');
+    body.classList.toggle('theme-dark', state.theme === 'dark');
+    body.classList.toggle('locked', state.locked);
+    body.classList.toggle('axes-on', state.axes);
+    body.classList.toggle('transparent', state.transparent);
+    body.classList.toggle('dialog-open', state.dialog && state.mode === 'operate');
+    body.classList.toggle('show-title-readonly', state.titleReadOnly);
+    if (state.locked) clearAdjustersLight();
+
+    // 窗口显隐与激活
+    const small = document.getElementById('winSmall');
+    const main = document.getElementById('winMain');
+    small.classList.toggle('closed', !state.smallVisible || isClosed('small'));
+    main.classList.toggle('closed', isClosed('main'));
+    for (const [key, el] of [['main', main], ['small', small]]) {
+      el.classList.toggle('active', state.mode === 'operate' && state.active === key);
+    }
+
+    // 卡片状态显示
+    document.getElementById('kvActive').textContent = state.active === 'small' ? '通知窗口' : '主窗口';
+    document.getElementById('kvPlacement').textContent = state.placement === 'world' ? '锁定世界坐标' : '跟随视线';
+    document.getElementById('kvLocked').textContent = state.locked ? '已锁定（隐藏 DPI / 缩放，禁移动 / 坐标轴）' : '未锁定';
+
+    // 面板控件
+    document.getElementById('chkExpanded').checked = state.autoExpand;
+    document.getElementById('chkTransparent').checked = state.transparent;
+    document.getElementById('chkTitle').checked = state.titleReadOnly;
+    document.getElementById('chkLocked').checked = state.locked;
+    document.getElementById('chkAxes').checked = state.axes;
+    document.getElementById('chkDialog').checked = state.dialog && state.mode === 'operate';
+    document.getElementById('chkSmall').checked = state.smallVisible;
+    document.getElementById('selTheme').value = state.theme;
+    document.getElementById('chipTransparent').classList.toggle('on', state.transparent);
+    document.getElementById('chipTheme').classList.toggle('on', state.theme === 'purple');
+
+    // 胶囊状态（所有窗口同步）
+    document.querySelectorAll('.cbtn[data-action="lock"]').forEach(btn => {
+      btn.classList.toggle('active', state.locked);
+      btn.querySelector('.ico-lock').hidden = state.locked;
+      btn.querySelector('.ico-unlock').hidden = !state.locked;
+      btn.dataset.tip = state.locked ? '解除锁定' : '锁定位置';
+    });
+    document.querySelectorAll('.cbtn[data-action="axes"]').forEach(btn => {
+      btn.classList.toggle('active', state.axes);
+      btn.classList.toggle('disabled', state.locked);
+    });
+    document.querySelectorAll('.cbtn[data-action="move"]').forEach(btn => {
+      btn.dataset.tip = state.locked ? '位置已锁定' : '按住拖动位置';
+    });
+    document.querySelectorAll('.cbtn[data-action="placement"]').forEach(btn => {
+      const follow = state.placement === 'follow';
+      btn.querySelector('.ico-eye').hidden = !follow;
+      btn.querySelector('.ico-globe').hidden = follow;
+      btn.dataset.tip = follow ? '跟随视线（点击切到世界坐标）' : '锁定世界坐标（点击切到跟随视线）';
+    });
+
+    // LOD 展示
+    const lod = computeLod(state.distance, state.dpi);
+    const lodText = `<b><span class="lod-tier">${lod.tier}</span> ${lod.scale.toFixed(2)}×</b><br/>` +
+      `纹理 ${lod.texW}×${lod.texH} px · 张角 ${lod.theta.toFixed(1)}°<br/>` +
+      `距离 ${state.distance.toFixed(1)} m · ${state.dpi.toFixed(2)} DPI`;
+    document.getElementById('lodBox').innerHTML = lodText;
+    document.getElementById('dLodBox').innerHTML = lodText;
+    document.getElementById('kvLod').textContent = `${lod.tier} · ${lod.scale.toFixed(2)}× · ${lod.texW}×${lod.texH}`;
+    document.getElementById('lodBox').classList.add('lod-box');
+
+    // DPI 显示
+    document.getElementById('dpiValueMain').textContent = state.dpi.toFixed(2);
+    document.getElementById('dpiBubbleMain').textContent = 'DPI ' + state.dpi.toFixed(2);
+    const bottom = ((state.dpi - 0.5) / 1.5) * 100;
+    document.getElementById('dpiThumbMain').style.bottom = bottom + '%';
+    document.querySelectorAll('.dpi-track[data-win="small"] .dpi-thumb').forEach(t => t.style.bottom = bottom + '%');
+
+    // 对话框开关同步
+    document.getElementById('dSwitchExpanded').classList.toggle('on', state.autoExpand);
+    document.getElementById('dSwitchTitle').classList.toggle('on', state.titleReadOnly);
+    document.getElementById('dPlacement').value = state.placement;
+    document.getElementById('btnRestore').disabled = state.closed.size === 0;
+
+    updateExtVisibility();
+
+    // 状态条
+    if (state.mode === 'readonly') {
+      statePill.textContent = '只读态 · 控件隐藏 · 内容冻结' + (state.titleReadOnly ? ' · 保留标题' : '');
+    } else {
+      const activeLabel = state.active === 'small' ? '通知窗口' : '主窗口';
+      statePill.textContent = '操作模式 · 激活：' + activeLabel + (state.locked ? ' · 已锁定位置' : '') +
+        (state.axes ? ' · 坐标轴' : '') + (state.transparent ? ' · 透明背板' : '');
+    }
+  }
+
+  /* ---------------- 窗口激活与空白点击 ---------------- */
+  document.querySelectorAll('.window').forEach(win => {
+    win.addEventListener('mousedown', () => {
+      setActive(win.id === 'winSmall' ? 'small' : 'main');
+    });
+  });
+
+  stageInner.addEventListener('click', (e) => {
+    if (state.mode !== 'operate') return;
+    if (state.dialog) return;
+    const t = e.target;
+    // 只有窗口本体、胶囊、DPI 栏、缩放按钮、坐标轴与对话框算“有内容”；透明操作区空白点击视为空白处
+    if (t.closest('.window-card') || t.closest('.capsule') || t.closest('.dpi-col') ||
+        t.closest('.resize-btn') || t.closest('.dialog') || t.closest('.gizmo') || t.closest('.shade')) return;
+    // 舞台空白处点击：退出操作模式（内容区尺寸保持不变，仅隐藏控件）
+    setMode('readonly');
+  });
+
+  /* ---------------- 胶囊按钮 ---------------- */
+  document.querySelectorAll('.cbtn').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (state.mode !== 'operate') return;
+      const action = btn.dataset.action;
+      if (action === 'settings') {
+        state.dialog = !state.dialog;
+      } else if (action === 'placement') {
+        state.placement = state.placement === 'world' ? 'follow' : 'world';
+      } else if (action === 'axes') {
+        if (state.locked) return;
+        state.axes = !state.axes;
+        if (state.axes) state.placement = 'world';
+      } else if (action === 'lock') {
+        state.locked = !state.locked;
+        if (state.locked) state.axes = false;
+      } else if (action === 'close') {
+        const win = btn.closest('.window');
+        const key = win.id === 'winSmall' ? 'small' : 'main';
+        state.closed.add(key);
+        state.dialog = false;
+        state.axes = false;
+        if (state.active === key) state.active = key === 'main' ? 'small' : 'main';
+        if (isClosed(state.active)) state.active = key === 'main' ? 'small' : 'main';
+      }
+      hideTooltip();
+      updateUI();
+    });
+  });
+
+  // 内容区切换按钮
+  document.getElementById('chipTransparent').addEventListener('click', (e) => {
+    e.stopPropagation();
+    state.transparent = !state.transparent;
+    updateUI();
+  });
+  document.getElementById('chipTheme').addEventListener('click', (e) => {
+    e.stopPropagation();
+    state.theme = state.theme === 'purple' ? 'blue' : 'purple';
+    updateUI();
+  });
+
+  /* ---------------- 拖拽移动（长胶囊） ---------------- */
+  document.querySelectorAll('.cbtn[data-action="move"]').forEach(btn => {
+    btn.addEventListener('pointerdown', (e) => {
+      if (state.mode !== 'operate' || state.locked) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const win = btn.closest('.window');
+      setActive(win.id === 'winSmall' ? 'small' : 'main');
+      if (state.locked) return;
+      const startRect = win.getBoundingClientRect();
+      const stageRect = stageInner.getBoundingClientRect();
+      const originLeft = startRect.left - stageRect.left;
+      const originTop = startRect.top - stageRect.top;
+      const startX = e.clientX, startY = e.clientY;
+      win.style.left = originLeft + 'px';
+      win.style.top = originTop + 'px';
+      const onMove = (ev) => {
+        const nx = originLeft + (ev.clientX - startX);
+        const ny = originTop + (ev.clientY - startY);
+        win.style.left = Math.max(-startRect.width + 60, Math.min(stageRect.width - 60, nx)) + 'px';
+        win.style.top = Math.max(-startRect.height + 60, Math.min(stageRect.height - 60, ny)) + 'px';
+      };
+      const onUp = () => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+      };
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+    });
+  });
+
+  /* ---------------- 拖拽缩放（右下角正方形） ---------------- */
+  document.querySelectorAll('.resize-btn').forEach(btn => {
+    btn.addEventListener('pointerdown', (e) => {
+      if (state.mode !== 'operate' || state.locked) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const win = btn.closest('.window');
+      setActive(win.id === 'winSmall' ? 'small' : 'main');
+      if (state.locked) return;
+      const rect = win.getBoundingClientRect();
+      const startW = rect.width, startH = rect.height;
+      const startX = e.clientX, startY = e.clientY;
+      win.style.left = (rect.left - stageInner.getBoundingClientRect().left) + 'px';
+      win.style.top = (rect.top - stageInner.getBoundingClientRect().top) + 'px';
+      const minW = win.id === 'winSmall' ? 190 : 360;
+      const minH = win.id === 'winSmall' ? 280 : 240;
+      const onMove = (ev) => {
+        win.style.width = Math.max(minW, startW + (ev.clientX - startX)) + 'px';
+        win.style.height = Math.max(minH, startH + (ev.clientY - startY)) + 'px';
+      };
+      const onUp = () => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+      };
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+    });
+  });
+
+  /* ---------------- DPI 竖条 ---------------- */
+  document.querySelectorAll('.dpi-track').forEach(track => {
+    track.addEventListener('pointerdown', (e) => {
+      if (state.mode !== 'operate' || state.locked) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const col = track.closest('.dpi-col');
+      col.classList.add('dragging');
+      const rect = track.getBoundingClientRect();
+      const updateFromY = (clientY) => {
+        const ratio = 1 - (clientY - rect.top) / rect.height;
+        const dpi = Math.round((0.5 + Math.max(0, Math.min(1, ratio)) * 1.5) * 100) / 100;
+        state.dpi = dpi;
+        const bubble = track.querySelector('.dpi-bubble');
+        if (bubble) bubble.textContent = 'DPI ' + dpi.toFixed(2);
+        updateUI();
+        col.classList.add('dragging');
+      };
+      updateFromY(e.clientY);
+      const onMove = (ev) => updateFromY(ev.clientY);
+      const onUp = () => {
+        col.classList.remove('dragging');
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+      };
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+    });
+  });
+
+  /* ---------------- 悬浮提示：悬浮约 1 秒后出现 ---------------- */
+  let tooltipTimer = null;
+  let tooltipActive = null;
+  function showTooltip(el) {
+    if (state.mode !== 'operate' || !el.dataset.tip) return;
+    tooltip.textContent = el.dataset.tip;
+    tooltip.style.display = 'block';
+    const r = el.getBoundingClientRect();
+    const tr = tooltip.getBoundingClientRect();
+    let left = r.left + r.width / 2 - tr.width / 2;
+    left = Math.max(8, Math.min(window.innerWidth - tr.width - 8, left));
+    let top = r.top - tr.height - 10;
+    if (top < 8) top = r.bottom + 10;
+    tooltip.style.left = left + 'px';
+    tooltip.style.top = top + 'px';
+  }
+  document.querySelectorAll('[data-tip]').forEach(el => {
+    el.addEventListener('pointerenter', () => {
+      if (state.mode !== 'operate') return;
+      clearTimeout(tooltipTimer);
+      tooltipActive = el;
+      tooltipTimer = setTimeout(() => {
+        if (tooltipActive === el && el.matches(':hover')) showTooltip(el);
+      }, 1000);
+    });
+    el.addEventListener('pointerleave', () => {
+      if (tooltipActive === el) hideTooltip();
+    });
+    el.addEventListener('pointerdown', hideTooltip);
+  });
+
+  /* ---------------- 左侧控制面板 ---------------- */
+  document.getElementById('btnOperate').addEventListener('click', () => setMode('operate'));
+  document.getElementById('btnReadonly').addEventListener('click', () => setMode('readonly'));
+  document.getElementById('chkExpanded').addEventListener('change', (e) => {
+    state.autoExpand = e.target.checked;
+    if (!state.autoExpand) { state.hoverExt = false; clearTimeout(extShowTimer); clearTimeout(extHideTimer); }
+    updateUI();
+  });
+  document.getElementById('chkTransparent').addEventListener('change', (e) => { state.transparent = e.target.checked; updateUI(); });
+  document.getElementById('chkTitle').addEventListener('change', (e) => { state.titleReadOnly = e.target.checked; updateUI(); });
+  document.getElementById('chkLocked').addEventListener('change', (e) => {
+    state.locked = e.target.checked;
+    if (state.locked) state.axes = false;
+    updateUI();
+  });
+  document.getElementById('chkAxes').addEventListener('change', (e) => {
+    if (state.locked) { state.axes = false; updateUI(); return; }
+    state.axes = e.target.checked;
+    if (state.axes) state.placement = 'world';
+    updateUI();
+  });
+  document.getElementById('chkDialog').addEventListener('change', (e) => {
+    state.dialog = e.target.checked;
+    updateUI();
+  });
+  document.getElementById('chkSmall').addEventListener('change', (e) => {
+    state.smallVisible = e.target.checked;
+    if (!state.smallVisible && state.active === 'small') state.active = 'main';
+    if (state.smallVisible && state.active !== 'main') state.active = 'small';
+    updateUI();
+  });
+  document.getElementById('selTheme').addEventListener('change', (e) => { state.theme = e.target.value; updateUI(); });
+  document.getElementById('rngDistance').addEventListener('input', (e) => {
+    state.distance = parseFloat(e.target.value);
+    updateUI();
+  });
+  document.getElementById('btnRestore').addEventListener('click', () => {
+    state.closed.clear();
+    state.active = 'main';
+    updateUI();
+  });
+
+  /* ---------------- 设置对话框 ---------------- */
+  document.getElementById('shade').addEventListener('click', (e) => {
+    e.stopPropagation();
+    state.dialog = false;
+    updateUI();
+  });
+  document.getElementById('dialogClose').addEventListener('click', (e) => {
+    e.stopPropagation();
+    state.dialog = false;
+    updateUI();
+  });
+  document.getElementById('dialogDone').addEventListener('click', (e) => {
+    e.stopPropagation();
+    state.dialog = false;
+    updateUI();
+  });
+  document.getElementById('dialogReset').addEventListener('click', (e) => {
+    e.stopPropagation();
+    state.dpi = 1.0;
+    state.distance = 1.6;
+    document.getElementById('rngDistance').value = '1.6';
+    state.placement = 'world';
+    state.locked = false;
+    state.axes = false;
+    updateUI();
+  });
+  document.getElementById('dSwitchTitle').addEventListener('click', () => {
+    state.titleReadOnly = !state.titleReadOnly;
+    updateUI();
+  });
+  document.getElementById('dSwitchExpanded').addEventListener('click', () => {
+    state.autoExpand = !state.autoExpand;
+    if (!state.autoExpand) { state.hoverExt = false; clearTimeout(extShowTimer); clearTimeout(extHideTimer); }
+    updateUI();
+  });
+  document.getElementById('dSwitchHorizon').addEventListener('click', (e) => {
+    e.currentTarget.classList.toggle('on');
+  });
+  document.getElementById('dSwitchCurved').addEventListener('click', (e) => {
+    e.currentTarget.classList.toggle('on');
+  });
+  document.getElementById('dPlacement').addEventListener('change', (e) => {
+    state.placement = e.target.value;
+    updateUI();
+  });
+
+  /* ---------------- DPI 栏 / 缩放按钮：默认低透明度，悬浮亮起数秒 ---------------- */
+  let adjusterTimer = null;
+  function clearAdjustersLight() {
+    clearTimeout(adjusterTimer);
+    document.querySelectorAll('.dpi-col.lit, .resize-btn.lit').forEach(el => el.classList.remove('lit'));
+  }
+  function lightAdjusters() {
+    if (state.mode !== 'operate' || state.locked) return;
+    document.querySelectorAll('.dpi-col, .resize-btn').forEach(el => el.classList.add('lit'));
+    clearTimeout(adjusterTimer);
+    adjusterTimer = setTimeout(() => {
+      document.querySelectorAll('.dpi-col.lit, .resize-btn.lit').forEach(el => el.classList.remove('lit'));
+    }, 2600);
+  }
+  document.querySelectorAll('.dpi-col, .resize-btn').forEach(el => {
+    el.addEventListener('pointerenter', lightAdjusters);
+  });
+
+  /* ---------------- 完整工具栏：悬浮下方操作区 1 秒后自动展开（独立按钮组，不移动默认操作栏） ---------------- */
+  let extShowTimer = null;
+  let extHideTimer = null;
+  function updateExtVisibility() {
+    const show = state.mode === 'operate' && (state.forceExt || (state.autoExpand && state.hoverExt));
+    body.classList.toggle('ext-visible', show);
+  }
+  function resetExtHover() {
+    clearTimeout(extShowTimer);
+    clearTimeout(extHideTimer);
+    state.hoverExt = false;
+    updateExtVisibility();
+  }
+  document.querySelectorAll('.chrome-strip').forEach(strip => {
+    strip.addEventListener('pointerenter', () => {
+      if (state.mode !== 'operate' || !state.autoExpand) return;
+      clearTimeout(extHideTimer);
+      clearTimeout(extShowTimer);
+      if (!state.hoverExt) {
+        extShowTimer = setTimeout(() => {
+          if (state.mode === 'operate' && state.autoExpand) {
+            state.hoverExt = true;
+            updateExtVisibility();
+          }
+        }, 1000);
+      }
+    });
+    strip.addEventListener('pointerleave', () => {
+      clearTimeout(extShowTimer);
+      clearTimeout(extHideTimer);
+      if (state.hoverExt) {
+        extHideTimer = setTimeout(() => {
+          state.hoverExt = false;
+          updateExtVisibility();
+        }, 1500);
+      }
+    });
+  });
+
+  /* ---------------- 初始状态（支持 URL 预览：?mode=readonly&theme=purple&transparent=1 等） ---------------- */
+  if (params.get('theme')) state.theme = params.get('theme');
+  if (params.get('mode') === 'readonly') state.mode = 'readonly';
+  if (params.get('expanded') === '1') state.forceExt = true;
+  if (params.get('transparent') === '1') state.transparent = true;
+  if (params.get('title') === 'hide') state.titleReadOnly = false;
+  if (params.get('locked') === '1') state.locked = true;
+  if (params.get('axes') === '1') { state.axes = true; state.placement = 'world'; }
+  if (params.get('dialog') === '1') state.dialog = true;
+  if (params.get('placement') === 'follow') state.placement = 'follow';
+  if (params.get('distance')) state.distance = parseFloat(params.get('distance')) || 1.6;
+  if (params.get('dpi')) state.dpi = Math.max(0.5, Math.min(2.0, parseFloat(params.get('dpi')) || 1.0));
+  if (params.get('small') === '0') state.smallVisible = false;
+  document.getElementById('rngDistance').value = String(state.distance);
+
+  state.active = 'main';
+  setMode(state.mode);
+  updateUI();
+})();
+</script>
+</body>
+</html>

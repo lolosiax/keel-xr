@@ -8,12 +8,18 @@ import java.awt.image.BufferedImage
 import java.io.File
 import javax.imageio.ImageIO
 import kotlin.math.max
+import moe.lolosia.keelxr.api.WindowAspect
+import moe.lolosia.keelxr.api.WindowDeclaration
+import moe.lolosia.keelxr.api.WindowSize
 import moe.lolosia.keelxr.ui.gallery.WidgetGalleryScreen
 import moe.lolosia.keelxr.ui.runtime.UiLint
 import moe.lolosia.keelxr.ui.runtime.UiRuntime
 import moe.lolosia.keelxr.ui.theme.VrcColorScheme
 import moe.lolosia.keelxr.ui.theme.VrcColorSchemePresets
 import moe.lolosia.keelxr.ui.theme.VrcTheme
+import moe.lolosia.keelxr.ui.window.WindowChromeButton
+import moe.lolosia.keelxr.ui.window.WindowCompositor
+import moe.lolosia.keelxr.ui.window.WindowManager
 
 private data class Tile(
     val title: String,
@@ -43,8 +49,8 @@ fun main() {
         return Java2dRenderer.render(list, tile.width, tile.height) to issues
     }
 
-    // 单张主图：默认主题 + 默认 2:1 逻辑窗口 1200x600
-    val mainTile = Tile("gallery", VrcColorSchemePresets.BlueWhite, 1200, 600)
+    // 单张主图：默认主题 + 默认 16:9 逻辑窗口 1280x720
+    val mainTile = Tile("gallery", VrcColorSchemePresets.BlueWhite, 1280, 720)
     val (mainImage, _) = renderTile(mainTile)
     ImageIO.write(mainImage, "png", File(outDir, "gallery.png"))
 
@@ -52,7 +58,7 @@ fun main() {
     val sheetTiles = listOf(
         Tile("compact", VrcColorSchemePresets.BlueWhite, 360, 720),
         Tile("medium", VrcColorSchemePresets.BlueWhite, 600, 800),
-        Tile("wide", VrcColorSchemePresets.BlueWhite, 1200, 600),
+        Tile("wide", VrcColorSchemePresets.BlueWhite, 1280, 720),
         Tile("purple", VrcColorSchemePresets.PurpleWhite, 760, 960),
         Tile("mono", VrcColorSchemePresets.MonoWhite, 760, 960),
         Tile("dark", VrcColorSchemePresets.VrcBlueBlack, 760, 960),
@@ -71,7 +77,97 @@ fun main() {
     writeSheet(File(outDir, "states.png"), stateRendered, maxRowWidth = 2600)
 
     File(outDir, "lint.txt").writeText(lint.toString())
+    renderWindowPreview(outDir)
     println("Preview written to ${outDir.absolutePath}")
+}
+
+private fun renderWindowPreview(outDir: File) {
+    val key = "keel-xr.ui.gallery"
+
+    fun renderWindow(
+        title: String,
+        theme: VrcColorScheme,
+        operate: Boolean,
+        active: Boolean,
+        locked: Boolean = false,
+        hoverButton: WindowChromeButton? = null,
+        expandToolbar: Boolean = false,
+        titleReadOnly: Boolean = true,
+        declaration: WindowDeclaration = WindowDeclaration(
+            key = key,
+            title = "窗口与材质示例",
+            logicalSizePx = WindowSize.Landscape16x9,
+        ),
+    ): Pair<Tile, BufferedImage> {
+        val manager = WindowManager(VrcTheme(theme))
+        manager.setShowTitleInReadOnly(titleReadOnly)
+        val entry = manager.addWindow(declaration)
+        val layout = entry.layout()
+        val contentRuntime = UiRuntime(VrcTheme(theme), WidgetGalleryScreen())
+        contentRuntime.resize(layout.content.width, layout.content.height)
+        val content = contentRuntime.displayList()
+        if (locked) entry.locked = true
+        manager.setOperateMode(operate, 0L)
+        if (operate && active) manager.setActiveWindow(entry.key, 1L)
+        var nowMs = 100L
+        if (hoverButton != null) {
+            val rect = layout.buttonRect(hoverButton)
+            manager.onPointerMove(entry.key, rect.centerX / layout.surfaceWidth, rect.centerY / layout.surfaceHeight, nowMs)
+            nowMs = 1000L + 100L
+            manager.tick(nowMs)
+        }
+        if (expandToolbar) {
+            manager.onPointerMove(entry.key, 8f / layout.surfaceWidth, layout.strip.centerY / layout.surfaceHeight, nowMs)
+            nowMs += 1000L
+            manager.tick(nowMs)
+        }
+        val composed = WindowCompositor.compose(manager, entry, content, nowMs)
+        val image = Java2dRenderer.render(composed, composed.width.toInt(), composed.height.toInt())
+        val tile = Tile(
+            title = title,
+            theme = theme,
+            width = composed.width.toInt(),
+            height = composed.height.toInt(),
+        )
+        return tile to image
+    }
+
+    val windowTiles = listOf(
+        renderWindow("操作态 · 激活（16:9）", VrcColorSchemePresets.BlueWhite, operate = true, active = true),
+        renderWindow(
+            "操作态 · tooltip 1s",
+            VrcColorSchemePresets.BlueWhite,
+            operate = true,
+            active = true,
+            hoverButton = WindowChromeButton.LOCK,
+        ),
+        renderWindow("操作态 · 完整工具栏展开", VrcColorSchemePresets.BlueWhite, operate = true, active = true, expandToolbar = true),
+        renderWindow("操作态 · 锁定位置", VrcColorSchemePresets.BlueWhite, operate = true, active = true, locked = true),
+        renderWindow("只读态 · 隐藏控件保留标题", VrcColorSchemePresets.BlueWhite, operate = false, active = false),
+        renderWindow(
+            "只读态 · 隐藏标题",
+            VrcColorSchemePresets.BlueWhite,
+            operate = false,
+            active = false,
+            titleReadOnly = false,
+        ),
+        renderWindow(
+            "竖屏 9:16（720×1280）",
+            VrcColorSchemePresets.PurpleWhite,
+            operate = true,
+            active = true,
+            declaration = WindowDeclaration(
+                key = "keel-xr.ui.notes",
+                title = "通知",
+                aspect = WindowAspect.PORTRAIT_9_16,
+                logicalSizePx = WindowSize.Portrait9x16,
+            ),
+        ),
+        renderWindow("暗色主题 · 夜蓝云母", VrcColorSchemePresets.VrcBlueBlack, operate = true, active = true),
+    )
+    writeSheet(File(outDir, "window-states.png"), windowTiles, maxRowWidth = 2700)
+    ImageIO.write(windowTiles[0].second, "png", File(outDir, "window-operate.png"))
+    ImageIO.write(windowTiles[4].second, "png", File(outDir, "window-readonly.png"))
 }
 
 private fun writeSheet(

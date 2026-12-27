@@ -21,10 +21,10 @@ class UiRuntime(initialTheme: VrcTheme, initialScreen: UiScreen) {
     val state: UiStateHolder = UiStateHolder()
     val scrollOffsets: MutableMap<String, Float> = mutableMapOf()
 
-    // 默认 2:1 逻辑窗口，单目与双目 SBS 切换时比例一致
-    var viewportWidth: Float = 1200f
+    // 默认 16:9 逻辑窗口（1280×720dp）；窗口系统与预览统一按 16:9 默认
+    var viewportWidth: Float = 1280f
         private set
-    var viewportHeight: Float = 600f
+    var viewportHeight: Float = 720f
         private set
 
     var hoveredId: String? = null
@@ -240,6 +240,13 @@ class UiRuntime(initialTheme: VrcTheme, initialScreen: UiScreen) {
         focusedId = null
         invalidate()
         return true
+    }
+
+    /** 清除文本输入焦点（切换激活窗口/退出操作模式时由窗口宿主调用）。 */
+    fun clearFocus() {
+        if (focusedId == null) return
+        focusedId = null
+        invalidate()
     }
 
     private fun focusedTextField(): UiNode.TextField? {

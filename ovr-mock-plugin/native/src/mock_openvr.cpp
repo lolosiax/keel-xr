@@ -72,6 +72,7 @@ struct MockRuntime {
     std::atomic<float> controller_dx{0.0f};
     std::atomic<float> controller_dy{0.0f};
     std::atomic<bool> wheel_visible{false};
+    std::atomic<int> operate_request{0};  // 0 无；1 toggle；2 enter；3 exit（供 keel_xr_openvr 窗口宿主轮询）
     std::atomic<bool> texture_dirty{true};
     std::atomic<unsigned long long> haptic_until_ms{0};
     std::atomic<int> haptic_count{0};
@@ -2816,6 +2817,15 @@ HttpReply HandleHttpCommand(const std::string& path, const std::string& body) {
                                          static_cast<float>(JsonNumber(body, "y", 0.0)));
         return JsonReply(200, "{\"ok\":true}");
     }
+    if (path == "/operate") {
+        const std::string mode = JsonString(body, "mode", "toggle");
+        int request = 1;
+        if (mode == "enter") request = 2;
+        else if (mode == "exit") request = 3;
+        else if (mode != "toggle") return JsonReply(400, "{\"ok\":false,\"error\":\"mode must be toggle|enter|exit\"}");
+        g_rt.operate_request.store(request);
+        return JsonReply(200, "{\"ok\":true,\"mode\":\"" + mode + "\"}");
+    }
     if (path == "/view") {
         // 预览渲染模式：{"stereo":true|false} 或 {"toggle":true}
         bool stereo = g_rt.preview_stereo.load();
@@ -2841,6 +2851,7 @@ HttpReply HandleHttpCommand(const std::string& path, const std::string& body) {
             g_rt.hand_right_override.enabled = false;
         }
         g_input_instance.ResetInjected();
+        g_rt.operate_request.store(0);
         g_rt.texture_dirty.store(true);
         return JsonReply(200, "{\"ok\":true}");
     }
@@ -2953,7 +2964,7 @@ void HandleHttpClient(SOCKET client) {
             200,
             "{\"service\":\"keel-xr ovr-mock\",\"endpoints\":[\"GET /state\",\"GET /screenshot\","
             "\"POST /mouse\",\"POST /key\",\"POST /overlay\",\"POST /view\",\"POST /camera\",\"POST /pose\","
-            "\"POST /input/digital\",\"POST /input/analog\",\"POST /reset\"]}");
+            "\"POST /input/digital\",\"POST /input/analog\",\"POST /reset\",\"POST /operate\"]}");
     } else {
         reply = JsonReply(404, "{\"ok\":false,\"error\":\"not found\"}");
     }
@@ -3100,6 +3111,11 @@ VR_INTERFACE const char* VR_CALLTYPE VR_GetVRInitErrorAsSymbol(vr::EVRInitError 
 
 VR_INTERFACE const char* VR_CALLTYPE VR_GetVRInitErrorAsEnglishDescription(vr::EVRInitError error) {
     return error == vr::VRInitError_None ? "No error" : "Mock OpenVR runtime error";
+}
+
+/* 供 keel_xr_openvr 窗口宿主通过 GetProcAddress 轮询的操作模式注入请求（仅测试引擎提供）。 */
+__declspec(dllexport) int32_t keel_xr_mock_take_operate_request(void) {
+    return g_rt.operate_request.exchange(0);
 }
 
 }  // extern "C"

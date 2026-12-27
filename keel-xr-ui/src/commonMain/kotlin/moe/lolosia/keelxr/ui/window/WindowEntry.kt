@@ -1,0 +1,76 @@
+package moe.lolosia.keelxr.ui.window
+
+import moe.lolosia.keelxr.api.FollowSettings
+import moe.lolosia.keelxr.api.LodTier
+import moe.lolosia.keelxr.api.WindowCapabilities
+import moe.lolosia.keelxr.api.WindowDeclaration
+import moe.lolosia.keelxr.api.WindowPlacementMode
+
+/**
+ * 单个窗口的可变运行时状态（由 [WindowManager] 权威维护）。
+ * 布局/绘制只读本对象，不直接依赖原生后端。
+ */
+class WindowEntry(
+    val declaration: WindowDeclaration,
+    initialPose: WindowPose,
+    initialLocked: Boolean = false,
+) {
+    val key: String get() = declaration.key
+
+    var title: String = declaration.title
+    var logicalWidthDp: Float = declaration.logicalSizePx.widthDp
+    var logicalHeightDp: Float = declaration.logicalSizePx.heightDp
+    var dpi: Float = declaration.dpi
+        set(value) {
+            field = value.coerceIn(WindowChromeMetrics.dpiMin, WindowChromeMetrics.dpiMax)
+        }
+    var visible: Boolean = true
+    var locked: Boolean = initialLocked
+    var placement: WindowPlacementMode = declaration.placement
+    var follow: FollowSettings = declaration.follow
+    var capabilities: WindowCapabilities = declaration.capabilities
+    var pose: WindowPose = initialPose
+    var axesEnabled: Boolean = false
+    var settingsOpen: Boolean = false
+
+    // 悬停 / 提示 / 工具栏计时状态
+    var expandedToolbar: Boolean = false
+    var hoveredButton: WindowChromeButton? = null
+    var hoverButtonSinceMs: Long = 0L
+    var pressedButton: WindowChromeButton? = null
+    var tooltipButton: WindowChromeButton? = null
+    var tooltipText: String? = null
+    var stripHover: Boolean = false
+    var stripHoverSinceMs: Long = 0L
+    var stripHideSinceMs: Long = -1L
+    var adjusterLitUntilMs: Long = -1L
+    var drag: WindowDrag? = null
+
+    // LOD 状态（由管理器刷新）
+    val lod: WindowLodEvaluator = WindowLodEvaluator(declaration.lod)
+    var lodTier: LodTier = LodTier.MEDIUM
+    var lodScale: Float = 0.75f
+    var lodAngularDeg: Float = 0f
+    var lodTexWidth: Int = 0
+    var lodTexHeight: Int = 0
+
+    fun layout(): WindowLayout = WindowLayout.compute(logicalWidthDp, logicalHeightDp)
+
+    fun isAdjusterLit(nowMs: Long): Boolean = nowMs <= adjusterLitUntilMs
+
+    fun isButtonEnabled(button: WindowChromeButton): Boolean = when (button) {
+        WindowChromeButton.LOCK -> true
+        WindowChromeButton.CLOSE -> capabilities.closable
+        WindowChromeButton.SETTINGS -> true
+        WindowChromeButton.MOVE -> !locked && capabilities.movable
+        WindowChromeButton.PLACEMENT -> !locked
+        WindowChromeButton.AXES -> !locked && capabilities.gizmoEnabled
+    }
+
+    fun isButtonActive(button: WindowChromeButton): Boolean = when (button) {
+        WindowChromeButton.LOCK -> locked
+        WindowChromeButton.AXES -> axesEnabled
+        WindowChromeButton.PLACEMENT -> placement == WindowPlacementMode.FOLLOW_HEAD
+        else -> false
+    }
+}

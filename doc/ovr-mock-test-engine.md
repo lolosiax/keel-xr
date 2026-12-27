@@ -30,16 +30,17 @@
 | `POST /pose` | 注入手柄绝对位姿（覆盖默认虚拟手柄）或 HMD 相机 | `{"device":"right","x":0.3,"y":1.2,"z":-0.5,"yaw":20,"pitch":0,"roll":0}`；`device`: `left/right/hmd`；`{"device":"right","reset":true}` 清除覆盖 |
 | `POST /input/digital` | 注入 OpenVR 数字 Action 状态（供测试 `IVRInput::GetDigitalActionData`） | `{"action":"/actions/test/in/Trigger","state":true}`；`action` 可为路径或数值 handle |
 | `POST /input/analog` | 注入 OpenVR 模拟 Action（`GetAnalogActionData`） | `{"action":"/actions/test/in/Stick","x":0.25,"y":-0.5}` |
-| `POST /reset` | 复位相机、预览视图（回单目）、手柄覆盖与注入的 Action | 无 body |
+| `POST /operate` | 向窗口宿主注入操作模式切换请求（mock 导出 `keel_xr_mock_take_operate_request`，引擎轮询后发 `KEEL_XR_UI_EVENT_OPERATE`） | `{"mode":"toggle"}`（默认）/ `enter` / `exit` |
+| `POST /reset` | 复位相机、预览视图（回单目）、手柄覆盖、注入的 Action 与待处理操作模式请求 | 无 body |
 
 ## 3. 典型验证流程
 
 ### 3.1 半透明 / 透明背板 / 毛玻璃材质
 
-1. 启动插件（mock）：默认画面是完整不透明画廊（1200×600，2:1），叠在 3D 场景右侧（Dashboard 隐式摆放，按当前视图水平可视半宽收敛偏移）。
-2. 注入点击“透明背板”chip（1200×600 页面内约归一化 `x=0.075, y=0.36`）：
+1. 启动插件（mock）：默认声明两个窗口并世界固定摆放在用户前方——主画廊 `keel-xr.ui.gallery`（16:9，1280×720dp 卡片 + 外延 DPI/底栏）与通知 `keel-xr.ui.notes`（9:16，720×1280dp）；每个窗口是独立 Overlay（纹理像素随 DPI/LOD 变化，默认 LOD `MEDIUM` 时主窗口 983×575）。默认处于操作模式（`KEEL_XR_OPERATE=0` 可改只读启动）。
+2. 注入点击画廊“透明背板”chip（窗口表面归一化坐标按 `surfaceWidthDp × surfaceHeightDp`，可先截图定位；主窗口含右侧 30dp DPI 列与底部 46dp 操作条）：
    ```bash
-   curl -s -X POST http://127.0.0.1:17171/mouse -d '{"type":"click","x":0.075,"y":0.36}'
+   curl -s -X POST http://127.0.0.1:17171/mouse -d '{"overlay":"keel-xr.ui.gallery","type":"click","x":0.075,"y":0.36}'
    curl -s -o shot.png http://127.0.0.1:17171/screenshot
    ```
    预期：页面底色变透明，白色云母卡片（80–92% alpha）、玻璃/轻纱示例块（55%/25%）和文字透出后方 3D 场景；卡片与文字清晰，无发黑/发亮（预乘 alpha 处理正确）。
@@ -63,16 +64,31 @@
 
 ### 3.3 OpenVR 输入系统
 
-- Overlay 鼠标：用 `/mouse` 注入移动/按下/抬起/滚轮/点击，验证 UI 事件泵（插件 16ms 轮询 → `UiRuntime` → 重绘 → 提交）。预览窗口直接点选在单目与双目调试视图下均可用（双目时按光标所在半边选择对应眼相机）。
-- 键盘/IME（模拟 SteamVR 系统键盘）：点击画廊输入框（1200×600 下约归一化 `x=0.256, y=0.843`）→ 插件因输入框获得焦点调用 `ShowKeyboardForOverlay`，`/state.keyboard.open` 变 `true`；随后注入文本与退格/回车：
+- Overlay 鼠标：用 `/mouse` 注入移动/按下/抬起/滚轮/点击，验证窗口事件泵（插件 16ms 轮询 → `WindowManager` 边框命中或内容区转发 `UiRuntime` → 合成重绘 → 提交）。多窗口时必须用 `overlay` 指定窗口 key/handle；坐标是相对该窗口表面的归一化坐标（左上原点，含透明外延操作区：底部控制胶囊/扩展工具栏、右侧 DPI 竖条、右下缩放按钮）。预览窗口直接点选在单目与双目调试视图下均可用（双目时按光标所在半边选择对应眼相机）。
+- 窗口操作模式：默认操作态显示基准边框控件；点击卡片底部透明空白、或 `POST /operate {"mode":"exit"}` 退出为只读（仅隐藏控件，内容区尺寸不变并冻结）；`POST /operate {"mode":"enter"}` 恢复操作态并恢复上次激活窗口。
+  ```bash
+  # 主窗口（默认 1280×720dp 卡片 → 表面 1310×766dp）锁定按钮中心约 (0.430, 0.965)
+  curl -s -X POST http://127.0.0.1:17171/mouse -d '{"overlay":"keel-xr.ui.gallery","type":"click","x":0.43,"y":0.965}'
+  # 悬浮底部操作条 1 秒后完整工具栏在默认胶囊左侧独立展开；离开 1.5 秒收起
+  curl -s -X POST http://127.0.0.1:17171/mouse -d '{"overlay":"keel-xr.ui.gallery","type":"move","x":0.015,"y":0.965}'
+  # 退出操作模式（点击操作条透明空白）
+  curl -s -X POST http://127.0.0.1:17171/operate -d '{"mode":"exit"}'
+  ```
+- 键盘/IME（模拟 SteamVR 系统键盘）：点击某窗口内容区输入框（如通知窗口 `keel-xr.ui.notes` 的快捷输入框，约表面归一化 `x=0.47, y=0.365`）→ 该窗口成为激活窗口且插件调用 `keel_xr_window_show_keyboard`（`ShowKeyboardForOverlay`），`/state.keyboard.open` 变 `true` 且 `overlay` 为该窗口 handle；随后注入文本与退格/回车：
   ```bash
   curl -s -X POST http://127.0.0.1:17171/key --data-binary $'{"text":"\xe4\xbd\xa0\xe5\xa5\xbdVR"}'   # 你好VR
   curl -s -X POST http://127.0.0.1:17171/key -d '{"type":"backspace"}'
   curl -s -X POST http://127.0.0.1:17171/key -d '{"type":"enter"}'     # Enter 提交并释放焦点 → /state.keyboard.open=false
   curl -s -X POST http://127.0.0.1:17171/key -d '{"type":"close"}'     # 系统键盘被关闭 → 焦点释放但文本保留
   ```
-  注意在 Windows Git Bash 里直接 `-d '{"text":"你好"}'` 可能按本地代码页发送字节；中文请用显式 UTF-8（如上 `\x` 转义或 `--data-binary @文件`）。
-- Overlay 模式与双目：插件支持环境变量 `KEEL_XR_OVERLAY_MODE=dashboard|hmd`（默认 dashboard；`hmd` 为 HMD 跟随普通 overlay，距离用 `KEEL_XR_OVERLAY_DISTANCE`，物理宽度用 `KEEL_XR_OVERLAY_WIDTH`）、`KEEL_XR_STEREO=1`（双目 SBS 平行渲染：纹理宽为逻辑宽两倍并置 `SideBySide_Parallel`）。`/state` 中对应 `dashboard`、`transform_kind`（2=HMD 相对）、`pixel_width`（双目时为 2×逻辑宽）与 `sbs` 字段；预览不按眼显示整张 SBS 贴图，而是按当前视图选半边（单目取左半，双目各取对应半边）。
+  点击另一窗口激活后旧窗口焦点清空、系统键盘收起（键盘/IME 只路由给唯一激活窗口）。注意在 Windows Git Bash 里直接 `-d '{"text":"你好"}'` 可能按本地代码页发送字节；中文请用显式 UTF-8（如上 `\x` 转义或 `--data-binary @文件`）。
+- 窗口缩放 / DPI / LOD / 极坐标移动：
+  - 右下角正方形缩放按钮位于主窗口表面约归一化 `(0.966, 0.970)`（初始 1280×720 时）；按下拖拽（可在面板内向左上拖小，真机射线按下后允许越界坐标拖大）→ 收到 `SIZE_CHANGED`，`/state` 的 `pixel_width/height` 随逻辑尺寸×DPI×LOD 变化。
+  - 右侧纵向 DPI 竖条位于主窗口表面右缘 `x≈0.986`、`y∈[0.41,0.60]`；点击/拖动 → `DPI_CHANGED` 与 `width_meters`、`pixel_width/height` 同步变化（锁定位置后 DPI 竖条与缩放按钮隐藏且不可操作）。
+  - 移动长胶囊（底栏中间宽按钮，约 `(0.486, 0.965)`）按住拖动 → 释放时 `POSITION_CHANGED` 且 `/state` transform 按极坐标更新；跟随视线模式下拖动会先切回世界锁定（`PLACEMENT_MODE_CHANGED`）。
+  - 完整工具栏展开后按钮组在默认胶囊左侧：设置/跟随视线↔世界坐标/坐标轴；跟随视线切换后 `/state` 对应窗口 `transform_kind=2`（HMD 相对），切回世界 `transform_kind=1`。
+  - LOD：`POST /pose {"device":"hmd","z":-0.8}` 靠近后约 120ms 升档（`LOD_CHANGED`、`pixel_width/height` 变大）；移远且持续约 600ms 降档（带 ±15% 回差）。
+- 插件环境变量：`KEEL_XR_RUNTIME=vr|mock`、`KEEL_XR_OVERLAY_MODE=world|hmd`（默认 `world`；`hmd` 为跟随视线）、`KEEL_XR_OPERATE=0|1`（默认 1 操作态；0 为只读启动）、`KEEL_XR_SECOND_WINDOW=0|1`（默认 1 显示 9:16 通知窗口）、`KEEL_XR_THEME=<preset id>`、`KEEL_XR_STEREO=1`（各窗口双目 SBS 平行渲染：纹理宽为单眼两倍并置 `SideBySide_Parallel`）、`KEEL_XR_OVERLAY_WIDTH`、`KEEL_XR_ANCHOR_DISTANCE/LATERAL/HEIGHT`、`KEEL_XR_SHOW_TITLE_READONLY=0|1`、`KEEL_XR_AUTO_EXPAND=0|1`、`KEEL_XR_DUMP_FRAME=<path>`。`/state` 的 overlay `transform_kind`（1=世界固定、2=HMD 相对）、`width_meters`（含外延操作区的整表面物理宽度）、`pixel_width/height`（LOD/DPI 后的单眼纹理像素，SBS 时宽为 2 倍）与 `sbs` 字段可用于自动化断言；预览不按眼显示整张 SBS 贴图，而是按当前视图选半边（单目取左半，双目各取对应半边）。
 - Action 输入：
   ```bash
   curl -s -X POST http://127.0.0.1:17171/input/digital -d '{"action":"/actions/test/in/Trigger","state":true}'
@@ -87,3 +103,4 @@
 - 方向约定：相机 yaw 0 看向 -Z，pitch 正向上；手柄 `/pose` 使用同一约定。
 - mock 的双目调试视图是两眼并排的软件模拟（IPD 平移、无畸变），不等价 SteamVR 真机的每眼渲染/合成行为；真机仍需核对 SBS 对齐与 `CompositorMirror` 背景采样。
 - 背景模糊是 mock 合成期的模拟效果（对半透明像素透出的背景做模糊）；真机 `keel-xr-openvr` 需要接入 `BackdropProvider`/`GetMirrorTextureD3D11` 才能实现真实毛玻璃。
+- 窗口 Overlay 纹理像素随 DPI 与 LOD 档位变化（`pixel_width/height` 不再恒等于逻辑 dp 尺寸）；mock `/mouse` 按归一化坐标映射到当前单眼纹理像素，引擎再按同一单眼像素尺寸还原归一化坐标，因此坐标不受 LOD/DPI 影响。mock `/mouse` 坐标被夹在 `0..1`，拖拽放大（越界坐标）在 mock 中只能用缩小方向验证，真机由控制器射线在按下锁定时支持越界。

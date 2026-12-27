@@ -1,9 +1,10 @@
 /*
- * keel-xr 通用 UI 渲染 C ABI：接收 Kotlin 侧生成的 DisplayList 二进制，
- * 在 D3D11 + Direct2D + DirectWrite 上执行并提交为 OpenVR Overlay。
+ * keel-xr 通用 UI 渲染 C ABI：接收 Kotlin 侧生成的 DisplayList 二进制（KXDL），
+ * 在 D3D11 + Direct2D + DirectWrite 上执行，并以多窗口 Overlay 宿主提交到 OpenVR。
  *
  * 约定：OpenVR 会话由 keel_xr_session_start 先行建立；本模块不重复初始化 OpenVR。
- * 线程：start/stop/submit/poll/save 均可从任意线程调用，渲染与事件泵在引擎线程。
+ * 每个窗口 = 独立 Overlay 贴图 + 位姿 + 输入状态；窗口顺序即绘制/拾取顺序。
+ * 线程：除 poll/measure 外均可从任意线程调用，渲染与事件泵在引擎线程。
  */
 #ifndef KEEL_XR_UI_H
 #define KEEL_XR_UI_H
@@ -24,7 +25,7 @@
 extern "C" {
 #endif
 
-#define KEEL_XR_UI_ABI_VERSION 1
+#define KEEL_XR_UI_ABI_VERSION 2
 
 #define KEEL_XR_UI_EVENT_POINTER_MOVE 1
 #define KEEL_XR_UI_EVENT_POINTER_DOWN 2
@@ -34,58 +35,69 @@ extern "C" {
 #define KEEL_XR_UI_EVENT_KEY_BACKSPACE 6
 #define KEEL_XR_UI_EVENT_KEY_ENTER 7
 #define KEEL_XR_UI_EVENT_KEY_CLOSE 8
+/* 引擎测得的窗口 LOD 张角/档位提示（key 为窗口 key；measure 接口为主，事件用于观测） */
+#define KEEL_XR_UI_EVENT_LOD 9
+/* 进入/退出操作模式请求（控制器菜单键或 mock /operate 注入；key 为空，codepoint 0=toggle/1=enter/2=exit） */
+#define KEEL_XR_UI_EVENT_OPERATE 10
 
-typedef struct keel_xr_ui_config {
+typedef struct keel_xr_window_config {
     uint32_t abi_version;
-    uint32_t width_px;
-    uint32_t height_px;
-    float width_meters;
-    /* 1 = Dashboard overlay（配合 ShowDashboard，SteamVR 中可在 Dashboard 内交互）；0 = HMD 跟随 overlay */
-    uint32_t dashboard;
-    /* 1 = 启动后自动 ShowDashboard / ShowOverlay */
-    uint32_t auto_show;
-    /* 普通 overlay 距离头显前方的米数（默认 1.2） */
-    float hmd_distance_meters;
-    char overlay_key[128];
-    char overlay_title[128];
-    /* 1 = 双目 SBS 平行渲染（纹理宽为 width_px 的两倍，左右眼各半）；0 = 单目 */
-    uint32_t stereo;
-    /*
-     * 1 = 世界固定定位：创建普通 overlay 并用 Standing 空间绝对变换锁在场景中（不跟随头显），
-     * 位置相对启动时 HMD 的水平朝向计算；此时忽略 dashboard 字段。
-     * 0 = 按 dashboard 字段（Dashboard overlay 或 HMD 跟随）。
-     */
-    uint32_t world_anchor;
-    /* 世界固定定位参数（米）：前方距离（默认 1.6）、向右偏移（默认 0）、离地高度（默认 1.15） */
+    uint32_t surface_width_dp;  /* 整张窗口表面 dp 宽（卡片 + 右侧 DPI 列） */
+    uint32_t surface_height_dp; /* 整张窗口表面 dp 高（卡片 + 底部操作条） */
+    uint32_t card_width_dp;     /* 云母卡片逻辑宽（dp）；用于物理宽度与 LOD 张角 */
+    uint32_t card_height_dp;
+    float width_meters_at_dpi1; /* dpi=1 时卡片物理宽度（米） */
+    float dpi;                  /* 逻辑→纹理/物理缩放，0 视为 1.0 */
+    uint32_t stereo;            /* 1 = 双目 SBS 平行渲染（纹理宽为单眼两倍） */
+    uint32_t world_anchor;      /* 1 = 世界固定（按极坐标）；0 = 跟随头显 */
     float anchor_distance_meters;
     float anchor_lateral_meters;
     float anchor_height_meters;
-} keel_xr_ui_config;
+    uint32_t auto_show;         /* 1 = 创建后显示 */
+    char key[128];
+    char title[128];
+} keel_xr_window_config;
 
-typedef struct keel_xr_ui_event {
+typedef struct keel_xr_window_event {
     uint32_t type;
-    float x; /* 0..1 归一化，左上原点 */
+    char key[128];   /* 窗口 key；窗口外空白点击/操作模式请求时为空 */
+    float x;         /* 0..1 归一化（相对窗口表面左上原点）；-1 表示窗口外 */
     float y;
-    int32_t button; /* 0 左键 / 1 右键 / 2 中键 */
-    float wheel;    /* 滚轮增量，正数向下滚动 */
+    int32_t button;  /* 0 左键 / 1 右键 / 2 中键 */
+    float wheel;     /* 滚轮增量，正数向下滚动 */
     uint32_t codepoint;
-} keel_xr_ui_event;
+} keel_xr_window_event;
 
-KEEL_XR_UI_API int32_t keel_xr_ui_start(const keel_xr_ui_config* config);
+KEEL_XR_UI_API int32_t keel_xr_ui_start(void);
 KEEL_XR_UI_API int32_t keel_xr_ui_stop(void);
 KEEL_XR_UI_API int32_t keel_xr_ui_is_running(void);
-/* 提交一帧 DisplayList 二进制（KXDL）；revision 用于去重。 */
-KEEL_XR_UI_API int32_t keel_xr_ui_submit(const uint8_t* data, uint32_t length, uint32_t revision);
-KEEL_XR_UI_API int32_t keel_xr_ui_poll_event(keel_xr_ui_event* out);
-KEEL_XR_UI_API int32_t keel_xr_ui_show_dashboard(void);
-KEEL_XR_UI_API int32_t keel_xr_ui_set_visible(int32_t visible);
-/* 显示（1）/隐藏（0）当前 Overlay 对应的系统虚拟键盘；键盘事件经 poll_event 返回。 */
-KEEL_XR_UI_API int32_t keel_xr_ui_show_keyboard(int32_t show);
-/* 运行时切换窗口模式：dashboard=1 为 Dashboard overlay，0 为 HMD 跟随 overlay；会重建 Overlay 句柄。 */
-KEEL_XR_UI_API int32_t keel_xr_ui_set_overlay_mode(int32_t dashboard, float hmd_distance_meters);
-/* 把当前纹理导出为 32 位 BMP（用于 mock/无头验证）。 */
-KEEL_XR_UI_API int32_t keel_xr_ui_save_frame_bmp(const char* path_utf8);
 KEEL_XR_UI_API const char* keel_xr_ui_last_error(void);
+
+/* 注册窗口（重复 key 会替换旧窗口）；几何/LOD/位姿/可见性通过下方接口增量更新。 */
+KEEL_XR_UI_API int32_t keel_xr_window_register(const keel_xr_window_config* config);
+KEEL_XR_UI_API int32_t keel_xr_window_unregister(const char* key);
+/* 提交一帧 DisplayList 二进制（KXDL）；revision 用于去重。 */
+KEEL_XR_UI_API int32_t keel_xr_window_submit(const char* key, const uint8_t* data, uint32_t length,
+                                             uint32_t revision);
+/* 更新逻辑尺寸与 DPI（缩放按钮 / DPI 滑条 / 设置）；会按需重建纹理与 Overlay 物理宽度。 */
+KEEL_XR_UI_API int32_t keel_xr_window_set_geometry(const char* key, uint32_t surface_width_dp,
+                                                   uint32_t surface_height_dp, uint32_t card_width_dp,
+                                                   uint32_t card_height_dp, float dpi, float width_meters_at_dpi1);
+/* 设置自动分辨率分档倍率（由 Kotlin WindowLodEvaluator 决策后下发）。 */
+KEEL_XR_UI_API int32_t keel_xr_window_set_lod(const char* key, float scale);
+/* 世界固定模式下的极坐标位姿（方位角/半径/离地高度），窗口始终正对用户。 */
+KEEL_XR_UI_API int32_t keel_xr_window_set_polar_pose(const char* key, float azimuth_deg, float radius_m,
+                                                     float height_m);
+/* 放置模式：follow_head=1 跟随头显（距离米）；0 锁定世界坐标（恢复极坐标位姿）。 */
+KEEL_XR_UI_API int32_t keel_xr_window_set_placement(const char* key, uint32_t follow_head, float distance_m);
+KEEL_XR_UI_API int32_t keel_xr_window_set_visible(const char* key, int32_t visible);
+/* 显示/隐藏指定窗口对应的系统虚拟键盘；键盘事件经 keel_xr_ui_poll_event 返回并带窗口 key。 */
+KEEL_XR_UI_API int32_t keel_xr_window_show_keyboard(const char* key, int32_t show);
+/* 读取引擎最近测得窗口对眼睛距离（米）与张角（度）；返回 0 表示有效。 */
+KEEL_XR_UI_API int32_t keel_xr_window_measure(const char* key, float* out_distance_m, float* out_angular_deg);
+/* 把指定窗口当前纹理导出为 32 位 BMP（用于 mock/无头验证）。 */
+KEEL_XR_UI_API int32_t keel_xr_window_save_frame_bmp(const char* key, const char* path_utf8);
+KEEL_XR_UI_API int32_t keel_xr_ui_poll_event(keel_xr_window_event* out);
 
 #ifdef __cplusplus
 }
