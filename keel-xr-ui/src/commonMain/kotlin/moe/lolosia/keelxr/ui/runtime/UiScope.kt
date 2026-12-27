@@ -45,8 +45,9 @@ class UiScope {
         modifier: Modifier = Modifier(),
         enabled: Boolean = true,
         onChange: ((String) -> Unit)? = null,
+        onSubmit: ((String) -> Unit)? = null,
     ) {
-        children += UiNode.TextField(id, value, placeholder, modifier, enabled, onChange)
+        children += UiNode.TextField(id, value, placeholder, modifier, enabled, onChange, onSubmit)
     }
 
     fun checkbox(

@@ -43,8 +43,8 @@ fun main() {
         return Java2dRenderer.render(list, tile.width, tile.height) to issues
     }
 
-    // 单张主图：默认主题 + 760x960
-    val mainTile = Tile("gallery", VrcColorSchemePresets.BlueWhite, 760, 960)
+    // 单张主图：默认主题 + 默认 2:1 逻辑窗口 1200x600
+    val mainTile = Tile("gallery", VrcColorSchemePresets.BlueWhite, 1200, 600)
     val (mainImage, _) = renderTile(mainTile)
     ImageIO.write(mainImage, "png", File(outDir, "gallery.png"))
 
@@ -52,7 +52,7 @@ fun main() {
     val sheetTiles = listOf(
         Tile("compact", VrcColorSchemePresets.BlueWhite, 360, 720),
         Tile("medium", VrcColorSchemePresets.BlueWhite, 600, 800),
-        Tile("expanded", VrcColorSchemePresets.BlueWhite, 960, 760),
+        Tile("wide", VrcColorSchemePresets.BlueWhite, 1200, 600),
         Tile("purple", VrcColorSchemePresets.PurpleWhite, 760, 960),
         Tile("mono", VrcColorSchemePresets.MonoWhite, 760, 960),
         Tile("dark", VrcColorSchemePresets.VrcBlueBlack, 760, 960),

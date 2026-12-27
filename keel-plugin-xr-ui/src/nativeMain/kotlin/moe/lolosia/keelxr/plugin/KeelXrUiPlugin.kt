@@ -10,7 +10,10 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import keelxrui.KEEL_XR_UI_ABI_VERSION
+import keelxrui.KEEL_XR_UI_EVENT_KEY_BACKSPACE
 import keelxrui.KEEL_XR_UI_EVENT_KEY_CHAR
+import keelxrui.KEEL_XR_UI_EVENT_KEY_CLOSE
+import keelxrui.KEEL_XR_UI_EVENT_KEY_ENTER
 import keelxrui.KEEL_XR_UI_EVENT_POINTER_DOWN
 import keelxrui.KEEL_XR_UI_EVENT_POINTER_MOVE
 import keelxrui.KEEL_XR_UI_EVENT_POINTER_UP
@@ -64,7 +67,8 @@ class KeelXrUiPlugin : Plugin {
             return
         }
         val runtime = UiRuntime(VrcTheme(VrcColorSchemePresets.default), WidgetGalleryScreen())
-        runtime.resize(760f, 960f)
+        // 逻辑窗口默认 2:1：单目 2:1 与双目 SBS（每眼 2:1）切换时窗口观感一致
+        runtime.resize(1200f, 600f)
         if (!startUi(loaded)) {
             Log.warn("启动 UI 引擎失败：${loaded.uiLastError()}")
             loaded.sessionStop()
@@ -113,21 +117,30 @@ class KeelXrUiPlugin : Plugin {
     }
 
     private fun startUi(api: KeelXrApi): Boolean = memScoped {
+        // 环境变量配置窗口模式：默认 Dashboard；KEEL_XR_OVERLAY_MODE=hmd 走头显跟随 overlay
+        val overlayMode = getenv("KEEL_XR_OVERLAY_MODE")?.toKString().orEmpty().trim().lowercase()
+        val stereoMode = getenv("KEEL_XR_STEREO")?.toKString().orEmpty().trim().lowercase()
+        val widthMeters = getenv("KEEL_XR_OVERLAY_WIDTH")?.toKString()?.toFloatOrNull() ?: 0.9f
+        val distanceMeters = getenv("KEEL_XR_OVERLAY_DISTANCE")?.toKString()?.toFloatOrNull() ?: 1.2f
         val config = alloc<keel_xr_ui_config>()
         config.abi_version = KEEL_XR_UI_ABI_VERSION.toUInt()
-        config.width_px = 760u
-        config.height_px = 960u
-        config.width_meters = 0.9f
-        config.dashboard = 1u
+        // 默认 2:1 逻辑窗口（1200x600），双目 SBS 时纹理 2400x600
+        config.width_px = 1200u
+        config.height_px = 600u
+        config.width_meters = widthMeters
+        config.dashboard = if (overlayMode == "hmd") 0u else 1u
         config.auto_show = 1u
-        config.hmd_distance_meters = 1.2f
+        config.hmd_distance_meters = distanceMeters
         writeText(config.overlay_key, 128, "keel-xr.ui.gallery")
         writeText(config.overlay_title, 128, "Keel XR UI")
+        config.stereo = if (stereoMode == "1" || stereoMode == "true" || stereoMode == "on") 1u else 0u
         api.uiStart(config.ptr) == 0
     }
 
     private suspend fun pump(api: KeelXrApi, runtime: UiRuntime) {
         var lastRevision = -1
+        var lastEngineError = ""
+        var keyboardVisible = false
         val dumpPath = getenv("KEEL_XR_DUMP_FRAME")?.toKString().orEmpty().trim()
         var dumped = false
         try {
@@ -143,8 +156,17 @@ class KeelXrUiPlugin : Plugin {
                             KEEL_XR_UI_EVENT_POINTER_UP -> runtime.onPointerUp(x, y, event.button)
                             KEEL_XR_UI_EVENT_WHEEL -> runtime.onWheel(x, y, event.wheel)
                             KEEL_XR_UI_EVENT_KEY_CHAR -> runtime.onKeyChar(event.codepoint.toInt())
+                            KEEL_XR_UI_EVENT_KEY_BACKSPACE -> runtime.onKeyBackspace()
+                            KEEL_XR_UI_EVENT_KEY_ENTER -> runtime.onKeyEnter()
+                            KEEL_XR_UI_EVENT_KEY_CLOSE -> runtime.onKeyClose()
                         }
                     }
+                }
+                // 输入框获得/失去焦点时联动系统虚拟键盘（SteamVR 键盘事件随后从事件队列回来）
+                val inputFocused = runtime.isTextInputFocused()
+                if (inputFocused != keyboardVisible) {
+                    keyboardVisible = inputFocused
+                    api.uiShowKeyboard(inputFocused)
                 }
                 val displayList = runtime.displayList()
                 if (runtime.revision != lastRevision) {
@@ -158,8 +180,13 @@ class KeelXrUiPlugin : Plugin {
                         Log.info("帧导出：$dumpPath（rc=$dumpRc）")
                     }
                 }
+                val engineError = api.uiLastError()
+                if (engineError != lastEngineError) {
+                    lastEngineError = engineError
+                    if (engineError.isNotBlank()) Log.warn("UI 引擎错误：$engineError")
+                }
                 if (api.uiIsRunning() == 0) {
-                    Log.warn("UI 引擎已停止：${api.uiLastError()}")
+                    Log.warn("UI 引擎已停止：$engineError")
                     break
                 }
                 delay(16)

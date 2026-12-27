@@ -58,6 +58,9 @@ struct MockOverlay {
     std::vector<uint8_t> pixels;  // RGBA，top-down
     int pixel_width = 0;
     int pixel_height = 0;
+    // 毛玻璃模拟：合成时把该 overlay 未完全覆盖处的背景先做高斯模糊（等价平台 supported backdrop blur）
+    float backdrop_blur = 16.0f;
+    bool has_transparency = false;
     std::deque<vr::VREvent_t> events;
 };
 
@@ -89,6 +92,12 @@ struct MockRuntime {
     };
     HandPoseOverride hand_left_override;
     HandPoseOverride hand_right_override;
+    // 虚拟系统键盘（ShowKeyboardForOverlay / HideKeyboard / GetKeyboardText）
+    bool keyboard_open = false;
+    uint32_t keyboard_overlay = 0;
+    std::string keyboard_text;
+    // 预览视图模式：false = 单目，true = 双目 SBS 调试视图（左眼 | 右眼 并排，B 键切换）
+    std::atomic<bool> preview_stereo{false};
     bool vr_started = false;
     HWND hwnd = nullptr;
     std::thread window_thread;
@@ -201,11 +210,19 @@ void CopyTextureToOverlay(MockOverlay& overlay, const vr::Texture_t* texture) {
                    static_cast<size_t>(width) * 4);
         }
         device_context->Unmap(staging, 0);
+        bool has_transparency = false;
+        for (size_t i = 3; i < pixels.size(); i += 4) {
+            if (pixels[i] < 250) {
+                has_transparency = true;
+                break;
+            }
+        }
         {
             std::lock_guard<std::mutex> lock(g_rt.mutex);
             overlay.pixels = std::move(pixels);
             overlay.pixel_width = width;
             overlay.pixel_height = height;
+            overlay.has_transparency = has_transparency;
         }
         g_rt.texture_dirty.store(true);
     }
@@ -263,10 +280,11 @@ RECT FitRect(const RECT& client, int width, int height) {
 }
 
 // ===========================================================================
-// 程序化 3D 场景 + 软件光栅化（单目模拟 HMD 视角；不依赖外部资源，控制仓库体积）
+// 程序化 3D 场景 + 软件光栅化（模拟 HMD 视角；支持单目与双目 SBS 调试视图，不依赖外部资源）
 // ===========================================================================
-constexpr int kDefaultSceneWidth = 800;
-constexpr int kDefaultSceneHeight = 500;
+// 预览默认 2:1（1280x640），方便在单目视图与左右眼并排的双目调试视图之间切换
+constexpr int kDefaultSceneWidth = 1280;
+constexpr int kDefaultSceneHeight = 640;
 constexpr int kMaxSceneWidth = 1600;
 constexpr int kMaxSceneHeight = 1000;
 constexpr int kMaxOutputWidth = 2560;
@@ -276,6 +294,7 @@ int g_scene_height = kDefaultSceneHeight;
 int g_output_width = kDefaultSceneWidth;
 int g_output_height = kDefaultSceneHeight;
 constexpr float kSceneFovYDeg = 70.0f;
+constexpr float kIpdMeters = 0.064f;
 constexpr float kHmdEyeX = 0.0f;
 constexpr float kHmdEyeY = 1.60f;
 constexpr float kHmdEyeZ = 0.0f;
@@ -355,12 +374,18 @@ vr::HmdMatrix34_t MultiplyMat34(const vr::HmdMatrix34_t& a, const vr::HmdMatrix3
     return out;
 }
 
-SceneCamera MakeSceneCamera() {
+/**
+ * 构造某一视角相机；eye：-1 = 单目居中，0 = 左眼（-IPD/2），1 = 右眼（+IPD/2）。
+ * 双目平行投影：左右眼只做水平偏移，朝向一致，对应 VROverlayFlags_SideBySide_Parallel。
+ */
+SceneCamera MakeSceneCamera(int view_w, int view_h, int eye) {
     SceneCamera camera;
     CurrentCameraPose(camera.origin, camera.right, camera.up, camera.forward);
+    if (eye == 0) camera.origin = camera.origin + camera.right * (-kIpdMeters * 0.5f);
+    else if (eye == 1) camera.origin = camera.origin + camera.right * (kIpdMeters * 0.5f);
     const float fov_rad = kSceneFovYDeg * kPi / 180.0f;
     camera.tan_half_y = std::tan(fov_rad * 0.5f);
-    camera.aspect = static_cast<float>(g_scene_width) / static_cast<float>(g_scene_height);
+    camera.aspect = static_cast<float>(view_w) / static_cast<float>(std::max(view_h, 1));
     return camera;
 }
 
@@ -378,14 +403,16 @@ bool ProjectToViewport(const SceneCamera& camera, const Vec3& world, int view_w,
     return true;
 }
 
-bool ProjectToScene(const SceneCamera& camera, const Vec3& world, float& sx, float& sy, float& z_cam) {
-    return ProjectToViewport(camera, world, g_scene_width, g_scene_height, sx, sy, z_cam);
+bool ProjectToScene(const SceneCamera& camera, int scene_w, int scene_h, const Vec3& world, float& sx, float& sy,
+                    float& z_cam) {
+    return ProjectToViewport(camera, world, scene_w, scene_h, sx, sy, z_cam);
 }
 
-Vec3 RayDirection(const SceneCamera& camera, float sx, float sy) {
-    const float nx = (sx / g_scene_width) * 2.0f - 1.0f;
-    const float ny = 1.0f - (sy / g_scene_height) * 2.0f;
-    const Vec3 direction = camera.forward + camera.right * (nx * camera.tan_half_y * camera.aspect) +
+Vec3 RayDirection(const SceneCamera& camera, int view_w, int view_h, float sx, float sy) {
+    const float nx = (sx / static_cast<float>(std::max(view_w, 1))) * 2.0f - 1.0f;
+    const float ny = 1.0f - (sy / static_cast<float>(std::max(view_h, 1))) * 2.0f;
+    const float aspect = static_cast<float>(std::max(view_w, 1)) / static_cast<float>(std::max(view_h, 1));
+    const Vec3 direction = camera.forward + camera.right * (nx * camera.tan_half_y * aspect) +
                            camera.up * (ny * camera.tan_half_y);
     return Normalize3(direction);
 }
@@ -406,18 +433,25 @@ void ComputeOverlayWorldMatrix(const MockOverlay& overlay, vr::HmdMatrix34_t& ou
     }
 }
 
-bool ComputeOverlayPlacement(const MockOverlay& overlay, OverlayPlacement& out) {
+bool ComputeOverlayPlacement(const MockOverlay& overlay, OverlayPlacement& out, float view_aspect = 0.0f) {
     if (overlay.pixel_width <= 0 || overlay.pixel_height <= 0 || overlay.pixels.empty()) return false;
     float width = overlay.width_meters > 0.05f ? overlay.width_meters : 1.0f;
     if (overlay.transform_kind == 0) {
         if (!overlay.is_dashboard) return false;
-        // Dashboard 没有 vrc-panel 设置的变换：隐式摆在 HMD 右前方，像 SteamVR 侧边面板
+        // Dashboard 没有应用设置的变换：隐式摆在 HMD 右前方，像 SteamVR 侧边面板。
+        // 偏移按当前视图水平可视半宽收敛，双目每眼方形视图时也不会被右边缘裁掉。
         Vec3 cam_origin;
         Vec3 cam_right;
         Vec3 cam_up;
         Vec3 cam_forward;
         CurrentCameraPose(cam_origin, cam_right, cam_up, cam_forward);
-        out.center = cam_origin + cam_forward * 1.75f + cam_right * 0.82f - cam_up * 0.10f;
+        const float aspect = view_aspect > 0.05f
+                                 ? view_aspect
+                                 : static_cast<float>(g_scene_width) / static_cast<float>(std::max(g_scene_height, 1));
+        const float tan_half = std::tan(kSceneFovYDeg * kPi / 360.0f);
+        const float visible_half_w = 1.75f * tan_half * aspect;
+        const float offset_right = std::min(0.82f, visible_half_w * 0.52f);
+        out.center = cam_origin + cam_forward * 1.75f + cam_right * offset_right - cam_up * 0.10f;
         out.right = cam_right;
         out.up = cam_up;
         width = std::min(width, 1.45f);
@@ -431,7 +465,11 @@ bool ComputeOverlayPlacement(const MockOverlay& overlay, OverlayPlacement& out) 
         out.up = Length3(up_raw) > 1e-4f ? Normalize3(up_raw) : Vec3{0.0f, 1.0f, 0.0f};
     }
     out.half_w = width * 0.5f;
-    out.half_h = out.half_w * static_cast<float>(overlay.pixel_height) / static_cast<float>(overlay.pixel_width);
+    // 双目 SBS 贴图左右各半为每眼逻辑画面，物理宽高比按单眼内容尺寸计算
+    const bool sbs = HasOverlayFlag(overlay, vr::VROverlayFlags_SideBySide_Parallel) ||
+                     HasOverlayFlag(overlay, vr::VROverlayFlags_SideBySide_Crossed);
+    const float content_width = static_cast<float>(std::max(1, sbs ? overlay.pixel_width / 2 : overlay.pixel_width));
+    out.half_h = out.half_w * static_cast<float>(overlay.pixel_height) / content_width;
     return true;
 }
 
@@ -449,13 +487,31 @@ inline void WriteBgPixel(std::vector<uint8_t>& pixels, size_t index, float r, fl
     dst[3] = 255;
 }
 
-void RenderSceneBackground(std::vector<uint8_t>& pixels) {
-    const SceneCamera camera = MakeSceneCamera();
+/** 一只眼（或单目）的场景渲染缓冲；双目调试时左右眼各一份。 */
+struct SceneTarget {
+    std::vector<uint8_t> pixels;  // BGRA，top-down
+    std::vector<float> depth;
+    int width = 0;
+    int height = 0;
+
+    void Ensure(int w, int h) {
+        width = std::max(1, w);
+        height = std::max(1, h);
+        const size_t count = static_cast<size_t>(width) * height;
+        if (pixels.size() != count * 4) pixels.assign(count * 4, 0);
+        if (depth.size() != count) depth.assign(count, 1e9f);
+        else std::fill(depth.begin(), depth.end(), 1e9f);
+    }
+};
+
+void RenderSceneBackground(SceneTarget& scene, const SceneCamera& camera) {
+    const int scene_w = scene.width;
+    const int scene_h = scene.height;
     const Vec3 sun = Normalize3({0.32f, 0.20f, -0.92f});
-    for (int y = 0; y < g_scene_height; ++y) {
-        const float ny = 1.0f - ((static_cast<float>(y) + 0.5f) / g_scene_height) * 2.0f;
-        for (int x = 0; x < g_scene_width; ++x) {
-            const float nx = ((static_cast<float>(x) + 0.5f) / g_scene_width) * 2.0f - 1.0f;
+    for (int y = 0; y < scene_h; ++y) {
+        const float ny = 1.0f - ((static_cast<float>(y) + 0.5f) / scene_h) * 2.0f;
+        for (int x = 0; x < scene_w; ++x) {
+            const float nx = ((static_cast<float>(x) + 0.5f) / scene_w) * 2.0f - 1.0f;
             const Vec3 direction = Normalize3(camera.forward +
                                               camera.right * (nx * camera.tan_half_y * camera.aspect) +
                                               camera.up * (ny * camera.tan_half_y));
@@ -520,7 +576,7 @@ void RenderSceneBackground(std::vector<uint8_t>& pixels) {
                     b += 135.0f * s;
                 }
             }
-            WriteBgPixel(pixels, static_cast<size_t>(y) * g_scene_width + x, r, g, b);
+            WriteBgPixel(scene.pixels, static_cast<size_t>(y) * scene_w + x, r, g, b);
         }
     }
 }
@@ -538,14 +594,14 @@ float EdgeFunction(float ax, float ay, float bx, float by, float px, float py) {
     return (px - ax) * (by - ay) - (py - ay) * (bx - ax);
 }
 
-void DrawFlatTriangle(std::vector<uint8_t>& pixels, std::vector<float>& depth, const Vertex2D& a, const Vertex2D& b,
-                      const Vertex2D& c, float r, float g, float bl) {
+void DrawFlatTriangle(SceneTarget& scene, const Vertex2D& a, const Vertex2D& b, const Vertex2D& c, float r, float g,
+                      float bl) {
     const float area = EdgeFunction(a.x, a.y, b.x, b.y, c.x, c.y);
     if (std::fabs(area) < 1e-5f) return;
     const int min_x = std::max(0, static_cast<int>(std::floor(std::min({a.x, b.x, c.x}))));
-    const int max_x = std::min(g_scene_width - 1, static_cast<int>(std::ceil(std::max({a.x, b.x, c.x}))));
+    const int max_x = std::min(scene.width - 1, static_cast<int>(std::ceil(std::max({a.x, b.x, c.x}))));
     const int min_y = std::max(0, static_cast<int>(std::floor(std::min({a.y, b.y, c.y}))));
-    const int max_y = std::min(g_scene_height - 1, static_cast<int>(std::ceil(std::max({a.y, b.y, c.y}))));
+    const int max_y = std::min(scene.height - 1, static_cast<int>(std::ceil(std::max({a.y, b.y, c.y}))));
     if (min_x > max_x || min_y > max_y) return;
     for (int y = min_y; y <= max_y; ++y) {
         const float py = static_cast<float>(y) + 0.5f;
@@ -558,16 +614,16 @@ void DrawFlatTriangle(std::vector<uint8_t>& pixels, std::vector<float>& depth, c
             const float inv_z = w0 * a.inv_z + w1 * b.inv_z + w2 * c.inv_z;
             if (inv_z <= 1e-6f) continue;
             const float z = 1.0f / inv_z;
-            const size_t index = static_cast<size_t>(y) * g_scene_width + x;
-            if (z >= depth[index]) continue;
-            depth[index] = z;
-            WriteBgPixel(pixels, index, r, g, bl);
+            const size_t index = static_cast<size_t>(y) * scene.width + x;
+            if (z >= scene.depth[index]) continue;
+            scene.depth[index] = z;
+            WriteBgPixel(scene.pixels, index, r, g, bl);
         }
     }
 }
 
-void DrawBox(std::vector<uint8_t>& pixels, std::vector<float>& depth, const SceneCamera& camera, const Vec3& center,
-             float hx, float hy, float hz, float yaw, float base_r, float base_g, float base_b, float emissive) {
+void DrawBox(SceneTarget& scene, const SceneCamera& camera, const Vec3& center, float hx, float hy, float hz, float yaw,
+             float base_r, float base_g, float base_b, float emissive) {
     const float cs = std::cos(yaw);
     const float sn = std::sin(yaw);
     auto rotate = [&](const Vec3& local) -> Vec3 {
@@ -605,7 +661,7 @@ void DrawBox(std::vector<uint8_t>& pixels, std::vector<float>& depth, const Scen
         const int indices[4] = {face.a, face.b, face.c, face.d};
         bool visible = true;
         for (int i = 0; i < 4; ++i) {
-            if (!ProjectToScene(camera, corners[indices[i]], sx[i], sy[i], z[i])) {
+            if (!ProjectToScene(camera, scene.width, scene.height, corners[indices[i]], sx[i], sy[i], z[i])) {
                 visible = false;
                 break;
             }
@@ -615,51 +671,193 @@ void DrawBox(std::vector<uint8_t>& pixels, std::vector<float>& depth, const Scen
             v[i].inv_z = 1.0f / z[i];
         }
         if (!visible) continue;
-        DrawFlatTriangle(pixels, depth, v[0], v[1], v[2], r, g, b);
-        DrawFlatTriangle(pixels, depth, v[0], v[2], v[3], r, g, b);
+        DrawFlatTriangle(scene, v[0], v[1], v[2], r, g, b);
+        DrawFlatTriangle(scene, v[0], v[2], v[3], r, g, b);
     }
 }
 
-void RenderSceneObjects(std::vector<uint8_t>& pixels, std::vector<float>& depth, const SceneCamera& camera, float time) {
+/** color_eye：0 = 左眼配色（天蓝），1 = 右眼配色（淡紫）；单目视图使用左眼配色。 */
+void RenderSceneObjects(SceneTarget& scene, const SceneCamera& camera, float time, int color_eye) {
     // 中央底座 + 外层发光环
-    DrawBox(pixels, depth, camera, {0.0f, 0.18f, -4.5f}, 0.95f, 0.18f, 0.95f, 0.0f, 54.0f, 78.0f, 102.0f, 0.0f);
-    DrawBox(pixels, depth, camera, {0.0f, 0.42f, -4.5f}, 0.72f, 0.06f, 0.72f, 0.0f, 90.0f, 150.0f, 170.0f, 0.55f);
+    DrawBox(scene, camera, {0.0f, 0.18f, -4.5f}, 0.95f, 0.18f, 0.95f, 0.0f, 54.0f, 78.0f, 102.0f, 0.0f);
+    DrawBox(scene, camera, {0.0f, 0.42f, -4.5f}, 0.72f, 0.06f, 0.72f, 0.0f, 90.0f, 150.0f, 170.0f, 0.55f);
     // 悬浮旋转能量方块
     const float bob = std::sin(time * 1.3f) * 0.12f;
-    DrawBox(pixels, depth, camera, {0.0f, 1.42f + bob, -4.5f}, 0.34f, 0.34f, 0.34f, time * 0.75f,
+    DrawBox(scene, camera, {0.0f, 1.42f + bob, -4.5f}, 0.34f, 0.34f, 0.34f, time * 0.75f,
             70.0f, 210.0f, 225.0f, 1.0f);
-    DrawBox(pixels, depth, camera, {0.0f, 1.42f + bob, -4.5f}, 0.18f, 0.18f, 0.18f, -time * 1.1f + 0.7f,
+    DrawBox(scene, camera, {0.0f, 1.42f + bob, -4.5f}, 0.18f, 0.18f, 0.18f, -time * 1.1f + 0.7f,
             255.0f, 190.0f, 90.0f, 1.0f);
     // 两侧立柱与顶灯
     for (int side = -1; side <= 1; side += 2) {
         const float px = 3.3f * side;
-        DrawBox(pixels, depth, camera, {px, 1.6f, -3.6f}, 0.32f, 1.6f, 0.32f, 0.0f, 58.0f, 72.0f, 110.0f, 0.15f);
-        DrawBox(pixels, depth, camera, {px, 3.35f, -3.6f}, 0.40f, 0.14f, 0.40f, 0.0f, 80.0f, 200.0f, 215.0f, 0.85f);
-        DrawBox(pixels, depth, camera, {4.0f * side, 1.9f, -8.5f}, 0.50f, 1.9f, 0.50f, 0.55f * side,
+        DrawBox(scene, camera, {px, 1.6f, -3.6f}, 0.32f, 1.6f, 0.32f, 0.0f, 58.0f, 72.0f, 110.0f, 0.15f);
+        DrawBox(scene, camera, {px, 3.35f, -3.6f}, 0.40f, 0.14f, 0.40f, 0.0f, 80.0f, 200.0f, 215.0f, 0.85f);
+        DrawBox(scene, camera, {4.0f * side, 1.9f, -8.5f}, 0.50f, 1.9f, 0.50f, 0.55f * side,
                 48.0f, 58.0f, 90.0f, 0.10f);
-        DrawBox(pixels, depth, camera, {2.9f * side, 0.4f, -5.0f}, 0.55f, 0.4f, 0.55f, -0.3f * side,
+        DrawBox(scene, camera, {2.9f * side, 0.4f, -5.0f}, 0.55f, 0.4f, 0.55f, -0.3f * side,
                 40.0f, 56.0f, 78.0f, 0.0f);
     }
     // 漂浮的暖色 / 冷色小方块
-    DrawBox(pixels, depth, camera, {-2.35f, 1.05f + std::sin(time * 0.9f) * 0.10f, -5.6f}, 0.26f, 0.26f, 0.26f,
+    DrawBox(scene, camera, {-2.35f, 1.05f + std::sin(time * 0.9f) * 0.10f, -5.6f}, 0.26f, 0.26f, 0.26f,
             time * 0.6f, 245.0f, 145.0f, 70.0f, 0.9f);
-    DrawBox(pixels, depth, camera, {2.55f, 1.85f + std::sin(time * 1.1f + 1.4f) * 0.12f, -6.2f}, 0.24f, 0.24f, 0.24f,
+    DrawBox(scene, camera, {2.55f, 1.85f + std::sin(time * 1.1f + 1.4f) * 0.12f, -6.2f}, 0.24f, 0.24f, 0.24f,
             -time * 0.8f, 110.0f, 150.0f, 255.0f, 0.9f);
+    // 双目调试标记：等价 shader 里按 eye uniform 着色，左眼天蓝、右眼淡紫；近处便于观察 IPD 视差
+    const float eye_r = color_eye == 1 ? 216.0f : 132.0f;
+    const float eye_g = color_eye == 1 ? 184.0f : 214.0f;
+    const float eye_b = color_eye == 1 ? 255.0f : 255.0f;
+    DrawBox(scene, camera, {0.0f, 1.66f, -2.6f}, 0.25f, 0.25f, 0.25f, time * 0.35f, eye_r, eye_g, eye_b, 1.0f);
 }
 
-void DrawTexturedTriangle(uint8_t* target, int target_w, int target_h, const std::vector<float>& scene_depth,
-                          const Vertex2D& a, const Vertex2D& b, const Vertex2D& c, const MockOverlay& overlay,
-                          float alpha_mult) {
+/** 一次预览绘制的视图：单目 1 个；双目 SBS 调试 2 个（左眼 | 右眼 并排）。 */
+struct PreviewView {
+    int out_x = 0;
+    int out_y = 0;
+    int out_w = 0;
+    int out_h = 0;  // 输出缓冲内的矩形（像素）
+    int scene_w = 0;
+    int scene_h = 0;      // 对应场景目标尺寸
+    int content_eye = 0;  // SBS 纹理采样与着色用的眼（0 左 / 1 右）；单目取左眼内容
+    bool stereo_pair = false;
+    SceneCamera camera;
+};
+
+int BuildPreviewViews(PreviewView views[2]) {
+    if (g_rt.preview_stereo.load()) {
+        const int half_out = std::max(1, g_output_width / 2);
+        const int half_scene = std::max(1, g_scene_width / 2);
+        for (int eye = 0; eye < 2; ++eye) {
+            PreviewView& view = views[eye];
+            view.out_x = eye == 0 ? 0 : half_out;
+            view.out_y = 0;
+            view.out_w = eye == 0 ? half_out : std::max(1, g_output_width - half_out);
+            view.out_h = g_output_height;
+            view.scene_w = half_scene;
+            view.scene_h = g_scene_height;
+            view.content_eye = eye;
+            view.stereo_pair = true;
+            view.camera = MakeSceneCamera(view.scene_w, view.scene_h, eye);
+        }
+        return 2;
+    }
+    PreviewView& view = views[0];
+    view.out_x = 0;
+    view.out_y = 0;
+    view.out_w = g_output_width;
+    view.out_h = g_output_height;
+    view.scene_w = g_scene_width;
+    view.scene_h = g_scene_height;
+    view.content_eye = 0;
+    view.stereo_pair = false;
+    view.camera = MakeSceneCamera(view.scene_w, view.scene_h, -1);
+    return 1;
+}
+
+/** 毛玻璃模拟：对输出区域做可分离盒式模糊（两遍近似高斯）；仅覆盖单个视图矩形。 */
+struct BlurredBackdrop {
+    int x = 0;
+    int y = 0;
+    int w = 0;
+    int h = 0;
+    std::vector<uint8_t> pixels;  // BGRA，w*h*4
+
+    bool valid() const { return !pixels.empty(); }
+
+    const uint8_t* At(int target_x, int target_y) const {
+        const int lx = target_x - x;
+        const int ly = target_y - y;
+        if (lx < 0 || ly < 0 || lx >= w || ly >= h) return nullptr;
+        return &pixels[(static_cast<size_t>(ly) * w + lx) * 4];
+    }
+};
+
+void BoxBlurHorizontalBgra(const uint8_t* src, uint8_t* dst, int w, int h, int radius) {
+    const int window = radius * 2 + 1;
+    for (int y = 0; y < h; ++y) {
+        const uint8_t* row = src + static_cast<size_t>(y) * w * 4;
+        uint8_t* out = dst + static_cast<size_t>(y) * w * 4;
+        int sum[4] = {0, 0, 0, 0};
+        for (int i = -radius; i <= radius; ++i) {
+            const int sx = std::clamp(i, 0, w - 1);
+            for (int c = 0; c < 4; ++c) sum[c] += row[sx * 4 + c];
+        }
+        for (int x = 0; x < w; ++x) {
+            for (int c = 0; c < 4; ++c) out[x * 4 + c] = static_cast<uint8_t>((sum[c] + window / 2) / window);
+            const int add_x = std::clamp(x + radius + 1, 0, w - 1);
+            const int sub_x = std::clamp(x - radius, 0, w - 1);
+            for (int c = 0; c < 4; ++c) sum[c] += row[add_x * 4 + c] - row[sub_x * 4 + c];
+        }
+    }
+}
+
+void BoxBlurVerticalBgra(const uint8_t* src, uint8_t* dst, int w, int h, int radius) {
+    const int window = radius * 2 + 1;
+    for (int x = 0; x < w; ++x) {
+        int sum[4] = {0, 0, 0, 0};
+        for (int i = -radius; i <= radius; ++i) {
+            const int sy = std::clamp(i, 0, h - 1);
+            const uint8_t* p = src + (static_cast<size_t>(sy) * w + x) * 4;
+            for (int c = 0; c < 4; ++c) sum[c] += p[c];
+        }
+        for (int y = 0; y < h; ++y) {
+            uint8_t* p = dst + (static_cast<size_t>(y) * w + x) * 4;
+            for (int c = 0; c < 4; ++c) p[c] = static_cast<uint8_t>((sum[c] + window / 2) / window);
+            const int add_y = std::clamp(y + radius + 1, 0, h - 1);
+            const int sub_y = std::clamp(y - radius, 0, h - 1);
+            const uint8_t* pa = src + (static_cast<size_t>(add_y) * w + x) * 4;
+            const uint8_t* ps = src + (static_cast<size_t>(sub_y) * w + x) * 4;
+            for (int c = 0; c < 4; ++c) sum[c] += pa[c] - ps[c];
+        }
+    }
+}
+
+BlurredBackdrop BlurBackdropRegion(const uint8_t* target, int target_w, int target_h, int x0, int y0, int w, int h,
+                                   int radius) {
+    BlurredBackdrop out;
+    x0 = std::clamp(x0, 0, std::max(0, target_w - 1));
+    y0 = std::clamp(y0, 0, std::max(0, target_h - 1));
+    w = std::clamp(w, 0, target_w - x0);
+    h = std::clamp(h, 0, target_h - y0);
+    radius = std::clamp(radius, 1, 64);
+    if (w <= 0 || h <= 0) return out;
+    out.x = x0;
+    out.y = y0;
+    out.w = w;
+    out.h = h;
+    std::vector<uint8_t> src(static_cast<size_t>(w) * h * 4);
+    for (int y = 0; y < h; ++y) {
+        memcpy(src.data() + static_cast<size_t>(y) * w * 4,
+               target + (static_cast<size_t>(y0 + y) * target_w + x0) * 4, static_cast<size_t>(w) * 4);
+    }
+    std::vector<uint8_t> tmp(src.size());
+    // 两轮分离盒式模糊逼近高斯，毛玻璃过渡更柔和
+    for (int pass = 0; pass < 2; ++pass) {
+        BoxBlurHorizontalBgra(src.data(), tmp.data(), w, h, radius);
+        BoxBlurVerticalBgra(tmp.data(), src.data(), w, h, radius);
+    }
+    out.pixels = std::move(src);
+    return out;
+}
+
+void DrawTexturedTriangle(uint8_t* target, int target_w, int target_h, const PreviewView& view,
+                          const std::vector<float>& scene_depth, const BlurredBackdrop* blurred, const Vertex2D& a,
+                          const Vertex2D& b, const Vertex2D& c, const MockOverlay& overlay, float alpha_mult, float u_min,
+                          float u_max) {
     const float area = EdgeFunction(a.x, a.y, b.x, b.y, c.x, c.y);
     if (std::fabs(area) < 1e-5f) return;
-    const int min_x = std::max(0, static_cast<int>(std::floor(std::min({a.x, b.x, c.x}))));
-    const int max_x = std::min(target_w - 1, static_cast<int>(std::ceil(std::max({a.x, b.x, c.x}))));
-    const int min_y = std::max(0, static_cast<int>(std::floor(std::min({a.y, b.y, c.y}))));
-    const int max_y = std::min(target_h - 1, static_cast<int>(std::ceil(std::max({a.y, b.y, c.y}))));
+    const int min_x = std::clamp(static_cast<int>(std::floor(std::min({a.x, b.x, c.x}))), view.out_x,
+                                 std::max(view.out_x, view.out_x + view.out_w - 1));
+    const int max_x = std::clamp(static_cast<int>(std::ceil(std::max({a.x, b.x, c.x}))), view.out_x,
+                                 std::max(view.out_x, view.out_x + view.out_w - 1));
+    const int min_y = std::clamp(static_cast<int>(std::floor(std::min({a.y, b.y, c.y}))), view.out_y,
+                                 std::max(view.out_y, view.out_y + view.out_h - 1));
+    const int max_y = std::clamp(static_cast<int>(std::ceil(std::max({a.y, b.y, c.y}))), view.out_y,
+                                 std::max(view.out_y, view.out_y + view.out_h - 1));
     if (min_x > max_x || min_y > max_y) return;
     const int tex_w = overlay.pixel_width;
     const int tex_h = overlay.pixel_height;
-    const bool has_scene_depth = !scene_depth.empty();
+    const bool has_scene_depth = !scene_depth.empty() && view.scene_w > 0 && view.scene_h > 0;
+    const bool premultiplied = HasOverlayFlag(overlay, vr::VROverlayFlags_IsPremultiplied);
     for (int y = min_y; y <= max_y; ++y) {
         const float py = static_cast<float>(y) + 0.5f;
         for (int x = min_x; x <= max_x; ++x) {
@@ -672,14 +870,17 @@ void DrawTexturedTriangle(uint8_t* target, int target_w, int target_h, const std
             if (inv_z <= 1e-6f) continue;
             const float z = 1.0f / inv_z;
             if (has_scene_depth) {
-                const int depth_x = std::clamp(x * g_scene_width / target_w, 0, g_scene_width - 1);
-                const int depth_y = std::clamp(y * g_scene_height / target_h, 0, g_scene_height - 1);
-                if (z > scene_depth[static_cast<size_t>(depth_y) * g_scene_width + depth_x] + 0.002f) continue;
+                const int depth_x = std::clamp((x - view.out_x) * view.scene_w / std::max(view.out_w, 1), 0,
+                                               view.scene_w - 1);
+                const int depth_y = std::clamp((y - view.out_y) * view.scene_h / std::max(view.out_h, 1), 0,
+                                               view.scene_h - 1);
+                if (z > scene_depth[static_cast<size_t>(depth_y) * view.scene_w + depth_x] + 0.002f) continue;
             }
-            const float u = (w0 * a.u * a.inv_z + w1 * b.u * b.inv_z + w2 * c.u * c.inv_z) / inv_z;
+            const float u_raw = (w0 * a.u * a.inv_z + w1 * b.u * b.inv_z + w2 * c.u * c.inv_z) / inv_z;
+            const float u = std::clamp(u_min + (u_max - u_min) * u_raw, 0.0f, 1.0f);
             const float v = (w0 * a.v * a.inv_z + w1 * b.v * b.inv_z + w2 * c.v * c.inv_z) / inv_z;
             // 双线性采样：全屏/最大化时悬浮窗文字保持平滑可读
-            const float sx = std::clamp(u, 0.0f, 1.0f) * tex_w - 0.5f;
+            const float sx = u * tex_w - 0.5f;
             const float sy = std::clamp(v, 0.0f, 1.0f) * tex_h - 0.5f;
             const int x0 = static_cast<int>(std::floor(sx));
             const int y0 = static_cast<int>(std::floor(sy));
@@ -705,8 +906,7 @@ void DrawTexturedTriangle(uint8_t* target, int target_w, int target_h, const std
             if (alpha <= 0.002f) continue;
             uint8_t* dst = &target[(static_cast<size_t>(y) * target_w + x) * 4];
             const float inv_alpha = 1.0f - alpha;
-            // 遵守 VROverlayFlags_IsPremultiplied：D2D 输出为预乘 alpha，不能再次乘 src_a
-            const bool premultiplied = HasOverlayFlag(overlay, vr::VROverlayFlags_IsPremultiplied);
+            // D2D 输出为预乘 alpha，不能再次乘 src_a
             float out_r = src_r;
             float out_g = src_g;
             float out_b = src_b;
@@ -719,16 +919,23 @@ void DrawTexturedTriangle(uint8_t* target, int target_w, int target_h, const std
                 out_g *= alpha;
                 out_b *= alpha;
             }
-            dst[0] = ClampByte(out_b + dst[0] * inv_alpha);
-            dst[1] = ClampByte(out_g + dst[1] * inv_alpha);
-            dst[2] = ClampByte(out_r + dst[2] * inv_alpha);
+            // 毛玻璃：半透明处用模糊后的场景作背景，而不是清晰背景
+            const uint8_t* bg = dst;
+            if (blurred != nullptr) {
+                const uint8_t* blurred_px = blurred->At(x, y);
+                if (blurred_px != nullptr) bg = blurred_px;
+            }
+            dst[0] = ClampByte(out_b + bg[0] * inv_alpha);
+            dst[1] = ClampByte(out_g + bg[1] * inv_alpha);
+            dst[2] = ClampByte(out_r + bg[2] * inv_alpha);
             dst[3] = 255;
         }
     }
 }
 
-void DrawTexturedOverlay(uint8_t* target, int target_w, int target_h, const std::vector<float>& scene_depth,
-                         const SceneCamera& camera, const MockOverlay& overlay, const OverlayPlacement& placement) {
+void DrawTexturedOverlay(uint8_t* target, int target_w, int target_h, const PreviewView& view,
+                         const std::vector<float>& scene_depth, const MockOverlay& overlay,
+                         const OverlayPlacement& placement, const BlurredBackdrop* blurred) {
     const Vec3 tl = placement.center - placement.right * placement.half_w + placement.up * placement.half_h;
     const Vec3 tr = placement.center + placement.right * placement.half_w + placement.up * placement.half_h;
     const Vec3 br = placement.center + placement.right * placement.half_w - placement.up * placement.half_h;
@@ -741,30 +948,45 @@ void DrawTexturedOverlay(uint8_t* target, int target_w, int target_h, const std:
         float sx = 0.0f;
         float sy = 0.0f;
         float z = 0.0f;
-        if (!ProjectToViewport(camera, points[i], target_w, target_h, sx, sy, z)) return;
-        vertices[i] = {sx, sy, z, 1.0f / z, us[i], vs[i]};
+        if (!ProjectToViewport(view.camera, points[i], view.out_w, view.out_h, sx, sy, z)) return;
+        vertices[i] = {sx + static_cast<float>(view.out_x), sy + static_cast<float>(view.out_y), z, 1.0f / z, us[i],
+                       vs[i]};
+    }
+    // 双目 SBS 贴图：按当前视图的眼采样对应半边；单目视图取左半内容；Crossed 交换左右
+    float u_min = 0.0f;
+    float u_max = 1.0f;
+    const bool parallel = HasOverlayFlag(overlay, vr::VROverlayFlags_SideBySide_Parallel);
+    const bool crossed = HasOverlayFlag(overlay, vr::VROverlayFlags_SideBySide_Crossed);
+    if (parallel || crossed) {
+        int eye = view.content_eye == 1 ? 1 : 0;
+        if (crossed) eye = 1 - eye;
+        u_min = eye == 0 ? 0.0f : 0.5f;
+        u_max = u_min + 0.5f;
     }
     const float alpha = std::clamp(overlay.alpha, 0.05f, 1.0f);
-    DrawTexturedTriangle(target, target_w, target_h, scene_depth, vertices[0], vertices[1], vertices[2], overlay, alpha);
-    DrawTexturedTriangle(target, target_w, target_h, scene_depth, vertices[0], vertices[2], vertices[3], overlay, alpha);
+    DrawTexturedTriangle(target, target_w, target_h, view, scene_depth, blurred, vertices[0], vertices[1], vertices[2],
+                         overlay, alpha, u_min, u_max);
+    DrawTexturedTriangle(target, target_w, target_h, view, scene_depth, blurred, vertices[0], vertices[2], vertices[3],
+                         overlay, alpha, u_min, u_max);
 }
 
 // 在输出分辨率（客户端像素）上直接合成悬浮窗，避免先降采样到场景缓冲再放大导致文字发糊
-void CompositeOverlaysToBuffer(uint8_t* target, int target_w, int target_h, const std::vector<float>& scene_depth) {
+void CompositeOverlaysToBuffer(uint8_t* target, int target_w, int target_h, const PreviewView& view,
+                               const std::vector<float>& scene_depth) {
     struct RenderItem {
         const MockOverlay* overlay;
         OverlayPlacement placement;
         float distance;
     };
     std::lock_guard<std::mutex> lock(g_rt.mutex);
+    const float view_aspect = static_cast<float>(view.scene_w) / static_cast<float>(std::max(view.scene_h, 1));
     std::vector<RenderItem> items;
     for (const auto& entry : g_rt.overlays) {
         const MockOverlay& overlay = entry.second;
         if (!overlay.visible || overlay.is_thumbnail || overlay.is_dashboard || overlay.pixels.empty()) continue;
         OverlayPlacement placement;
-        if (!ComputeOverlayPlacement(overlay, placement)) continue;
-        const SceneCamera camera = MakeSceneCamera();
-        const float distance = Dot3(placement.center - camera.origin, camera.forward);
+        if (!ComputeOverlayPlacement(overlay, placement, view_aspect)) continue;
+        const float distance = Dot3(placement.center - view.camera.origin, view.camera.forward);
         if (distance <= 0.05f) continue;
         items.push_back({&overlay, placement, distance});
     }
@@ -774,27 +996,29 @@ void CompositeOverlaysToBuffer(uint8_t* target, int target_w, int target_h, cons
             const MockOverlay& overlay = entry.second;
             if (!overlay.visible || !overlay.is_dashboard || overlay.is_thumbnail || overlay.pixels.empty()) continue;
             OverlayPlacement placement;
-            if (!ComputeOverlayPlacement(overlay, placement)) continue;
+            if (!ComputeOverlayPlacement(overlay, placement, view_aspect)) continue;
             items.push_back({&overlay, placement, 1.75f});
             break;
         }
     }
     if (items.empty()) return;
-    SceneCamera camera = MakeSceneCamera();
     std::sort(items.begin(), items.end(), [](const RenderItem& a, const RenderItem& b) { return a.distance > b.distance; });
+    int blurred_radius = -1;
+    BlurredBackdrop blurred;
     for (const RenderItem& item : items) {
-        DrawTexturedOverlay(target, target_w, target_h, scene_depth, camera, *item.overlay, item.placement);
+        const MockOverlay& overlay = *item.overlay;
+        const BlurredBackdrop* backdrop = nullptr;
+        if (overlay.backdrop_blur >= 1.0f && overlay.has_transparency) {
+            const int radius = std::clamp(static_cast<int>(std::lround(overlay.backdrop_blur)), 1, 64);
+            if (radius != blurred_radius) {
+                blurred = BlurBackdropRegion(target, target_w, target_h, view.out_x, view.out_y, view.out_w, view.out_h,
+                                             radius);
+                blurred_radius = radius;
+            }
+            if (blurred.valid()) backdrop = &blurred;
+        }
+        DrawTexturedOverlay(target, target_w, target_h, view, scene_depth, overlay, item.placement, backdrop);
     }
-}
-
-void RenderMockScene(std::vector<uint8_t>& pixels, std::vector<float>& depth, float time) {
-    const size_t pixel_count = static_cast<size_t>(g_scene_width) * g_scene_height;
-    if (pixels.size() != pixel_count * 4) pixels.assign(pixel_count * 4, 0);
-    if (depth.size() != pixel_count) depth.assign(pixel_count, 1e9f);
-    else std::fill(depth.begin(), depth.end(), 1e9f);
-    RenderSceneBackground(pixels);
-    const SceneCamera camera = MakeSceneCamera();
-    RenderSceneObjects(pixels, depth, camera, time);
 }
 
 void PushOverlayMouseEvent(uint32_t handle, vr::EVREventType type, int x, int y_top, uint32_t button, int image_height) {
@@ -805,6 +1029,23 @@ void PushOverlayMouseEvent(uint32_t handle, vr::EVREventType type, int x, int y_
     // OpenVR 鼠标坐标左下原点；vrc-panel 再翻回 RmlUi 左上原点
     event.data.mouse.y = static_cast<float>(std::max(image_height - 1 - y_top, 0));
     event.data.mouse.button = button;
+    std::lock_guard<std::mutex> lock(g_rt.mutex);
+    MockOverlay* target = FindOverlayLocked(handle);
+    if (target != nullptr) target->events.push_back(event);
+}
+
+// SteamVR 键盘事件走 PollNextOverlayEvent：CharInput 每次最多 7 字节 UTF-8，退格为 "\b"
+void PushOverlayKeyboardEvent(uint32_t handle, vr::EVREventType type, const char* utf8) {
+    vr::VREvent_t event = {};
+    event.eventType = type;
+    event.eventAgeSeconds = 0.0f;
+    event.data.keyboard.uUserValue = 0;
+    event.data.keyboard.overlayHandle = handle;
+    if (utf8 != nullptr) {
+        const size_t length = std::min<size_t>(std::strlen(utf8), 7);
+        memcpy(event.data.keyboard.cNewInput, utf8, length);
+        event.data.keyboard.cNewInput[length] = '\0';
+    }
     std::lock_guard<std::mutex> lock(g_rt.mutex);
     MockOverlay* target = FindOverlayLocked(handle);
     if (target != nullptr) target->events.push_back(event);
@@ -852,9 +1093,14 @@ bool PickOverlayAt(HWND hwnd, int client_x, int client_y, PickHit& hit) {
     float scene_x = 0.0f;
     float scene_y = 0.0f;
     if (!MapClientToScene(hwnd, client_x, client_y, scene_x, scene_y)) return false;
-    const SceneCamera camera = MakeSceneCamera();
-    const Vec3 origin = camera.origin;
-    const Vec3 direction = RayDirection(camera, scene_x, scene_y);
+    // 光标所在视图：单目整屏；双目调试左半=左眼、右半=右眼
+    PreviewView views[2];
+    const int view_count = BuildPreviewViews(views);
+    const int view_index = view_count == 2 && scene_x >= g_scene_width * 0.5f ? 1 : 0;
+    const PreviewView& view = views[view_index];
+    const float local_x = scene_x - (view_count == 2 ? static_cast<float>(view.scene_w * view_index) : 0.0f);
+    const Vec3 origin = view.camera.origin;
+    const Vec3 direction = RayDirection(view.camera, view.scene_w, view.scene_h, local_x, scene_y);
     std::lock_guard<std::mutex> lock(g_rt.mutex);
     // 预览只在没有普通悬浮窗时把 Dashboard 隐式画出来（见 CompositeOverlaysToBuffer），
     // 因此也只有这种情况下才允许命中它。
@@ -875,7 +1121,10 @@ bool PickOverlayAt(HWND hwnd, int client_x, int client_y, PickHit& hit) {
         }
         if (overlay.is_dashboard && has_regular_overlay) continue;
         OverlayPlacement placement;
-        if (!ComputeOverlayPlacement(overlay, placement)) continue;
+        if (!ComputeOverlayPlacement(overlay, placement,
+                                     static_cast<float>(view.scene_w) / static_cast<float>(std::max(view.scene_h, 1)))) {
+            continue;
+        }
         const Vec3 normal = Normalize3(Cross3(placement.right, placement.up));
         const float denom = Dot3(normal, direction);
         if (std::fabs(denom) < 1e-6f) continue;
@@ -891,7 +1140,11 @@ bool PickOverlayAt(HWND hwnd, int client_x, int client_y, PickHit& hit) {
         best_t = t;
         found = true;
         hit.handle = overlay.handle;
-        hit.px = std::clamp(static_cast<int>(u * overlay.pixel_width), 0, overlay.pixel_width - 1);
+        // 鼠标事件坐标与 SetOverlayMouseScale 对齐：SBS 贴图按单眼逻辑宽度（pixel_width/2）映射
+        const bool sbs = HasOverlayFlag(overlay, vr::VROverlayFlags_SideBySide_Parallel) ||
+                         HasOverlayFlag(overlay, vr::VROverlayFlags_SideBySide_Crossed);
+        const int content_w = std::max(1, sbs ? overlay.pixel_width / 2 : overlay.pixel_width);
+        hit.px = std::clamp(static_cast<int>(u * content_w), 0, content_w - 1);
         hit.py = std::clamp(static_cast<int>(v * overlay.pixel_height), 0, overlay.pixel_height - 1);
         hit.image_height = overlay.pixel_height;
     }
@@ -915,8 +1168,7 @@ struct WindowState {
     ULONGLONG last_title_update = 0;
     ULONGLONG last_animate_ms = 0;
     ULONGLONG last_move_tick = 0;
-    std::vector<uint8_t> scene_pixels;
-    std::vector<float> scene_depth;
+    SceneTarget scene_targets[2];
     HDC back_dc = nullptr;
     HBITMAP back_bitmap = nullptr;
     uint8_t* back_bits = nullptr;
@@ -1007,8 +1259,11 @@ void UpdateTitle(HWND hwnd, WindowState& state) {
         InvalidateRect(hwnd, nullptr, FALSE);
     }
     const bool held = g_rt.action_state.load();
-    char title[256] = {};
-    snprintf(title, sizeof(title), "OVR Mock 预览 | X键: %s | 鼠标: %s | 视角: %.0f°, %.0f° | 位移: %.2f, %.2f m | 触觉: %d",
+    const bool stereo = g_rt.preview_stereo.load();
+    char title[320] = {};
+    snprintf(title, sizeof(title),
+             "OVR Mock 预览 | %s | X键: %s | 鼠标: %s | 视角: %.0f°, %.0f° | 位移: %.2f, %.2f m | 触觉: %d",
+             stereo ? "双目SBS(B切单目)" : "单目(B切双目)",
              held ? "按住" : "松开",
              state.captured ? "已锁定(Esc 解除)" : "自由",
              g_rt.cam_yaw.load() * 180.0f / kPi,
@@ -1039,8 +1294,6 @@ LRESULT CALLBACK PreviewWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM l
     switch (message) {
         case WM_CREATE: {
             auto* created = new WindowState();
-            created->scene_pixels.assign(static_cast<size_t>(kDefaultSceneWidth) * kDefaultSceneHeight * 4, 0);
-            created->scene_depth.assign(static_cast<size_t>(kDefaultSceneWidth) * kDefaultSceneHeight, 1e9f);
             created->last_move_tick = GetTickCount64();
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(created));
             SetTimer(hwnd, kTimerId, 8, nullptr);
@@ -1174,6 +1427,13 @@ LRESULT CALLBACK PreviewWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM l
                 SetCaptured(hwnd, *state, false);
                 return 0;
             }
+            if (wparam == 'B') {
+                // 快捷键切换预览渲染模式：单目 ↔ 双目 SBS 调试视图
+                g_rt.preview_stereo.store(!g_rt.preview_stereo.load());
+                g_rt.texture_dirty.store(true);
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
             break;
         }
         case WM_RBUTTONDOWN: {
@@ -1258,26 +1518,41 @@ LRESULT CALLBACK PreviewWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM l
             if (state != nullptr && client_w > 0 && client_h > 0) {
                 UpdateSceneViewport(hwnd);
                 const float time = static_cast<float>(GetTickCount64() % 1000000ULL) / 1000.0f;
-                RenderMockScene(state->scene_pixels, state->scene_depth, time);
+                PreviewView views[2];
+                const int view_count = BuildPreviewViews(views);
+                // 每只眼独立渲染场景：双目时相机按 IPD 水平偏移，调试物体按眼着色（左眼天蓝 / 右眼淡紫）
+                for (int i = 0; i < view_count; ++i) {
+                    SceneTarget& target = state->scene_targets[i];
+                    target.Ensure(views[i].scene_w, views[i].scene_h);
+                    RenderSceneBackground(target, views[i].camera);
+                    RenderSceneObjects(target, views[i].camera, time, views[i].content_eye);
+                }
                 EnsureBackBuffer(*state, dc, g_output_width, g_output_height);
                 if (state->back_dc != nullptr && state->back_bits != nullptr) {
                     RECT output_rect = {0, 0, g_output_width, g_output_height};
                     HBRUSH background = CreateSolidBrush(RGB(8, 10, 16));
                     FillRect(state->back_dc, &output_rect, background);
                     DeleteObject(background);
-                    BITMAPINFO scene_info = {};
-                    scene_info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-                    scene_info.bmiHeader.biWidth = g_scene_width;
-                    scene_info.bmiHeader.biHeight = -g_scene_height;
-                    scene_info.bmiHeader.biPlanes = 1;
-                    scene_info.bmiHeader.biBitCount = 32;
-                    scene_info.bmiHeader.biCompression = BI_RGB;
-                    SetStretchBltMode(state->back_dc, HALFTONE);
-                    StretchDIBits(state->back_dc, 0, 0, g_output_width, g_output_height, 0, 0, g_scene_width, g_scene_height,
-                                  state->scene_pixels.data(), &scene_info, DIB_RGB_COLORS, SRCCOPY);
+                    for (int i = 0; i < view_count; ++i) {
+                        const PreviewView& view = views[i];
+                        const SceneTarget& target = state->scene_targets[i];
+                        BITMAPINFO scene_info = {};
+                        scene_info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+                        scene_info.bmiHeader.biWidth = target.width;
+                        scene_info.bmiHeader.biHeight = -target.height;
+                        scene_info.bmiHeader.biPlanes = 1;
+                        scene_info.bmiHeader.biBitCount = 32;
+                        scene_info.bmiHeader.biCompression = BI_RGB;
+                        SetStretchBltMode(state->back_dc, HALFTONE);
+                        StretchDIBits(state->back_dc, view.out_x, view.out_y, view.out_w, view.out_h, 0, 0, target.width,
+                                      target.height, target.pixels.data(), &scene_info, DIB_RGB_COLORS, SRCCOPY);
+                    }
                     GdiFlush();
-                    // 悬浮窗按客户端分辨率原样合成，保证文字清晰
-                    CompositeOverlaysToBuffer(state->back_bits, g_output_width, g_output_height, state->scene_depth);
+                    // 悬浮窗按客户端分辨率原样合成，保证文字清晰；双目时按每眼投影与 SBS 半边采样
+                    for (int i = 0; i < view_count; ++i) {
+                        CompositeOverlaysToBuffer(state->back_bits, g_output_width, g_output_height, views[i],
+                                                  state->scene_targets[i].depth);
+                    }
                     {
                         std::lock_guard<std::mutex> frame_lock(g_frame_mutex);
                         g_last_frame_width = g_output_width;
@@ -1293,9 +1568,26 @@ LRESULT CALLBACK PreviewWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM l
                                                   OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
                                                   DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei UI");
                     HGDIOBJ old_font = hint_font != nullptr ? SelectObject(state->back_dc, hint_font) : nullptr;
+                    if (view_count == 2) {
+                        // 双目调试：中缝 + 左右眼标注
+                        HPEN divider = CreatePen(PS_SOLID, 2, RGB(90, 112, 144));
+                        HGDIOBJ old_pen = SelectObject(state->back_dc, divider);
+                        MoveToEx(state->back_dc, g_output_width / 2, 0, nullptr);
+                        LineTo(state->back_dc, g_output_width / 2, g_output_height);
+                        SelectObject(state->back_dc, old_pen);
+                        DeleteObject(divider);
+                        RECT left_label = {12, 8, g_output_width / 2 - 12, 36};
+                        RECT right_label = {g_output_width / 2 + 12, 8, g_output_width - 12, 36};
+                        DrawTextW(state->back_dc, L"左眼 · 天蓝物体 · 按 B 切单目", -1, &left_label,
+                                  DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+                        DrawTextW(state->back_dc, L"右眼 · 淡紫物体 · 按 B 切单目", -1, &right_label,
+                                  DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+                    }
                     RECT hint_rect = {12, g_output_height - 34, g_output_width - 12, g_output_height - 8};
                     DrawTextW(state->back_dc,
-                              L"模拟 HMD 视角（单目） · WASD 移动 · 左键空白处锁定鼠标后移动鼠标转视角 · Esc 解除锁定/取消 · 按住 R/Alt 打开轮盘",
+                              view_count == 2
+                                  ? L"双目调试视图（左右眼并排） · B 切单目 · WASD 移动 · 左键空白处锁定鼠标后移动鼠标转视角 · Esc 解除锁定/取消 · 按住 R/Alt 打开轮盘"
+                                  : L"HMD 视角（单目，左眼内容） · B 切双目调试 · WASD 移动 · 左键空白处锁定鼠标后移动鼠标转视角 · Esc 解除锁定/取消 · 按住 R/Alt 打开轮盘",
                               -1, &hint_rect, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
                     if (old_font != nullptr) SelectObject(state->back_dc, old_font);
                     if (hint_font != nullptr) DeleteObject(hint_font);
@@ -1331,7 +1623,8 @@ void PreviewWindowThreadMain() {
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wc.lpszClassName = L"OvrMockPreviewWindow";
     RegisterClassExW(&wc);
-    RECT window_rect = {0, 0, 1040, 720};
+    // 默认 2:1（1280x640），方便在单目画面与左右眼并排的双目调试视图间切换
+    RECT window_rect = {0, 0, 1280, 640};
     AdjustWindowRect(&window_rect, WS_OVERLAPPEDWINDOW, FALSE);
     HWND hwnd = CreateWindowExW(0, L"OvrMockPreviewWindow", L"OVR Mock 预览", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
                                 CW_USEDEFAULT, CW_USEDEFAULT, window_rect.right - window_rect.left,
@@ -1632,6 +1925,7 @@ public:
             overlay->pixels = std::move(temp.pixels);
             overlay->pixel_width = temp.pixel_width;
             overlay->pixel_height = temp.pixel_height;
+            overlay->has_transparency = temp.has_transparency;
         }
         g_rt.texture_dirty.store(true);
         return vr::VROverlayError_None;
@@ -1738,6 +2032,44 @@ public:
             if (overlay.is_dashboard && !overlay.is_thumbnail && overlay.visible) return true;
         }
         return false;
+    }
+
+    vr::EVROverlayError ShowKeyboard(vr::EGamepadTextInputMode, vr::EGamepadTextInputLineMode, uint32_t, const char*,
+                                     uint32_t, const char* existing_text, uint64_t) override {
+        std::lock_guard<std::mutex> lock(g_rt.mutex);
+        g_rt.keyboard_open = true;
+        g_rt.keyboard_overlay = 0;
+        g_rt.keyboard_text = existing_text != nullptr ? existing_text : "";
+        g_rt.texture_dirty.store(true);
+        return vr::VROverlayError_None;
+    }
+
+    vr::EVROverlayError ShowKeyboardForOverlay(vr::VROverlayHandle_t handle, vr::EGamepadTextInputMode,
+                                               vr::EGamepadTextInputLineMode, uint32_t, const char*,
+                                               uint32_t, const char* existing_text, uint64_t) override {
+        std::lock_guard<std::mutex> lock(g_rt.mutex);
+        if (FindOverlayLocked(handle) == nullptr) return vr::VROverlayError_InvalidHandle;
+        g_rt.keyboard_open = true;
+        g_rt.keyboard_overlay = static_cast<uint32_t>(handle);
+        g_rt.keyboard_text = existing_text != nullptr ? existing_text : "";
+        g_rt.texture_dirty.store(true);
+        return vr::VROverlayError_None;
+    }
+
+    uint32_t GetKeyboardText(char* text, uint32_t count) override {
+        std::lock_guard<std::mutex> lock(g_rt.mutex);
+        if (text == nullptr || count == 0) return 0;
+        const size_t length = std::min<size_t>(g_rt.keyboard_text.size(), count - 1);
+        memcpy(text, g_rt.keyboard_text.data(), length);
+        text[length] = '\0';
+        return static_cast<uint32_t>(length);
+    }
+
+    void HideKeyboard() override {
+        std::lock_guard<std::mutex> lock(g_rt.mutex);
+        g_rt.keyboard_open = false;
+        g_rt.keyboard_overlay = 0;
+        g_rt.texture_dirty.store(true);
     }
 
 private:
@@ -2092,9 +2424,11 @@ std::string BuildStateJson() {
     std::string out = "{\"camera\":{";
     char buffer[512] = {};
     snprintf(buffer, sizeof(buffer),
-             "\"x\":%.3f,\"y\":%.3f,\"z\":%.3f,\"yaw\":%.2f,\"pitch\":%.2f},\"haptic_count\":%d,\"overlays\":[",
+             "\"x\":%.3f,\"y\":%.3f,\"z\":%.3f,\"yaw\":%.2f,\"pitch\":%.2f},\"haptic_count\":%d,\"view\":{\"stereo\":%s},"
+             "\"overlays\":[",
              g_rt.cam_x.load(), g_rt.cam_y.load(), g_rt.cam_z.load(), g_rt.cam_yaw.load() * 180.0f / kPi,
-             g_rt.cam_pitch.load() * 180.0f / kPi, g_rt.haptic_count.load());
+             g_rt.cam_pitch.load() * 180.0f / kPi, g_rt.haptic_count.load(),
+             g_rt.preview_stereo.load() ? "true" : "false");
     out += buffer;
     bool first = true;
     for (const auto& item : g_rt.overlays) {
@@ -2105,17 +2439,27 @@ std::string BuildStateJson() {
                  "{\"handle\":%u,\"key\":\"%s\",\"name\":\"%s\",\"visible\":%s,\"dashboard\":%s,\"thumbnail\":%s,"
                  "\"input_method\":%d,\"width_meters\":%.3f,\"alpha\":%.3f,\"sort_order\":%u,"
                  "\"pixel_width\":%d,\"pixel_height\":%d,\"transform_kind\":%d,"
-                 "\"transform\":{\"x\":%.3f,\"y\":%.3f,\"z\":%.3f},\"premultiplied\":%s}",
+                 "\"transform\":{\"x\":%.3f,\"y\":%.3f,\"z\":%.3f},\"premultiplied\":%s,\"sbs\":%s,"
+                 "\"backdrop_blur\":%.1f,\"transparent\":%s}",
                  static_cast<unsigned>(overlay.handle), EscapeJson(overlay.key).c_str(),
                  EscapeJson(overlay.name).c_str(), overlay.visible ? "true" : "false",
                  overlay.is_dashboard ? "true" : "false", overlay.is_thumbnail ? "true" : "false",
                  static_cast<int>(overlay.input_method), overlay.width_meters, overlay.alpha, overlay.sort_order,
                  overlay.pixel_width, overlay.pixel_height, overlay.transform_kind, overlay.transform.m[0][3],
                  overlay.transform.m[1][3], overlay.transform.m[2][3],
-                 HasOverlayFlag(overlay, vr::VROverlayFlags_IsPremultiplied) ? "true" : "false");
+                 HasOverlayFlag(overlay, vr::VROverlayFlags_IsPremultiplied) ? "true" : "false",
+                 HasOverlayFlag(overlay, vr::VROverlayFlags_SideBySide_Parallel) ? "true" : "false",
+                 overlay.backdrop_blur, overlay.has_transparency ? "true" : "false");
         out += buffer;
     }
-    out += "],\"input\":";
+    out += "],\"keyboard\":{";
+    out += "\"open\":";
+    out += g_rt.keyboard_open ? "true" : "false";
+    out += ",\"overlay\":";
+    out += std::to_string(g_rt.keyboard_overlay);
+    out += ",\"text\":\"";
+    out += EscapeJson(g_rt.keyboard_text);
+    out += "\"},\"input\":";
     // DescribeJson 需要 action 映射：放在 g_input_instance 上
     out += g_input_instance.DescribeJson();
     out += "}";
@@ -2248,7 +2592,10 @@ HttpReply HandleHttpCommand(const std::string& path, const std::string& body) {
             if (overlay == nullptr || overlay->pixel_width <= 0 || overlay->pixel_height <= 0) {
                 return JsonReply(409, "{\"ok\":false,\"error\":\"overlay has no texture yet\"}");
             }
-            width = overlay->pixel_width;
+            // SBS 贴图左右各半为单眼逻辑画面；鼠标归一化坐标按逻辑内容宽度映射（与 SetOverlayMouseScale 一致）
+            const bool sbs = HasOverlayFlag(*overlay, vr::VROverlayFlags_SideBySide_Parallel) ||
+                             HasOverlayFlag(*overlay, vr::VROverlayFlags_SideBySide_Crossed);
+            width = std::max(1, sbs ? overlay->pixel_width / 2 : overlay->pixel_width);
             height = overlay->pixel_height;
         }
         const double nx = JsonNumber(body, "x", 0.5);
@@ -2316,6 +2663,9 @@ HttpReply HandleHttpCommand(const std::string& path, const std::string& body) {
             overlay->flags[static_cast<int>(vr::VROverlayFlags_IsPremultiplied)] =
                 premultiplied == "true" || premultiplied == "1";
         }
+        // 毛玻璃模拟模糊半径（输出像素），0 关闭
+        const double backdrop_blur = JsonNumber(body, "backdrop_blur", overlay->backdrop_blur, &found);
+        if (found) overlay->backdrop_blur = static_cast<float>(std::clamp(backdrop_blur, 0.0, 64.0));
         bool has_transform = false;
         const double x = JsonNumber(body, "x", 0.0, &has_transform);
         const double y = JsonNumber(body, "y", 0.0, &found);
@@ -2400,6 +2750,58 @@ HttpReply HandleHttpCommand(const std::string& path, const std::string& body) {
         target.roll = static_cast<float>(JsonNumber(body, "roll", 0.0));
         return JsonReply(200, "{\"ok\":true}");
     }
+    if (path == "/key") {
+        uint32_t handle = 0;
+        {
+            std::lock_guard<std::mutex> lock(g_rt.mutex);
+            if (g_rt.keyboard_open) handle = g_rt.keyboard_overlay;
+        }
+        if (handle == 0) {
+            if (!ResolveOverlayHandle(JsonString(body, "overlay"), handle)) {
+                return JsonReply(404, "{\"ok\":false,\"error\":\"no overlay for keyboard\"}");
+            }
+        }
+        const std::string text = JsonString(body, "text", "");
+        std::string type = JsonString(body, "type", text.empty() ? "" : "text");
+        if (type.empty()) return JsonReply(400, "{\"ok\":false,\"error\":\"text or type required\"}");
+        if (type == "enter") {
+            PushOverlayKeyboardEvent(handle, vr::VREvent_KeyboardDone, nullptr);
+        } else if (type == "close") {
+            PushOverlayKeyboardEvent(handle, vr::VREvent_KeyboardClosed, nullptr);
+            std::lock_guard<std::mutex> lock(g_rt.mutex);
+            g_rt.keyboard_open = false;
+            g_rt.keyboard_overlay = 0;
+        } else if (type == "backspace") {
+            PushOverlayKeyboardEvent(handle, vr::VREvent_KeyboardCharInput, "\b");
+            std::lock_guard<std::mutex> lock(g_rt.mutex);
+            if (!g_rt.keyboard_text.empty()) {
+                size_t cut = g_rt.keyboard_text.size() - 1;
+                while (cut > 0 && (static_cast<unsigned char>(g_rt.keyboard_text[cut]) & 0xC0) == 0x80) --cut;
+                g_rt.keyboard_text.erase(cut);
+            }
+        } else if (type == "text") {
+            if (text.empty()) return JsonReply(400, "{\"ok\":false,\"error\":\"text required\"}");
+            // 按码点切成符合 SteamVR 语义的 UTF-8 片段（每段最多 7 字节）
+            size_t i = 0;
+            while (i < text.size()) {
+                const unsigned char lead = static_cast<unsigned char>(text[i]);
+                size_t length = 1;
+                if ((lead & 0xE0) == 0xC0) length = 2;
+                else if ((lead & 0xF0) == 0xE0) length = 3;
+                else if ((lead & 0xF8) == 0xF0) length = 4;
+                length = std::min(length, text.size() - i);
+                PushOverlayKeyboardEvent(handle, vr::VREvent_KeyboardCharInput, text.substr(i, length).c_str());
+                i += length;
+            }
+            std::lock_guard<std::mutex> lock(g_rt.mutex);
+            g_rt.keyboard_text += text;
+        } else {
+            return JsonReply(400, "{\"ok\":false,\"error\":\"type must be text|backspace|enter|close\"}");
+        }
+        char response[96] = {};
+        snprintf(response, sizeof(response), "{\"ok\":true,\"overlay\":%u}", static_cast<unsigned>(handle));
+        return JsonReply(200, response);
+    }
     if (path == "/input/digital") {
         const std::string action = JsonString(body, "action", "");
         if (action.empty()) return JsonReply(400, "{\"ok\":false,\"error\":\"action required\"}");
@@ -2414,12 +2816,25 @@ HttpReply HandleHttpCommand(const std::string& path, const std::string& body) {
                                          static_cast<float>(JsonNumber(body, "y", 0.0)));
         return JsonReply(200, "{\"ok\":true}");
     }
+    if (path == "/view") {
+        // 预览渲染模式：{"stereo":true|false} 或 {"toggle":true}
+        bool stereo = g_rt.preview_stereo.load();
+        bool found = false;
+        stereo = JsonBool(body, "stereo", stereo, &found);
+        if (JsonBool(body, "toggle", false)) stereo = !g_rt.preview_stereo.load();
+        g_rt.preview_stereo.store(stereo);
+        g_rt.texture_dirty.store(true);
+        char response[96] = {};
+        snprintf(response, sizeof(response), "{\"ok\":true,\"stereo\":%s}", stereo ? "true" : "false");
+        return JsonReply(200, response);
+    }
     if (path == "/reset") {
         g_rt.cam_x.store(0.0f);
         g_rt.cam_y.store(1.6f);
         g_rt.cam_z.store(0.0f);
         g_rt.cam_yaw.store(0.0f);
         g_rt.cam_pitch.store(0.0f);
+        g_rt.preview_stereo.store(false);
         {
             std::lock_guard<std::mutex> lock(g_rt.mutex);
             g_rt.hand_left_override.enabled = false;
@@ -2537,7 +2952,7 @@ void HandleHttpClient(SOCKET client) {
         reply = JsonReply(
             200,
             "{\"service\":\"keel-xr ovr-mock\",\"endpoints\":[\"GET /state\",\"GET /screenshot\","
-            "\"POST /mouse\",\"POST /overlay\",\"POST /camera\",\"POST /pose\","
+            "\"POST /mouse\",\"POST /key\",\"POST /overlay\",\"POST /view\",\"POST /camera\",\"POST /pose\","
             "\"POST /input/digital\",\"POST /input/analog\",\"POST /reset\"]}");
     } else {
         reply = JsonReply(404, "{\"ok\":false,\"error\":\"not found\"}");

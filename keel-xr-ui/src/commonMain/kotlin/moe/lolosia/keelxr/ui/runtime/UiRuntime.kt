@@ -21,9 +21,10 @@ class UiRuntime(initialTheme: VrcTheme, initialScreen: UiScreen) {
     val state: UiStateHolder = UiStateHolder()
     val scrollOffsets: MutableMap<String, Float> = mutableMapOf()
 
-    var viewportWidth: Float = 760f
+    // 默认 2:1 逻辑窗口，单目与双目 SBS 切换时比例一致
+    var viewportWidth: Float = 1200f
         private set
-    var viewportHeight: Float = 960f
+    var viewportHeight: Float = 600f
         private set
 
     var hoveredId: String? = null
@@ -199,25 +200,51 @@ class UiRuntime(initialTheme: VrcTheme, initialScreen: UiScreen) {
         return true
     }
 
-    fun onKeyChar(codePoint: Int) {
-        val id = focusedId ?: return
-        val target = findInteractive(id) ?: return
-        val node = target.node as? UiNode.TextField ?: return
-        if (!node.enabled || codePoint <= 0) return
-        val text = if (codePoint in 1..0xFFFF) codePoint.toChar().toString() else return
-        val next = node.value + text
-        node.onChange?.invoke(next)
-        invalidate()
+    /** 当前是否有可编辑输入框持有焦点（供插件按需显示/隐藏系统虚拟键盘）。 */
+    fun isTextInputFocused(): Boolean {
+        val id = focusedId ?: return false
+        val node = findInteractive(id)?.node as? UiNode.TextField ?: return false
+        return node.enabled
     }
 
-    fun onKeyBackspace() {
-        val id = focusedId ?: return
-        val target = findInteractive(id) ?: return
-        val node = target.node as? UiNode.TextField ?: return
-        if (!node.enabled || node.value.isEmpty()) return
-        val next = node.value.dropLast(1)
-        node.onChange?.invoke(next)
+    fun onKeyChar(codePoint: Int): Boolean {
+        val node = focusedTextField() ?: return false
+        if (!node.enabled || codePoint <= 0) return false
+        val text = if (codePoint in 1..0xFFFF) codePoint.toChar().toString() else return false
+        node.onChange?.invoke(node.value + text)
         invalidate()
+        return true
+    }
+
+    fun onKeyBackspace(): Boolean {
+        val node = focusedTextField() ?: return false
+        if (!node.enabled || node.value.isEmpty()) return false
+        node.onChange?.invoke(node.value.dropLast(1))
+        invalidate()
+        return true
+    }
+
+    /** Enter：提交输入框内容并释放焦点（同时收起虚拟键盘）。 */
+    fun onKeyEnter(): Boolean {
+        val node = focusedTextField() ?: return false
+        if (!node.enabled) return false
+        node.onSubmit?.invoke(node.value)
+        focusedId = null
+        invalidate()
+        return true
+    }
+
+    /** 系统键盘被关闭：TextInput 失去焦点但保留已输入内容。 */
+    fun onKeyClose(): Boolean {
+        if (focusedTextField() == null) return false
+        focusedId = null
+        invalidate()
+        return true
+    }
+
+    private fun focusedTextField(): UiNode.TextField? {
+        val id = focusedId ?: return null
+        return findInteractive(id)?.node as? UiNode.TextField
     }
 
     /** 供页面/预览在重建后读取最新交互节点。 */

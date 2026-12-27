@@ -7,6 +7,7 @@
 #include <windows.h>
 
 #include <d2d1_1.h>
+#include <d2d1effects.h>
 #include <d3d11.h>
 #include <dxgi.h>
 #include <dwrite.h>
@@ -30,10 +31,10 @@ using Microsoft::WRL::ComPtr;
 
 namespace {
 
-constexpr uint32_t kDefaultWidth = 760;
-constexpr uint32_t kDefaultHeight = 960;
+// 默认 2:1 逻辑窗口：单目与双目 SBS（每眼 2:1）切换时窗口比例一致
+constexpr uint32_t kDefaultWidth = 1200;
+constexpr uint32_t kDefaultHeight = 600;
 constexpr int kMaxEvents = 256;
-constexpr int kMaxBlurLayers = 4;
 
 std::wstring Utf8ToWide(const std::string& text) {
     if (text.empty()) return {};
@@ -42,6 +43,41 @@ std::wstring Utf8ToWide(const std::string& text) {
     std::wstring result(static_cast<size_t>(length), L'\0');
     MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), result.data(), length);
     return result;
+}
+
+/** 把键盘事件里的 UTF-8 字节串（cNewInput，最多 7 字节 + null）解码成码点；非法字节跳过。 */
+void AppendUtf8Codepoints(const char* text, std::vector<uint32_t>& out) {
+    if (text == nullptr) return;
+    const auto* bytes = reinterpret_cast<const uint8_t*>(text);
+    size_t i = 0;
+    while (i < 7 && bytes[i] != 0) {
+        const uint8_t c = bytes[i];
+        uint32_t code = 0;
+        size_t extra = 0;
+        if (c < 0x80) {
+            code = c;
+        } else if ((c & 0xE0) == 0xC0) {
+            code = c & 0x1F;
+            extra = 1;
+        } else if ((c & 0xF0) == 0xE0) {
+            code = c & 0x0F;
+            extra = 2;
+        } else if ((c & 0xF8) == 0xF0) {
+            code = c & 0x07;
+            extra = 3;
+        } else {
+            ++i;
+            continue;
+        }
+        bool valid = i + extra < 7;
+        for (size_t k = 1; valid && k <= extra; ++k) {
+            const uint8_t next = bytes[i + k];
+            if ((next & 0xC0) != 0x80) valid = false;
+            else code = (code << 6) | (next & 0x3F);
+        }
+        if (valid) out.push_back(code);
+        i += extra + 1;
+    }
 }
 
 std::string CopyField(const char* value, size_t capacity) {
@@ -124,9 +160,12 @@ private:
 /** Direct2D 离屏渲染目标；纹理带 Mip 链并在每次提交前 GenerateMips。 */
 class D2dSurface {
 public:
-    bool Init(uint32_t width, uint32_t height, std::string& error) {
+    /** width/height 为逻辑尺寸；stereo=true 时纹理宽加倍（左右眼各半，SBS 平行）。 */
+    bool Init(uint32_t width, uint32_t height, bool stereo, std::string& error) {
         width_ = std::max(1u, width);
         height_ = std::max(1u, height);
+        stereo_ = stereo;
+        texture_width_ = stereo_ ? width_ * 2 : width_;
         D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
         HRESULT hr = D3D11CreateDevice(
             nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels,
@@ -138,7 +177,7 @@ public:
 
         // 渲染目标必须单 Mip（D2D 只能包单 Mip 纹理）；提交纹理单独建完整 Mip 链并 GenerateMips
         D3D11_TEXTURE2D_DESC desc = {};
-        desc.Width = width_;
+        desc.Width = texture_width_;
         desc.Height = height_;
         desc.MipLevels = 1;
         desc.ArraySize = 1;
@@ -232,7 +271,10 @@ public:
             d2d_ctx_->SetTarget(nullptr);
         }
         formats_.clear();
+        clip_stack_.clear();
         solid_.Reset();
+        blur_.Reset();
+        shadow_bitmap_.Reset();
         target_.Reset();
         d2d_ctx_.Reset();
         d2d_device_.Reset();
@@ -252,65 +294,97 @@ public:
             error = "渲染器未初始化";
             return;
         }
-        Reader r(bytes.data(), bytes.size());
-        const uint8_t m0 = r.u8();
-        const uint8_t m1 = r.u8();
-        const uint8_t m2 = r.u8();
-        const uint8_t m3 = r.u8();
-        const uint16_t version = r.u16();
-        (void)r.u16();
-        const float width = r.f32();
-        const float height = r.f32();
-        const uint32_t background = r.u32();
-        const uint32_t count = r.u32();
-        if (!r.ok() || m0 != 'K' || m1 != 'X' || m2 != 'D' || m3 != 'L' || version != 1 || width <= 0.0f ||
+        if (!EnsureBlur()) {
+            error = "创建 Direct2D 阴影模糊效果失败";
+            return;
+        }
+        Reader header(bytes.data(), bytes.size());
+        const uint8_t m0 = header.u8();
+        const uint8_t m1 = header.u8();
+        const uint8_t m2 = header.u8();
+        const uint8_t m3 = header.u8();
+        const uint16_t version = header.u16();
+        (void)header.u16();
+        const float width = header.f32();
+        const float height = header.f32();
+        const uint32_t background = header.u32();
+        const uint32_t count = header.u32();
+        if (!header.ok() || m0 != 'K' || m1 != 'X' || m2 != 'D' || m3 != 'L' || version != 1 || width <= 0.0f ||
             height <= 0.0f || count > 200000) {
             error = "DisplayList 头无效";
             return;
         }
-        (void)width;
-        (void)height;
+        const float logical_width = width;
 
         d2d_ctx_->BeginDraw();
         d2d_ctx_->SetTransform(D2D1::Matrix3x2F::Identity());
         d2d_ctx_->Clear(ArgbToColor(background));
-        int clip_depth = 0;
-        for (uint32_t i = 0; i < count && r.ok(); ++i) {
-            const uint8_t op = r.u8();
-            if (op == 1) {
-                DrawRoundRect(r);
-            } else if (op == 2) {
-                DrawText(r);
-            } else if (op == 3) {
-                DrawLine(r);
-            } else if (op == 4) {
-                DrawCircle(r);
-            } else if (op == 5) {
-                const float x = r.f32();
-                const float y = r.f32();
-                const float w = r.f32();
-                const float h = r.f32();
-                (void)r.f32();
-                if (!r.ok()) break;
-                d2d_ctx_->PushAxisAlignedClip(D2D1::RectF(x, y, x + std::max(0.0f, w), y + std::max(0.0f, h)),
-                                             D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-                ++clip_depth;
-            } else if (op == 6) {
-                if (clip_depth > 0) {
-                    d2d_ctx_->PopAxisAlignedClip();
-                    --clip_depth;
+        // 双目 SBS：左半给左眼、右半给右眼，两半绘制同一份 DisplayList；无背景采样时零额外布局
+        const int eyes = stereo_ ? 2 : 1;
+        for (int eye = 0; eye < eyes; ++eye) {
+            const float offset_x = stereo_ ? logical_width * eye : 0.0f;
+            current_offset_x_ = offset_x;
+            d2d_ctx_->SetTransform(offset_x == 0.0f ? D2D1::Matrix3x2F::Identity()
+                                                    : D2D1::Matrix3x2F::Translation(offset_x, 0.0f));
+            Reader r(bytes.data(), bytes.size());
+            // 重新读取并跳过 24 字节头（magic/version/reserved/width/height/background/count）
+            r.u8();
+            r.u8();
+            r.u8();
+            r.u8();
+            r.u16();
+            r.u16();
+            r.f32();
+            r.f32();
+            r.u32();
+            r.u32();
+            clip_stack_.clear();
+            for (uint32_t i = 0; i < count && r.ok(); ++i) {
+                const uint8_t op = r.u8();
+                if (op == 1) {
+                    DrawRoundRect(r);
+                } else if (op == 2) {
+                    DrawText(r);
+                } else if (op == 3) {
+                    DrawLine(r);
+                } else if (op == 4) {
+                    DrawCircle(r);
+                } else if (op == 5) {
+                    const float x = r.f32();
+                    const float y = r.f32();
+                    const float w = r.f32();
+                    const float h = r.f32();
+                    (void)r.f32();
+                    if (!r.ok()) break;
+                    const D2D1_RECT_F rect = D2D1::RectF(x, y, x + std::max(0.0f, w), y + std::max(0.0f, h));
+                    d2d_ctx_->PushAxisAlignedClip(rect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                    clip_stack_.push_back(rect);
+                } else if (op == 6) {
+                    if (!clip_stack_.empty()) {
+                        d2d_ctx_->PopAxisAlignedClip();
+                        clip_stack_.pop_back();
+                    }
+                } else {
+                    error = "DisplayList 含未知指令";
+                    break;
                 }
-            } else {
-                error = "DisplayList 含未知指令";
-                break;
+            }
+            while (!clip_stack_.empty()) {
+                d2d_ctx_->PopAxisAlignedClip();
+                clip_stack_.pop_back();
             }
         }
-        while (clip_depth-- > 0) d2d_ctx_->PopAxisAlignedClip();
+        current_offset_x_ = 0.0f;
         const HRESULT hr = d2d_ctx_->EndDraw();
         if (FAILED(hr)) {
-            error = "Direct2D 绘制失败";
+            char buffer[160] = {};
+            snprintf(buffer, sizeof(buffer), "Direct2D 绘制失败 (0x%08lX%s%s)", static_cast<unsigned long>(hr),
+                     shadow_error_.empty() ? "" : ", ", shadow_error_.c_str());
+            error = buffer;
+            shadow_error_.clear();
             return;
         }
+        shadow_error_.clear();
         if (d3d_ctx_ != nullptr && submit_texture_ != nullptr && submit_srv_ != nullptr) {
             d3d_ctx_->CopySubresourceRegion(submit_texture_.Get(), 0, 0, 0, 0, texture_.Get(), 0, nullptr);
             d3d_ctx_->GenerateMips(submit_srv_.Get());
@@ -388,6 +462,83 @@ public:
     }
 
 private:
+    bool EnsureBlur() {
+        if (blur_) return true;
+        if (!d2d_ctx_) return false;
+        ComPtr<ID2D1Effect> effect;
+        if (FAILED(d2d_ctx_->CreateEffect(CLSID_D2D1GaussianBlur, &effect)) || !effect) return false;
+        effect->SetValue(D2D1_GAUSSIANBLUR_PROP_OPTIMIZATION, D2D1_GAUSSIANBLUR_OPTIMIZATION_SPEED);
+        effect->SetValue(D2D1_GAUSSIANBLUR_PROP_BORDER_MODE, D2D1_BORDER_MODE_SOFT);
+        blur_ = effect;
+        return true;
+    }
+
+    bool EnsureShadowBitmap() {
+        if (shadow_bitmap_) return true;
+        const D2D1_BITMAP_PROPERTIES1 props = D2D1::BitmapProperties1(
+            D2D1_BITMAP_OPTIONS_TARGET,
+            D2D1::PixelFormat(DXGI_FORMAT_R8G8B8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f, 96.0f);
+        return SUCCEEDED(d2d_ctx_->CreateBitmap(D2D1::SizeU(width_, height_), nullptr, 0, &props, &shadow_bitmap_)) &&
+               shadow_bitmap_ != nullptr;
+    }
+
+    /**
+     * 用 D2D 高斯模糊把圆角矩形画成柔和投影。
+     * 阴影先画到逻辑尺寸的离屏位图再模糊回主目标；期间会结束/恢复主绘制（仅 revision 变化时发生）。
+     */
+    void DrawSoftShadow(float x, float y, float w, float h, float rx, uint32_t color, float blur, float offset_y) {
+        if (!EnsureShadowBitmap() || !EnsureBlur()) return;
+        const float alpha = std::clamp(static_cast<float>((color >> 24) & 0xFF) / 255.0f * 1.6f, 0.0f, 1.0f);
+        const float sigma = std::max(0.5f, blur * 0.5f);
+        // EndDraw 要求裁剪栈平衡：先临时弹出全部裁剪，画完阴影再恢复
+        const size_t clip_count = clip_stack_.size();
+        for (size_t i = 0; i < clip_count; ++i) d2d_ctx_->PopAxisAlignedClip();
+        HRESULT hr = d2d_ctx_->EndDraw();
+        if (FAILED(hr)) {
+            RecordShadowError("EndDraw(main)", hr);
+            return;
+        }
+        d2d_ctx_->SetTarget(shadow_bitmap_.Get());
+        d2d_ctx_->SetTransform(D2D1::Matrix3x2F::Identity());
+        d2d_ctx_->BeginDraw();
+        d2d_ctx_->Clear(ArgbToColor(0x00000000));
+        SetColor(WithAlpha(color, alpha));
+        d2d_ctx_->FillRoundedRectangle(
+            D2D1::RoundedRect(D2D1::RectF(x, y + offset_y, x + w, y + offset_y + h), rx, rx), solid_.Get());
+        hr = d2d_ctx_->EndDraw();
+        if (FAILED(hr)) {
+            RecordShadowError("EndDraw(shadow)", hr);
+            d2d_ctx_->SetTarget(target_.Get());
+            d2d_ctx_->SetTransform(current_offset_x_ == 0.0f ? D2D1::Matrix3x2F::Identity()
+                                                             : D2D1::Matrix3x2F::Translation(current_offset_x_, 0.0f));
+            d2d_ctx_->BeginDraw();
+            for (const D2D1_RECT_F& rect : clip_stack_) {
+                d2d_ctx_->PushAxisAlignedClip(rect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            }
+            return;
+        }
+        d2d_ctx_->SetTarget(target_.Get());
+        d2d_ctx_->SetTransform(current_offset_x_ == 0.0f ? D2D1::Matrix3x2F::Identity()
+                                                         : D2D1::Matrix3x2F::Translation(current_offset_x_, 0.0f));
+        d2d_ctx_->BeginDraw();
+        for (const D2D1_RECT_F& rect : clip_stack_) {
+            d2d_ctx_->PushAxisAlignedClip(rect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        }
+        blur_->SetInput(0, shadow_bitmap_.Get());
+        blur_->SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, sigma);
+        const float pad = sigma * 3.0f + 2.0f;
+        d2d_ctx_->PushAxisAlignedClip(D2D1::RectF(x - pad, y + offset_y - pad, x + w + pad, y + offset_y + h + pad),
+                                      D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        d2d_ctx_->DrawImage(blur_.Get());
+        d2d_ctx_->PopAxisAlignedClip();
+    }
+
+    void RecordShadowError(const char* stage, HRESULT hr) {
+        char buffer[96] = {};
+        snprintf(buffer, sizeof(buffer), "%s=0x%08lX", stage, static_cast<unsigned long>(hr));
+        shadow_error_ = buffer;
+    }
+
     void DrawRoundRect(Reader& r) {
         const float x = r.f32();
         const float y = r.f32();
@@ -405,19 +556,7 @@ private:
         const float rx = std::clamp(radius, 0.0f, std::min(w, h) / 2.0f);
 
         if (HasColor(shadow) && shadow_blur > 0.0f) {
-            for (int layer = 0; layer < kMaxBlurLayers; ++layer) {
-                const float spread = shadow_blur * static_cast<float>(layer + 1) / kMaxBlurLayers;
-                const float alpha = (static_cast<float>((shadow >> 24) & 0xFF) / 255.0f) * 0.22f *
-                                    (1.0f - static_cast<float>(layer) * 0.18f);
-                SetColor(WithAlpha(shadow, alpha));
-                const float lx = x - spread / 2.0f;
-                const float ly = y + shadow_offset_y - spread / 2.0f;
-                const float lw = w + spread;
-                const float lh = h + spread;
-                const float lr = std::min(rx + spread / 2.0f, std::min(lw, lh) / 2.0f);
-                d2d_ctx_->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(lx, ly, lx + lw, ly + lh), lr, lr),
-                                               solid_.Get());
-            }
+            DrawSoftShadow(x, y, w, h, rx, shadow, shadow_blur, shadow_offset_y);
         }
 
         const D2D1_ROUNDED_RECT rounded = D2D1::RoundedRect(D2D1::RectF(x, y, x + w, y + h), rx, rx);
@@ -536,6 +675,9 @@ private:
 
     uint32_t width_ = 0;
     uint32_t height_ = 0;
+    uint32_t texture_width_ = 0;
+    bool stereo_ = false;
+    float current_offset_x_ = 0.0f;
     ComPtr<ID3D11Device> device_;
     ComPtr<ID3D11DeviceContext> d3d_ctx_;
     ComPtr<ID2D1Factory1> d2d_factory_;
@@ -543,6 +685,10 @@ private:
     ComPtr<ID2D1DeviceContext> d2d_ctx_;
     ComPtr<ID2D1Bitmap1> target_;
     ComPtr<ID2D1SolidColorBrush> solid_;
+    ComPtr<ID2D1Effect> blur_;
+    ComPtr<ID2D1Bitmap1> shadow_bitmap_;
+    std::string shadow_error_;
+    std::vector<D2D1_RECT_F> clip_stack_;
     ComPtr<IDWriteFactory> dwrite_;
     ComPtr<ID3D11Texture2D> texture_;
     ComPtr<ID3D11Texture2D> submit_texture_;
@@ -567,6 +713,11 @@ struct UiEngine {
 
     std::atomic<bool> show_request{false};
     std::atomic<int32_t> visible_request{0};
+    /* 0 = 无请求，1 = 显示虚拟键盘，2 = 隐藏 */
+    std::atomic<int32_t> keyboard_request{0};
+    /* -1 = 无请求，1 = Dashboard，2 = HMD 跟随 */
+    std::atomic<int32_t> mode_request{-1};
+    std::atomic<float> mode_distance{0.0f};
 
     std::string dump_path;
     bool dump_requested = false;
@@ -589,6 +740,7 @@ struct OverlaySession {
     vr::VROverlayHandle_t handle = vr::k_ulOverlayHandleInvalid;
     uint32_t generation = 0;
     bool is_dashboard = false;
+    bool keyboard_open = false;
     std::string key;
     uint32_t width_px = kDefaultWidth;
     uint32_t height_px = kDefaultHeight;
@@ -628,6 +780,9 @@ struct OverlaySession {
         overlay->SetOverlayMouseScale(handle, &mouse_scale);
         overlay->SetOverlayFlag(handle, vr::VROverlayFlags_IsPremultiplied, true);
         overlay->SetOverlayFlag(handle, vr::VROverlayFlags_SendVRDiscreteScrollEvents, true);
+        if (config.stereo != 0) {
+            overlay->SetOverlayFlag(handle, vr::VROverlayFlags_SideBySide_Parallel, true);
+        }
         const float width_meters = config.width_meters > 0.05f ? config.width_meters : 0.9f;
         overlay->SetOverlayWidthInMeters(handle, width_meters);
         if (!is_dashboard) {
@@ -650,7 +805,21 @@ struct OverlaySession {
         return true;
     }
 
+    void ShowKeyboard() {
+        if (overlay == nullptr || handle == vr::k_ulOverlayHandleInvalid) return;
+        overlay->ShowKeyboardForOverlay(handle, vr::k_EGamepadTextInputModeNormal,
+                                        vr::k_EGamepadTextInputLineModeSingleLine, vr::KeyboardFlag_Modal, "输入", 128,
+                                        "", 0);
+        keyboard_open = true;
+    }
+
+    void HideKeyboard() {
+        if (keyboard_open && overlay != nullptr) overlay->HideKeyboard();
+        keyboard_open = false;
+    }
+
     void Destroy() {
+        HideKeyboard();
         if (overlay != nullptr && handle != vr::k_ulOverlayHandleInvalid) {
             overlay->DestroyOverlay(handle);
         }
@@ -702,6 +871,34 @@ void PollOverlayEvents(UiEngine& engine, OverlaySession& session) {
                 PushEvent(engine, out);
                 break;
             }
+            case vr::VREvent_KeyboardCharInput: {
+                // SteamVR 键盘把输入以 UTF-8 片段（最多 7 字节）送来，退格通常是单个 0x08
+                std::vector<uint32_t> codes;
+                AppendUtf8Codepoints(event.data.keyboard.cNewInput, codes);
+                for (uint32_t code : codes) {
+                    out = {};
+                    if (code == 0x08 || code == 0x7F) {
+                        out.type = KEEL_XR_UI_EVENT_KEY_BACKSPACE;
+                    } else if (code == '\n' || code == '\r') {
+                        out.type = KEEL_XR_UI_EVENT_KEY_ENTER;
+                    } else {
+                        out.type = KEEL_XR_UI_EVENT_KEY_CHAR;
+                        out.codepoint = code;
+                    }
+                    PushEvent(engine, out);
+                }
+                break;
+            }
+            case vr::VREvent_KeyboardDone: {
+                out.type = KEEL_XR_UI_EVENT_KEY_ENTER;
+                PushEvent(engine, out);
+                break;
+            }
+            case vr::VREvent_KeyboardClosed: {
+                out.type = KEEL_XR_UI_EVENT_KEY_CLOSE;
+                PushEvent(engine, out);
+                break;
+            }
             default:
                 break;
         }
@@ -725,7 +922,7 @@ void EngineThreadMain(keel_xr_ui_config config) {
         engine.cv.notify_all();
     };
 
-    if (!surface.Init(std::max(1u, config.width_px), std::max(1u, config.height_px), error)) {
+    if (!surface.Init(std::max(1u, config.width_px), std::max(1u, config.height_px), config.stereo != 0, error)) {
         fail(error);
         surface.Release();
         return;
@@ -757,6 +954,32 @@ void EngineThreadMain(keel_xr_ui_config config) {
         }
 
         PollOverlayEvents(engine, session);
+
+        const int32_t mode_request = engine.mode_request.exchange(-1);
+        if (mode_request != -1) {
+            keel_xr_ui_config updated = config;
+            updated.dashboard = mode_request == 1 ? 1u : 0u;
+            if (mode_request != 1 && engine.mode_distance.load() > 0.2f) {
+                updated.hmd_distance_meters = engine.mode_distance.load();
+            }
+            session.Destroy();
+            std::string mode_error;
+            if (!session.Create(updated, mode_error)) {
+                SetError(engine, mode_error);
+            } else {
+                config = updated;
+                SetError(engine, "");
+            }
+        }
+
+        const int32_t keyboard_request = engine.keyboard_request.exchange(0);
+        if (keyboard_request != 0) {
+            if (keyboard_request == 1) {
+                session.ShowKeyboard();
+            } else {
+                session.HideKeyboard();
+            }
+        }
 
         if (engine.show_request.exchange(false) && session.overlay != nullptr &&
             session.handle != vr::k_ulOverlayHandleInvalid) {
@@ -883,6 +1106,8 @@ int32_t keel_xr_ui_start(const keel_xr_ui_config* config) {
         std::lock_guard<std::mutex> lock(engine.mutex);
         engine.init_done = false;
         engine.init_result = KEEL_XR_E_INIT;
+        engine.keyboard_request.store(0);
+        engine.mode_request.store(-1);
         engine.running.store(true);
         engine.thread = std::thread(EngineThreadMain, normalized);
     }
@@ -952,6 +1177,21 @@ int32_t keel_xr_ui_set_visible(int32_t visible) {
     UiEngine& engine = State();
     if (!engine.running.load()) return KEEL_XR_E_NOT_RUNNING;
     engine.visible_request.store(visible != 0 ? 1 : 2);
+    return KEEL_XR_OK;
+}
+
+int32_t keel_xr_ui_show_keyboard(int32_t show) {
+    UiEngine& engine = State();
+    if (!engine.running.load()) return KEEL_XR_E_NOT_RUNNING;
+    engine.keyboard_request.store(show != 0 ? 1 : 2);
+    return KEEL_XR_OK;
+}
+
+int32_t keel_xr_ui_set_overlay_mode(int32_t dashboard, float hmd_distance_meters) {
+    UiEngine& engine = State();
+    if (!engine.running.load()) return KEEL_XR_E_NOT_RUNNING;
+    engine.mode_distance.store(hmd_distance_meters);
+    engine.mode_request.store(dashboard != 0 ? 1 : 2);
     return KEEL_XR_OK;
 }
 

@@ -2,6 +2,7 @@ package moe.lolosia.keelxr.ui
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import moe.lolosia.keelxr.ui.gallery.WidgetGalleryScreen
@@ -82,5 +83,30 @@ class UiCoreTest {
         val custom = moe.lolosia.keelxr.ui.theme.VrcColorScheme.derive(seed, light.mode)
         assertEquals("custom", custom.id)
         assertTrue(custom.accent.argb == seed.argb)
+    }
+
+    @Test
+    fun textFieldAcceptsKeyboardEventsAndReleasesFocus() {
+        val rt = runtime()
+        val field = rt.findInteractive("field.nickname")
+        assertNotNull(field)
+        rt.onPointerDown(field.x + field.width / 2f, field.y + field.height / 2f)
+        assertTrue(rt.isTextInputFocused())
+        assertTrue(rt.onKeyChar('你'.code))
+        assertTrue(rt.onKeyChar('a'.code))
+        assertEquals("你a", rt.state.text("nickname"))
+        assertTrue(rt.onKeyBackspace())
+        assertEquals("你", rt.state.text("nickname"))
+        // 系统键盘关闭：仅释放焦点，已输入内容保留
+        assertTrue(rt.onKeyClose())
+        assertFalse(rt.isTextInputFocused())
+        assertFalse(rt.onKeyChar('x'.code))
+        assertEquals("你", rt.state.text("nickname"))
+        // 重新聚焦后 Enter 提交并收起焦点
+        rt.onPointerDown(field.x + field.width / 2f, field.y + field.height / 2f)
+        assertTrue(rt.isTextInputFocused())
+        assertTrue(rt.onKeyEnter())
+        assertFalse(rt.isTextInputFocused())
+        assertFalse(rt.onKeyBackspace())
     }
 }

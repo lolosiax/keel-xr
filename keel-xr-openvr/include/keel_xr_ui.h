@@ -31,6 +31,9 @@ extern "C" {
 #define KEEL_XR_UI_EVENT_POINTER_UP 3
 #define KEEL_XR_UI_EVENT_WHEEL 4
 #define KEEL_XR_UI_EVENT_KEY_CHAR 5
+#define KEEL_XR_UI_EVENT_KEY_BACKSPACE 6
+#define KEEL_XR_UI_EVENT_KEY_ENTER 7
+#define KEEL_XR_UI_EVENT_KEY_CLOSE 8
 
 typedef struct keel_xr_ui_config {
     uint32_t abi_version;
@@ -45,6 +48,8 @@ typedef struct keel_xr_ui_config {
     float hmd_distance_meters;
     char overlay_key[128];
     char overlay_title[128];
+    /* 1 = 双目 SBS 平行渲染（纹理宽为 width_px 的两倍，左右眼各半）；0 = 单目 */
+    uint32_t stereo;
 } keel_xr_ui_config;
 
 typedef struct keel_xr_ui_event {
@@ -64,6 +69,10 @@ KEEL_XR_UI_API int32_t keel_xr_ui_submit(const uint8_t* data, uint32_t length, u
 KEEL_XR_UI_API int32_t keel_xr_ui_poll_event(keel_xr_ui_event* out);
 KEEL_XR_UI_API int32_t keel_xr_ui_show_dashboard(void);
 KEEL_XR_UI_API int32_t keel_xr_ui_set_visible(int32_t visible);
+/* 显示（1）/隐藏（0）当前 Overlay 对应的系统虚拟键盘；键盘事件经 poll_event 返回。 */
+KEEL_XR_UI_API int32_t keel_xr_ui_show_keyboard(int32_t show);
+/* 运行时切换窗口模式：dashboard=1 为 Dashboard overlay，0 为 HMD 跟随 overlay；会重建 Overlay 句柄。 */
+KEEL_XR_UI_API int32_t keel_xr_ui_set_overlay_mode(int32_t dashboard, float hmd_distance_meters);
 /* 把当前纹理导出为 32 位 BMP（用于 mock/无头验证）。 */
 KEEL_XR_UI_API int32_t keel_xr_ui_save_frame_bmp(const char* path_utf8);
 KEEL_XR_UI_API const char* keel_xr_ui_last_error(void);

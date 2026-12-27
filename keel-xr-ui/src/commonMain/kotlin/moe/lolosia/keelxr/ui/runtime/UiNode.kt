@@ -85,6 +85,7 @@ sealed interface UiNode {
         override val modifier: Modifier = Modifier(),
         val enabled: Boolean = true,
         val onChange: ((String) -> Unit)? = null,
+        val onSubmit: ((String) -> Unit)? = null,
     ) : UiNode {
         override val key: String get() = id
     }

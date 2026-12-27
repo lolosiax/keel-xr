@@ -333,7 +333,7 @@ data class VrcColorScheme(
 ### 4.3 分层与接口
 
 - **UI 层（`keel-xr-ui`）**：DisplayList 不出现眼、投影矩阵、纹理句柄；新增 `BackdropBlur(region, radius, saturation, tint)` 效果（或 `Modifier.backdrop`）。Theme 材质提供两档：`FrostedSampled`（采样真实背景）与 `FrostedFallback`（纯 tint/渐变/内高光，不依赖背景）；由 `MaterialResolver` 按后端能力与策略选档，页面不写 `if`。
-- **契约层（`keel-xr-api`，纯 Kotlin，不暴露 D3D 类型）**：
+- **契约层（`keel-xr-api`，纯 Kotlin，不暴露 D3D 类型；已落地基础类型与 `RenderPolicy.resolveStereo` 单测）**：
   - `EyeRenderMode { Mono, Stereo }`；
   - `RenderPolicy { stereo, backdrop: Off|Auto|Force, blurScale, maxBackdropFps }`；
   - `BackdropSourceKind { CompositorMirror, DesktopDuplication, SharedTexture, Internal }`；
@@ -363,7 +363,7 @@ data class VrcColorScheme(
 
 ### 4.6 验证
 
-- `ovr-mock-plugin`：记录 `SideBySide_Parallel` 等 flag，提供可变 flag 查询；支持注入合成左右眼背景帧（带错位标记的测试图）。
+- `ovr-mock-plugin`：记录 `SideBySide_Parallel` 等 flag，提供可变 flag 查询；支持注入合成左右眼背景帧（带错位标记的测试图）。已落地预览双目 SBS 调试视图（按 B 或 `/view` 切换；左眼天蓝/右眼淡紫调试物体、每眼相机与合成）与背景模糊模拟（`backdrop_blur`）。
 - JVM 预览 / golden：注入 fake `BackdropSource`（左右不同图）验证每眼采样投影与模糊结果；DisplayList golden 不因 stereo 变化。
 - SteamVR 真机：SBS overlay 显示与左右眼对齐、磨砂背景视差、`GetMirrorTextureD3D11` 是否含自身 overlay、性能开销与降级开关。
 

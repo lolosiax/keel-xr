@@ -39,6 +39,10 @@ class KeelXrApi private constructor(private val module: HMODULE) {
         GetProcAddress(module, "keel_xr_ui_show_dashboard")?.reinterpret()
     private val uiSetVisibleFn: CPointer<CFunction<(Int) -> Int>>? =
         GetProcAddress(module, "keel_xr_ui_set_visible")?.reinterpret()
+    private val uiShowKeyboardFn: CPointer<CFunction<(Int) -> Int>>? =
+        GetProcAddress(module, "keel_xr_ui_show_keyboard")?.reinterpret()
+    private val uiSetOverlayModeFn: CPointer<CFunction<(Int, Float) -> Int>>? =
+        GetProcAddress(module, "keel_xr_ui_set_overlay_mode")?.reinterpret()
     private val uiLastErrorFn: CPointer<CFunction<() -> CPointer<kotlinx.cinterop.ByteVar>?>>? =
         GetProcAddress(module, "keel_xr_ui_last_error")?.reinterpret()
     private val uiSaveFrameFn: CPointer<CFunction<(CPointer<ByteVar>?) -> Int>>? =
@@ -59,6 +63,9 @@ class KeelXrApi private constructor(private val module: HMODULE) {
     fun uiIsRunning(): Int = uiIsRunningFn?.invoke() ?: 0
     fun uiShowDashboard(): Int = uiShowDashboardFn?.invoke() ?: -1
     fun uiSetVisible(visible: Boolean): Int = uiSetVisibleFn?.invoke(if (visible) 1 else 0) ?: -1
+    fun uiShowKeyboard(show: Boolean): Int = uiShowKeyboardFn?.invoke(if (show) 1 else 0) ?: -1
+    fun uiSetOverlayMode(dashboard: Boolean, hmdDistanceMeters: Float): Int =
+        uiSetOverlayModeFn?.invoke(if (dashboard) 1 else 0, hmdDistanceMeters) ?: -1
     fun uiLastError(): String = uiLastErrorFn?.invoke()?.toKString().orEmpty()
 
     fun submit(bytes: ByteArray, revision: Int): Int = bytes.usePinned { pinned ->

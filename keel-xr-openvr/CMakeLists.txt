@@ -22,7 +22,7 @@ add_library(keel_xr_openvr SHARED
     src/ui_engine.cpp
 )
 
-target_link_libraries(keel_xr_openvr PRIVATE d3d11 dxgi d2d1 dwrite)
+target_link_libraries(keel_xr_openvr PRIVATE d3d11 dxgi d2d1 dwrite dxguid)
 
 target_include_directories(keel_xr_openvr
     PUBLIC include
