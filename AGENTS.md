@@ -13,10 +13,11 @@
   - 现有 `keel:keel-ui`（`@UiApi`/`UiPage`/CBOR RPC/`KeelUiClient`/`UiRpcRouter`）与 `keel-ui-ksp` 是既有 UI 契约/传输运行时，拟迁入本仓库；迁入时**保持 artifact 坐标（`moe.lolosia.keel:keel-ui`、`keel-ui-ksp`）、包名、版本与 API 兼容**，不做顺带重命名。
   - 新 UI 核心使用独立名称 `keel-xr-ui`，避免与既有 `keel-ui`（RPC/契约运行时）冲突；两者长期保持兼容，页面/ViewModel 不重复实现两套。
   - `keel-plugin-webview`、`keel-template-ui` 等宿主/插件模板留在 `keel` 仓库；它们消费 `keel-ui` 工件，不把宿主逻辑搬进本仓库。
-- 与 `keel-vrc` 关系：`vrc-panel` / `vrc-translate` 等插件通过 `*-api`/Maven 工件消费本仓库；`vrc-panel` 负责业务面板与行为，通用窗口/渲染能力逐步迁到 `keel-xr-openvr`，同一进程只能有一个 OpenVR 初始化者。
+- 与 `keel-vrc` 关系：`vrc-panel` / `vrc-translate` 等插件通过 `*-api`/Maven 工件消费本仓库；`vrc-panel` 负责业务面板与行为，通用窗口/渲染能力逐步迁到 `keel-xr-openvr`，同一进程只能有一个 OpenVR 初始化者。开发调试用 `ovr-mock-plugin` 也归属本仓库；`keel-vrc` 的 `keelPrepareRun` 通过 sibling `../keel-xr` 构建并加载它，不进入发行包。
 
-## 1. 模块与命名（规划）
+## 1. 模块与命名
 
+- `ovr-mock-plugin/`：开发调试用 OpenVR 运行时模拟器（mock `openvr_api.dll` + 键鼠虚拟手柄），仅开发启动加载，不进入发行产物；`native/` 为 MSVC C++17 mock DLL，`keel-plugin-ovr-mock/` 为 Keel 调试插件。
 - `keel-ui/`：从 `keel` 迁入的既有 UI 运行时，坐标与包名不变。
 - `keel-ui-ksp/`：从 `keel` 迁入的既有 `@UiApi` KSP。
 - `keel-xr-ui/`：新的声明式 UI 核心（Runtime/Layout/Widgets/Theme/Input/DisplayList/XML+MVVM IR/环境槽位）。

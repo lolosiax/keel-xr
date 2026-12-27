@@ -1,0 +1,16 @@
+{
+  "id": "ovr-mock",
+  "name": "OVR Mock 调试模拟器",
+  "logTag": "OVR Mock",
+  "color": "#F0A64A",
+  "version": "0.1.0",
+  "abiVersion": 1,
+  "entry": "keel_plugin_worker_main",
+  "lib": {
+    "mingwX64": "lib/mingwX64/keel_plugin_ovr_mock.dll"
+  },
+  "resources": "resources/",
+  "requires": [],
+  "authors": ["lolosia"],
+  "description": "开发调试用 OpenVR 模拟器：mock openvr_api.dll + 桌面预览窗口 + 键鼠虚拟手柄"
+}

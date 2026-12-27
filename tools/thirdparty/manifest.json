@@ -1,0 +1,17 @@
+{
+  "cacheRoot": ".cache/thirdparty",
+  "notes": "第三方依赖只保存清单、拉取脚本与许可证文本；构建时由 fetch.ps1 按固定版本 URL + SHA-256 下载校验到 .cache/thirdparty/<lib>/<version>（不入库）。",
+  "libraries": {
+    "openvr": {
+      "version": "2.18.4",
+      "kind": "file",
+      "url": "https://raw.githubusercontent.com/ValveSoftware/openvr/v2.18.4/headers/openvr.h",
+      "sha256": "8a60c7fca0541b5819da9b0ecdbaec9cb99a471887b652b62f034b96746b5fa9",
+      "size": 308147,
+      "file": "openvr.h",
+      "license": "BSD-3-Clause",
+      "licenseFiles": ["tools/thirdparty/licenses/openvr/LICENSE"],
+      "usedBy": "ovr-mock-plugin/native（mock openvr_api.dll 复用 OpenVR 2.18.4 头文件）"
+    }
+  }
+}
