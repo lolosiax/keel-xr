@@ -78,7 +78,156 @@ fun main() {
 
     File(outDir, "lint.txt").writeText(lint.toString())
     renderWindowPreview(outDir)
+    renderWheelPreview(outDir)
+    renderGizmoPreview(outDir)
     println("Preview written to ${outDir.absolutePath}")
+}
+
+private fun renderGizmoPreview(outDir: File) {
+    fun renderGizmo(
+        title: String,
+        theme: VrcColorScheme,
+        setup: (moe.lolosia.keelxr.ui.gizmo.GizmoController) -> Unit = {},
+    ): Pair<Tile, BufferedImage> {
+        val controller = moe.lolosia.keelxr.ui.gizmo.GizmoController(
+            initialPose = moe.lolosia.keelxr.ui.window.WindowPose(),
+            windowKey = "keel-xr.ui.gallery",
+        )
+        setup(controller)
+        val list = moe.lolosia.keelxr.ui.gizmo.GizmoCompositor.compose(controller, VrcTheme(theme))
+        val image = Java2dRenderer.render(list, list.width.toInt(), list.height.toInt())
+        val tile = Tile(
+            title = title,
+            theme = theme,
+            width = list.width.toInt(),
+            height = list.height.toInt(),
+        )
+        return tile to image
+    }
+
+    val projection = moe.lolosia.keelxr.ui.gizmo.GizmoProjection()
+    val size = moe.lolosia.keelxr.ui.gizmo.GizmoMetrics.SURFACE_SIZE_DP
+    fun norm(point: moe.lolosia.keelxr.ui.gizmo.GizmoPoint): Pair<Float, Float> =
+        (point.x / size) to (point.y / size)
+
+    val gizmoTiles = listOf(
+        renderGizmo("坐标轴 · 空闲", VrcColorSchemePresets.BlueWhite),
+        renderGizmo("坐标轴 · 悬停 X 轴", VrcColorSchemePresets.BlueWhite) { ctrl ->
+            val (nx, ny) = norm(projection.project(0.55f, 0f, 0f))
+            ctrl.onPointerMove(nx, ny)
+        },
+        renderGizmo("坐标轴 · 拖拽 X 轴（吸附 +0.06m）", VrcColorSchemePresets.BlueWhite) { ctrl ->
+            val (sx, sy) = norm(projection.project(0.5f, 0f, 0f))
+            ctrl.onPointerMove(sx, sy)
+            ctrl.onPointerDown(sx, sy, 0L)
+            val (tx, ty) = norm(projection.project(0.8f, 0f, 0f))
+            ctrl.onPointerMove(tx, ty)
+        },
+        renderGizmo("坐标轴 · 悬停 Y 旋转环", VrcColorSchemePresets.PurpleWhite) { ctrl ->
+            val r = moe.lolosia.keelxr.ui.gizmo.GizmoMetrics.RING_RADIUS_UNITS
+            val t = 225f * Math.PI.toFloat() / 180f
+            val (nx, ny) = norm(projection.project(r * kotlin.math.cos(t), 0f, r * kotlin.math.sin(t)))
+            ctrl.onPointerMove(nx, ny)
+        },
+        renderGizmo("坐标轴 · 暗色主题", VrcColorSchemePresets.VrcBlueBlack) { ctrl ->
+            val origin = projection.project(0f, 0f, 0f)
+            val (nx, ny) = norm(origin)
+            ctrl.onPointerMove(nx, ny)
+        },
+    )
+    writeSheet(File(outDir, "gizmo-states.png"), gizmoTiles, maxRowWidth = 2400)
+    ImageIO.write(gizmoTiles[2].second, "png", File(outDir, "gizmo.png"))
+}
+
+private fun renderWheelPreview(outDir: File) {
+    fun renderWheel(
+        title: String,
+        theme: VrcColorScheme,
+        hoverSector: moe.lolosia.keelxr.api.WheelSector? = null,
+        hoverPluginSlot: Boolean = false,
+    ): Pair<Tile, BufferedImage> {
+        val manager = moe.lolosia.keelxr.ui.wheel.WheelManager(VrcTheme(theme))
+        manager.updateDeclaration(
+            moe.lolosia.keelxr.api.WheelDeclaration(
+                pluginId = "keel-plugin-xr-ui",
+                slots = listOf(
+                    moe.lolosia.keelxr.api.WheelSlot(
+                        id = "keel-plugin-xr-ui.mute",
+                        pluginId = "keel-plugin-xr-ui",
+                        title = "静音",
+                        sector = moe.lolosia.keelxr.api.WheelSector.LEFT,
+                        iconId = "speaker",
+                        action = "demo.toggleMute",
+                    ),
+                    moe.lolosia.keelxr.api.WheelSlot(
+                        id = "keel-plugin-xr-ui.reset",
+                        pluginId = "keel-plugin-xr-ui",
+                        title = "重置视图",
+                        sector = moe.lolosia.keelxr.api.WheelSector.UP,
+                        iconId = "reset",
+                        action = "demo.resetView",
+                    ),
+                    moe.lolosia.keelxr.api.WheelSlot(
+                        id = "keel-plugin-xr-ui.mic",
+                        pluginId = "keel-plugin-xr-ui",
+                        title = "麦克风",
+                        sector = moe.lolosia.keelxr.api.WheelSector.DOWN,
+                        iconId = "mic",
+                        action = "demo.toggleMic",
+                        enabled = false,
+                    ),
+                ),
+            ),
+        )
+        manager.open(0L)
+        if (hoverSector != null) {
+            val slots = manager.resolvedSlots()
+            val target = slots.firstOrNull {
+                (hoverPluginSlot && it.pluginId != moe.lolosia.keelxr.ui.wheel.WheelDefaults.SYSTEM_PLUGIN_ID) ||
+                    (!hoverPluginSlot && it.id == moe.lolosia.keelxr.ui.wheel.WheelDefaults.OPERATE_SLOT_ID)
+            } ?: slots.firstOrNull { it.sector == hoverSector }
+            if (target != null) {
+                val nx = moe.lolosia.keelxr.ui.wheel.WheelGeometry.slotCenterX(target) /
+                    moe.lolosia.keelxr.ui.wheel.WheelDefaults.SURFACE_WIDTH_DP
+                val ny = moe.lolosia.keelxr.ui.wheel.WheelGeometry.slotCenterY(target) /
+                    moe.lolosia.keelxr.ui.wheel.WheelDefaults.SURFACE_HEIGHT_DP
+                manager.onPointerMove(nx, ny, 10L)
+            }
+        }
+        val list = manager.renderList(10L)
+            ?: error("wheel preview should render when opened and not EXTERNAL")
+        val image = Java2dRenderer.render(list, list.width.toInt(), list.height.toInt())
+        val tile = Tile(
+            title = title,
+            theme = theme,
+            width = list.width.toInt(),
+            height = list.height.toInt(),
+        )
+        return tile to image
+    }
+
+    val wheelTiles = listOf(
+        renderWheel("轮盘 · 空闲", VrcColorSchemePresets.BlueWhite),
+        renderWheel(
+            "轮盘 · 悬停右扇区操作模式",
+            VrcColorSchemePresets.BlueWhite,
+            hoverSector = moe.lolosia.keelxr.api.WheelSector.RIGHT,
+        ),
+        renderWheel(
+            "轮盘 · 悬停左扇区插件槽位",
+            VrcColorSchemePresets.PurpleWhite,
+            hoverSector = moe.lolosia.keelxr.api.WheelSector.LEFT,
+            hoverPluginSlot = true,
+        ),
+        renderWheel(
+            "轮盘 · 暗色主题",
+            VrcColorSchemePresets.VrcBlueBlack,
+            hoverSector = moe.lolosia.keelxr.api.WheelSector.UP,
+            hoverPluginSlot = true,
+        ),
+    )
+    writeSheet(File(outDir, "wheel-states.png"), wheelTiles, maxRowWidth = 2200)
+    ImageIO.write(wheelTiles[1].second, "png", File(outDir, "wheel-open.png"))
 }
 
 private fun renderWindowPreview(outDir: File) {

@@ -1,6 +1,6 @@
 # keel-xr 可操作窗口系统设计（OpenVR Window System）
 
-> 状态：P0 基准实现已落地（2026-12-27，布局以 `doc/mockups/window-chrome-mockup.html` 最终确认稿为准）；设置对话框、轮盘、3D 坐标轴等留待 P1/P2。
+> 状态：P0 基准实现、P1 轮盘与 X 键接线、P2 系统级 3D Surface 与坐标轴 Gizmo 已落地（2026-12-27，布局以 `doc/mockups/window-chrome-mockup.html` 最终确认稿为准）；设置对话框 UI、弧面贴合、自定义边框等留待后续。
 > 关联：[keel-xr-ui-design.md](keel-xr-ui-design.md)（视觉、双目/背景采样、响应式）、[ovr-mock-test-engine.md](ovr-mock-test-engine.md)（测试引擎）、[路线图与待办.md](路线图与待办.md)。
 > 适用模块：`keel-xr-api`（契约）、`keel-xr-ui`（窗口状态机、基准边框绘制与交互）、`keel-xr-openvr`（多 Overlay 宿主、位姿、射线与键盘路由）、`ovr-mock-plugin`（调试与自动化验证）、`keel-plugin-xr-ui`（示例与回归）。
 
@@ -463,8 +463,19 @@ data class WheelDeclaration(
   - `keel-xr-openvr` 多 Overlay 窗口宿主（每窗口独立纹理/位姿/键盘、世界极坐标与跟随视线切换、射线拾取按近优先、按下锁定允许越界拖拽、`keel_xr_window_measure` 张角测量、LOD/DPI 纹理重建、事件带窗口 key）；
   - `ovr-mock-plugin` 新增 `/operate` 注入与 `keel_xr_mock_take_operate_request`；插件事件日志；JVM 单测覆盖状态机/锁定门控/尺寸与 DPI 夹取/LOD 阈值与迟滞/极坐标/tooltip 计时/合成裁剪；JVM 预览新增 `window-states.png`（操作/活跃/tooltip/展开/锁定/只读/竖屏/暗色）；
   - 已在 mock 端到端验证：双窗口渲染、锁定/解锁、空白点击退出、`/operate` 进入、展开工具栏、tooltip、缩放、DPI、极坐标移动、放置模式切换、双窗口激活切换与仅激活窗口键盘输入、LOD 升/降档；设置对话框 UI、轮盘、3D 坐标轴、只读标题开关 UI 留待 P1/P2。
-- **P1**：设置对话框（含 LOD/DPI/变换精确输入）、跟随/世界切换与 `keepHorizon`、平滑跟随、完整工具栏展开、激活高亮、键盘/IME 只给激活窗口、只读态标题开关；**轮盘系统 P1 闭环**：`WheelDeclaration/WheelSlot/WheelEvent` 与方向扇区注册契约、系统内置右扇区 `wheel.operate`、`keel-xr-ui` 默认主题轮盘、`keel-xr-openvr` 轮盘键与 X 键接入、mock 轮盘模拟、`keel-plugin-xr-ui` 示例方向槽位（如左扇区）。
-- **P2**：系统级 3D Surface（假 3D billboard：独立 Overlay、投影绘制、拾取；默认 `AUTO` 无 3D 物体不启用，为后续 D3D 物体绘制预留）及坐标轴 Gizmo（平移/旋转、大小刻度吸附、数值 HUD、mock 真 3D 调试演示）、极坐标移动增强（握持切高度）、弧面贴合渲染、`WindowBackground.TRANSPARENT` 与毛玻璃联动、轮盘 `EXTERNAL` 模式协议。
+- **P1**：设置对话框（含 LOD/DPI/变换精确输入）、跟随/世界切换与 `keepHorizon`、平滑跟随、完整工具栏展开、激活高亮、键盘/IME 只给激活窗口、只读态标题开关；**轮盘系统 P1 闭环**——已落地（2026-12-27）：
+  - `keel-xr-api`：`WheelHostMode`/`WheelSector`/`WheelSlot`/`WheelDeclaration`/`WheelEvent`（Opened/Closed/Hover/SlotSelected/Cancel/OperateToggle/DeclarationUpdated，CBOR）与 `WheelContractTest`；
+  - `keel-xr-ui`：`wheel/` 包 `WheelDefaults`/`WheelGeometry`/`WheelRegistry`（系统内置右扇区 `wheel.operate`、扇区冲突拒绝与自动分配、隐藏不占位/禁用不可触发）/`WheelManager`（轮盘键按住展开/松开触发、X 键确认与操作模式退出、指针悬停与点击、按扇区注入选择、EXTERNAL 事件流与默认 UI 隐藏、触觉 tick）/`WheelIcons`/`WheelCompositor`（浅色云母主题圆盘与方向卡片、悬停高亮与操作提示）；`WheelSystemTest` 覆盖排序/冲突/显隐/选择/外置事件/合成；JVM 预览新增 `wheel-states.png`、`wheel-open.png`；
+  - `keel-xr-openvr`：C ABI 3 新增 `KEEL_XR_UI_EVENT_WHEEL_KEY(11)/WHEEL_X(12)/WHEEL_CANCEL(13)/WHEEL_SELECT(14)` 与 `keel_xr_ui_set_wheel_active`；`action_priority` 按手提权（`/actions/keelxr/in/Wheel` 左 X、`/actions/keelxr/in/Confirm` 右 A，自动生成临时 action 清单；旧运行时回退菜单键/A 键）；轮盘复用多窗口宿主作为跟随头显的独立 Overlay，关闭即注销；
+  - `ovr-mock-plugin`：`POST /wheel`（open/close/toggle/confirm/x/cancel/select+sector）与 `keel_xr_mock_take_wheel_request`，`/state.wheel`；`OpenWheel`/`keelxr/in/Wheel`/`Confirm` 动作句柄固定，支持 R/Alt 与 `/input/digital` 注入；
+  - `keel-plugin-xr-ui`：注册示例槽位（左=静音、上=重置视图、下=禁用麦克风）并消费 `WheelEvent`，右扇区触发操作模式；`KEEL_XR_WHEEL_MODE=external` 演示 EXTERNAL；mock 已端到端验证展开/悬停/确认/取消/右扇区进入操作模式/X 退出/动作注入。
+- **P2**：系统级 3D Surface 与坐标轴 Gizmo——已落地（2026-12-27）：
+  - `keel-xr-api`：`Scene3dSurface`/`Scene3dBillboard`/`Scene3dAnchor`/`Scene3dMode`；`WindowEventType` 新增 `ROTATION_CHANGED`；
+  - `keel-xr-ui`：`gizmo/` 包 `GizmoHandle`/`GizmoMetrics`/`GizmoProjection`（假 3D 透视相机与 FOV）/`GizmoController`（中心方块优先的 12dp 命中、轴段/椭圆环折线命中、平移 0.01m 吸附与 0.10m 大刻度、旋转 5° 吸附与 15° 大刻度、触觉 tick、位置折算回极坐标并写入局部 yaw/pitch/roll）/`GizmoCompositor`（三轴红绿蓝、三环高亮刻度、中心方块、数值 HUD、主题玻璃底盘）；`WindowPose` 增加局部旋转字段，`WindowManager.setPose` 发 `POSITION_CHANGED` + `ROTATION_CHANGED`；`GizmoTest` 与预览 `gizmo-states.png`/`gizmo.png`；
+  - `keel-xr-openvr`：C ABI 新增 `keel_xr_scene3d_register/unregister/submit/set_anchor/set_visible/set_mode` 与 `keel_xr_window_set_rotation`；`ui_engine.cpp` 新增系统级 3D Surface 宿主（AUTO 默认：无声明不创建；每帧按 HMD 位姿更新 billboard 变换，锚定窗口中心并沿视线前移；强制 HIGH LOD；不接收指针的 Surface 不参与拾取；窗口局部旋转作用于朝向用户的基础姿态）；
+  - `keel-plugin-xr-ui`：坐标轴按钮开启时注册 `keel-xr.gizmo.<windowKey>` Scene3dSurface（窗口中心前移 0.055m、0.35m/360dp），拖拽实时提交位姿/旋转，关闭坐标轴/锁定/退出操作模式/窗口关闭即注销；`KEEL_XR_AXES=1` 启动即开启坐标轴，`KEEL_XR_GIZMO_SNAP=0` 关闭吸附；
+  - mock 3D 场景按世界位姿与 billboard 朝向合成坐标轴 Overlay（`/state` 可见 `keel-xr.gizmo.*` 世界位姿）；已端到端验证 X 轴拖拽（窗口 x 0→0.09、`POSITION_CHANGED`）、Y 环拖拽（`ROTATION_CHANGED`）与退出操作模式注销；
+  - 剩余 P2 项：极坐标移动增强（握持切高度）、弧面贴合渲染、`WindowBackground.TRANSPARENT` 与毛玻璃联动、轮盘 EXTERNAL 的插件自绘渲染回调边界、D3D 物体写入 3D Surface。
 - **P3**：`WindowFrame.NONE/CUSTOM` 自绘边框声明与命中解析、多窗口 z 序与重叠处理、vrc-panel 按新 API 迁移轮盘/表面；真机长时间稳定性与 `openvr.log` 检查。
 
 ## 12. 验证方案

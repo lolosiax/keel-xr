@@ -20,7 +20,7 @@
 
 | 方法与路径 | 作用 | 示例 body / 说明 |
 | --- | --- | --- |
-| `GET /state` | 当前相机、触觉计数、预览视图模式（`view.stereo`）、所有 Overlay（handle/key/visible/dashboard/flags/transform/尺寸/alpha/sbs/backdrop_blur/transparent）、虚拟键盘状态（open/overlay/text）、已注册与注入的 Action | 无 body |
+| `GET /state` | 当前相机、触觉计数、预览视图模式（`view.stereo`）、所有 Overlay（handle/key/visible/dashboard/flags/transform/尺寸/alpha/sbs/backdrop_blur/transparent）、虚拟键盘状态（open/overlay/text）、轮盘状态（`wheel.visible/key_down/request`）、已注册与注入的 Action | 无 body |
 | `GET /screenshot` | 返回最近一帧预览 PNG（场景 + 合成后的 Overlay） | `curl -s -o shot.png http://127.0.0.1:17171/screenshot` |
 | `POST /mouse` | 注入 Overlay 鼠标事件（归一化坐标 0..1，左上原点） | `{"type":"click","x":0.5,"y":0.4}`；`type`: `move/down/up/click/scroll`；可选 `overlay`（key 或 handle，默认选中可见普通 Overlay，否则 Dashboard）、`button`（left/right/middle）、`delta`（scroll） |
 | `POST /key` | 注入系统虚拟键盘事件（经 `PollNextOverlayEvent` 的 `KeyboardCharInput/KeyboardDone/KeyboardClosed` 送达） | `{"text":"你好VR"}`；或 `{"type":"backspace"}` / `{"type":"enter"}` / `{"type":"close"}`；可选 `overlay`（默认当前打开键盘的 Overlay）。`text` 按 UTF-8 码点切分，模拟 SteamVR 每段 ≤7 字节的输入片段；模拟键盘的 `GetKeyboardText` 同步累积文本 |
@@ -31,7 +31,8 @@
 | `POST /input/digital` | 注入 OpenVR 数字 Action 状态（供测试 `IVRInput::GetDigitalActionData`） | `{"action":"/actions/test/in/Trigger","state":true}`；`action` 可为路径或数值 handle |
 | `POST /input/analog` | 注入 OpenVR 模拟 Action（`GetAnalogActionData`） | `{"action":"/actions/test/in/Stick","x":0.25,"y":-0.5}` |
 | `POST /operate` | 向窗口宿主注入操作模式切换请求（mock 导出 `keel_xr_mock_take_operate_request`，引擎轮询后发 `KEEL_XR_UI_EVENT_OPERATE`） | `{"mode":"toggle"}`（默认）/ `enter` / `exit` |
-| `POST /reset` | 复位相机、预览视图（回单目）、手柄覆盖、注入的 Action 与待处理操作模式请求 | 无 body |
+| `POST /wheel` | 轮盘输入注入（mock 导出 `keel_xr_mock_take_wheel_request`，引擎轮询后发 `WHEEL_KEY`/`WHEEL_X`/`WHEEL_CANCEL`/`WHEEL_SELECT`）；`open/close/toggle` 模拟按住轮盘键，`confirm`/`x` 模拟 X 确认，`cancel` 取消，`select` 按 `sector` 直接触发槽位 | `{"action":"open"}` / `close` / `toggle` / `confirm` / `x` / `cancel`；`{"action":"select","sector":"right"}`（`right/down_right/down/down_left/left/up_left/up/up_right`） |
+| `POST /reset` | 复位相机、预览视图（回单目）、手柄覆盖、注入的 Action、待处理操作模式请求与轮盘请求/按键状态 | 无 body |
 
 ## 3. 典型验证流程
 
@@ -88,7 +89,7 @@
   - 移动长胶囊（底栏中间宽按钮，约 `(0.486, 0.965)`）按住拖动 → 释放时 `POSITION_CHANGED` 且 `/state` transform 按极坐标更新；跟随视线模式下拖动会先切回世界锁定（`PLACEMENT_MODE_CHANGED`）。
   - 完整工具栏展开后按钮组在默认胶囊左侧：设置/跟随视线↔世界坐标/坐标轴；跟随视线切换后 `/state` 对应窗口 `transform_kind=2`（HMD 相对），切回世界 `transform_kind=1`。
   - LOD：`POST /pose {"device":"hmd","z":-0.8}` 靠近后约 120ms 升档（`LOD_CHANGED`、`pixel_width/height` 变大）；移远且持续约 600ms 降档（带 ±15% 回差）。
-- 插件环境变量：`KEEL_XR_RUNTIME=vr|mock`、`KEEL_XR_OVERLAY_MODE=world|hmd`（默认 `world`；`hmd` 为跟随视线）、`KEEL_XR_OPERATE=0|1`（默认 1 操作态；0 为只读启动）、`KEEL_XR_SECOND_WINDOW=0|1`（默认 1 显示 9:16 通知窗口）、`KEEL_XR_THEME=<preset id>`、`KEEL_XR_STEREO=1`（各窗口双目 SBS 平行渲染：纹理宽为单眼两倍并置 `SideBySide_Parallel`）、`KEEL_XR_OVERLAY_WIDTH`、`KEEL_XR_ANCHOR_DISTANCE/LATERAL/HEIGHT`、`KEEL_XR_SHOW_TITLE_READONLY=0|1`、`KEEL_XR_AUTO_EXPAND=0|1`、`KEEL_XR_DUMP_FRAME=<path>`。`/state` 的 overlay `transform_kind`（1=世界固定、2=HMD 相对）、`width_meters`（含外延操作区的整表面物理宽度）、`pixel_width/height`（LOD/DPI 后的单眼纹理像素，SBS 时宽为 2 倍）与 `sbs` 字段可用于自动化断言；预览不按眼显示整张 SBS 贴图，而是按当前视图选半边（单目取左半，双目各取对应半边）。
+- 插件环境变量：`KEEL_XR_RUNTIME=vr|mock`、`KEEL_XR_OVERLAY_MODE=world|hmd`（默认 `world`；`hmd` 为跟随视线）、`KEEL_XR_OPERATE=0|1`（默认 1 操作态；0 为只读启动）、`KEEL_XR_SECOND_WINDOW=0|1`（默认 1 显示 9:16 通知窗口）、`KEEL_XR_THEME=<preset id>`、`KEEL_XR_STEREO=1`（各窗口双目 SBS 平行渲染：纹理宽为单眼两倍并置 `SideBySide_Parallel`）、`KEEL_XR_OVERLAY_WIDTH`、`KEEL_XR_ANCHOR_DISTANCE/LATERAL/HEIGHT`、`KEEL_XR_SHOW_TITLE_READONLY=0|1`、`KEEL_XR_AUTO_EXPAND=0|1`、`KEEL_XR_WHEEL_MODE=external|slots`、`KEEL_XR_AXES=1`、`KEEL_XR_GIZMO_SNAP=0|1`、`KEEL_XR_DUMP_FRAME=<path>`。`/state` 的 overlay `transform_kind`（1=世界固定、2=HMD 相对）、`width_meters`（含外延操作区的整表面物理宽度）、`pixel_width/height`（LOD/DPI 后的单眼纹理像素，SBS 时宽为 2 倍）与 `sbs` 字段可用于自动化断言；预览不按眼显示整张 SBS 贴图，而是按当前视图选半边（单目取左半，双目各取对应半边）。
 - Action 输入：
   ```bash
   curl -s -X POST http://127.0.0.1:17171/input/digital -d '{"action":"/actions/test/in/Trigger","state":true}'
@@ -96,6 +97,28 @@
   curl -s http://127.0.0.1:17171/state   # 查看 actions 路径→handle 映射与注入状态
   ```
 - 位姿与触觉：`/pose` 修改左右手位姿；调用 `TriggerHapticPulse` / `TriggerHapticVibrationAction` 后 `/state.haptic_count` 递增，预览窗口顶部显示触觉条。
+
+### 3.4 轮盘（P1）与坐标轴 Gizmo / 3D Surface（P2）
+
+- **轮盘**（`keel-xr.system.wheel`，480×480dp/0.62m，跟随头显 0.62m；展开时才注册并显示，收起即注销）：
+  - 默认插件注册示例槽位：左=静音（`demo.toggleMute`）、上=重置视图（`demo.resetView`）、下=禁用麦克风；系统内置右扇区=操作模式（`window.operate.toggle`）。
+  - 只读态下展开/悬停/确认：
+    ```bash
+    KEEL_XR_OPERATE=0 ./gradlew.bat --no-daemon --console=plain :keel-plugin-xr-ui:keelRun "-Pkeel.run.serveMs=120000" "-Pkeel.run.port=off"
+    curl -s -X POST http://127.0.0.1:17171/wheel -d '{"action":"open"}'
+    # 左卡片中心归一化约 (0.175, 0.5)；悬停后 /wheel confirm（或 /wheel {"action":"x"}）
+    curl -s -X POST http://127.0.0.1:17171/mouse -d '{"overlay":"keel-xr.system.wheel","x":0.175,"y":0.5,"type":"move"}'
+    curl -s -X POST http://127.0.0.1:17171/wheel -d '{"action":"confirm"}'
+    # 按方向扇区直接选择：右扇区 → 进入操作模式；操作模式内按 X（/wheel {"action":"x"}）退出
+    curl -s -X POST http://127.0.0.1:17171/wheel -d '{"action":"select","sector":"right"}'
+    curl -s -X POST http://127.0.0.1:17171/wheel -d '{"action":"x"}'
+    ```
+  - 按住/松开语义也可用 OpenVR Input 动作验证（模拟 R/Alt 或手柄左 X）：`POST /input/digital {"action":"OpenWheel"}`（等价 `/actions/keelxr/in/Wheel`）按住展开、松开时已悬停则触发否则取消；`POST /input/digital {"action":"Confirm","state":true}`（`/actions/keelxr/in/Confirm`）作 X 确认。插件日志应出现「轮盘展开 / 悬停 / 选择 / 收起」与 `窗口事件 OPERATE_MODE_CHANGED`。
+  - `KEEL_XR_WHEEL_MODE=external`：系统隐藏默认轮盘 UI（不创建 `keel-xr.system.wheel`），但仍推送 `Opened/Hover/SlotSelected/Closed/OperateToggle` 事件序列（插件日志可见）。
+- **坐标轴 Gizmo**（`keel-xr.gizmo.<windowKey>`，360×360dp/0.35m，贴目标窗口中心并沿视线朝眼睛前移 0.055m，每帧按 HMD 位姿 billboard）：
+  - 启动时即开启坐标轴：`KEEL_XR_AXES=1`（默认操作态；也可在操作态展开扩展工具栏点击坐标轴按钮）；锁定位置、退出操作模式或关闭坐标轴会注销 Gizmo Overlay（`/state` 不再出现 `keel-xr.gizmo.*`）。`KEEL_XR_GIZMO_SNAP=0` 可关闭吸附。
+  - `/mouse` 对 `keel-xr.gizmo.keel-xr.ui.gallery` 注入：X 轴中点归一化约 `(0.635, 0.532)`（可先截图或按投影计算），拖向 `(0.76, 0.57)` → 窗口 `POSITION_CHANGED` 且 `/state` 的 `keel-xr.ui.gallery` 与 gizmo transform 的 x 同步平移（实测 0→0.09），日志出现「坐标轴触觉 tick」；Y 旋转环（XZ 平面 225° 处约 `(0.458, 0.431)`）拖到 `(0.498, 0.419)` → `ROTATION_CHANGED` + `POSITION_CHANGED`，`WindowStateSnapshot.worldTransform.yawDeg` 变化。
+  - 3D Surface 默认策略 `AUTO`：无 `keel-xr.scene3d_register` 声明时不创建 Overlay、不评估位姿、不渲染、不拾取；`keel_xr_scene3d_set_mode` 可切 `NEVER/ALWAYS`。mock 预览以真实世界位姿与 billboard 朝向合成该 Overlay（截图可见悬浮在窗口前方的圆形坐标轴）。
 
 ## 4. 已知边界
 

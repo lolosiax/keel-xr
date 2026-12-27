@@ -87,6 +87,24 @@ class WindowContractTest {
     }
 
     @Test
+    fun scene3dSurfaceDefaultsToEyeBillboardAtWindowAnchor() {
+        val surface = Scene3dSurface(key = "keel-xr.gizmo.gallery", title = "坐标轴")
+        assertEquals(360f, surface.surfaceWidthDp)
+        assertEquals(360f, surface.surfaceHeightDp)
+        assertEquals(0.35f, surface.widthMeters)
+        assertEquals(Scene3dBillboard.EYE, surface.billboard)
+        assertEquals(Scene3dMode.AUTO, Scene3dMode.entries.first())
+        assertTrue(surface.forceHighLod)
+        assertTrue(surface.receivesPointer)
+        assertFalse(surface.stereo)
+        assertNull(surface.anchor.windowKey)
+        assertEquals(0.055f, surface.anchor.offsetMeters)
+        val anchored = Scene3dAnchor(windowKey = "keel-xr.ui.gallery", offsetMeters = 0.06f)
+        assertEquals("keel-xr.ui.gallery", anchored.windowKey)
+        assertEquals(0.06f, anchored.offsetMeters)
+    }
+
+    @Test
     fun customRegionsKeepNormalizedRectsAndCommands() {
         val region = ChromeRegion(
             id = "custom.close",

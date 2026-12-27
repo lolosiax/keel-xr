@@ -73,6 +73,9 @@ struct MockRuntime {
     std::atomic<float> controller_dy{0.0f};
     std::atomic<bool> wheel_visible{false};
     std::atomic<int> operate_request{0};  // 0 无；1 toggle；2 enter；3 exit（供 keel_xr_openvr 窗口宿主轮询）
+    // 轮盘输入注入：0 无；1 open；2 close；3 toggle；4 confirm(x)；5 cancel；6..13 select RIGHT..UP_RIGHT
+    std::atomic<int> wheel_request{0};
+    std::atomic<bool> wheel_key_down{false};
     std::atomic<bool> texture_dirty{true};
     std::atomic<unsigned long long> haptic_until_ms{0};
     std::atomic<int> haptic_count{0};
@@ -1435,6 +1438,11 @@ LRESULT CALLBACK PreviewWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM l
                 InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
             }
+            if (wparam == 'X') {
+                // 预览窗口 X 键：确认当前轮盘扇区 / 在操作模式内退出
+                g_rt.wheel_request.store(4);
+                return 0;
+            }
             break;
         }
         case WM_RBUTTONDOWN: {
@@ -1812,6 +1820,10 @@ public:
         overlay.handle = g_rt.next_handle++;
         overlay.key = key;
         overlay.name = name != nullptr ? name : key;
+        // 3D Surface / 坐标轴等纯矢量叠加层不请求背景模糊：细线像素保持透明混合，底下的窗口内容保持清晰
+        if (overlay.key.find("gizmo") != std::string::npos || overlay.key.find("scene3d") != std::string::npos) {
+            overlay.backdrop_blur = 0.0f;
+        }
         overlay.visible = false;
         overlay.transform.m[0][0] = 1.0f;
         overlay.transform.m[1][1] = 1.0f;
@@ -2116,9 +2128,14 @@ public:
             *handle = vr::k_ulInvalidActionHandle;
             return vr::VRInputError_None;
         }
-        // 兼容既有 vrc-panel 轮盘动作：OpenWheel（含 OpenWheelTouch）固定为句柄 2。
-        if (strstr(name, "OpenWheel") != nullptr) {
+        // 兼容既有 vrc-panel 轮盘动作：OpenWheel（含 OpenWheelTouch）与 keel-xr 轮盘固定为句柄 2；
+        // 轮盘确认键固定为句柄 3，方便 /input/digital 注入。
+        if (strstr(name, "OpenWheel") != nullptr || strstr(name, "keelxr/in/Wheel") != nullptr) {
             *handle = 2;
+            return vr::VRInputError_None;
+        }
+        if (strstr(name, "keelxr/in/Confirm") != nullptr) {
+            *handle = 3;
             return vr::VRInputError_None;
         }
         auto it = action_handles_.find(name);
@@ -2202,6 +2219,12 @@ public:
         if (action.empty()) return vr::k_ulInvalidActionHandle;
         if (action[0] >= '0' && action[0] <= '9') {
             return static_cast<vr::VRActionHandle_t>(std::strtoul(action.c_str(), nullptr, 10));
+        }
+        if (action.find("OpenWheel") != std::string::npos || action.find("keelxr/in/Wheel") != std::string::npos) {
+            return 2;
+        }
+        if (action.find("keelxr/in/Confirm") != std::string::npos || action == "Confirm") {
+            return 3;
         }
         std::lock_guard<std::mutex> lock(injected_mutex_);
         auto it = action_handles_.find(action);
@@ -2460,7 +2483,14 @@ std::string BuildStateJson() {
     out += std::to_string(g_rt.keyboard_overlay);
     out += ",\"text\":\"";
     out += EscapeJson(g_rt.keyboard_text);
-    out += "\"},\"input\":";
+    out += "\"},\"wheel\":{";
+    out += "\"visible\":";
+    out += g_rt.wheel_visible.load() ? "true" : "false";
+    out += ",\"key_down\":";
+    out += g_rt.wheel_key_down.load() ? "true" : "false";
+    out += ",\"request\":";
+    out += std::to_string(g_rt.wheel_request.load());
+    out += "},\"input\":";
     // DescribeJson 需要 action 映射：放在 g_input_instance 上
     out += g_input_instance.DescribeJson();
     out += "}";
@@ -2826,6 +2856,52 @@ HttpReply HandleHttpCommand(const std::string& path, const std::string& body) {
         g_rt.operate_request.store(request);
         return JsonReply(200, "{\"ok\":true,\"mode\":\"" + mode + "\"}");
     }
+    if (path == "/wheel") {
+        // 轮盘输入注入：open/close/toggle/confirm(x)/cancel/select（按方向扇区选择）
+        std::string action = JsonString(body, "action", "");
+        if (action.empty()) action = JsonString(body, "mode", "toggle");
+        int request = 0;
+        bool key_down = g_rt.wheel_key_down.load();
+        if (action == "open") {
+            request = 1;
+            key_down = true;
+        } else if (action == "close") {
+            request = 2;
+            key_down = false;
+        } else if (action == "toggle") {
+            request = 3;
+            key_down = !key_down;
+        } else if (action == "confirm" || action == "x") {
+            request = 4;
+            key_down = false;
+        } else if (action == "cancel") {
+            request = 5;
+            key_down = false;
+        } else if (action == "select") {
+            static const char* kSectors[8] = {"right", "down_right", "down", "down_left",
+                                              "left",  "up_left",    "up",   "up_right"};
+            const std::string sector = JsonString(body, "sector", "right");
+            int index = -1;
+            for (int i = 0; i < 8; ++i) {
+                if (sector == kSectors[i]) {
+                    index = i;
+                    break;
+                }
+            }
+            if (index < 0) {
+                return JsonReply(400, "{\"ok\":false,\"error\":\"sector must be right|down_right|down|down_left|left|up_left|up|up_right\"}");
+            }
+            request = 6 + index;
+            key_down = false;
+        } else {
+            return JsonReply(400, "{\"ok\":false,\"error\":\"action must be open|close|toggle|confirm|x|cancel|select\"}");
+        }
+        g_rt.wheel_key_down.store(key_down);
+        g_rt.wheel_request.store(request);
+        char response[128] = {};
+        snprintf(response, sizeof(response), "{\"ok\":true,\"action\":\"%s\",\"request\":%d}", action.c_str(), request);
+        return JsonReply(200, response);
+    }
     if (path == "/view") {
         // 预览渲染模式：{"stereo":true|false} 或 {"toggle":true}
         bool stereo = g_rt.preview_stereo.load();
@@ -2852,6 +2928,8 @@ HttpReply HandleHttpCommand(const std::string& path, const std::string& body) {
         }
         g_input_instance.ResetInjected();
         g_rt.operate_request.store(0);
+        g_rt.wheel_request.store(0);
+        g_rt.wheel_key_down.store(false);
         g_rt.texture_dirty.store(true);
         return JsonReply(200, "{\"ok\":true}");
     }
@@ -2964,7 +3042,7 @@ void HandleHttpClient(SOCKET client) {
             200,
             "{\"service\":\"keel-xr ovr-mock\",\"endpoints\":[\"GET /state\",\"GET /screenshot\","
             "\"POST /mouse\",\"POST /key\",\"POST /overlay\",\"POST /view\",\"POST /camera\",\"POST /pose\","
-            "\"POST /input/digital\",\"POST /input/analog\",\"POST /reset\",\"POST /operate\"]}");
+            "\"POST /input/digital\",\"POST /input/analog\",\"POST /reset\",\"POST /operate\",\"POST /wheel\"]}");
     } else {
         reply = JsonReply(404, "{\"ok\":false,\"error\":\"not found\"}");
     }
@@ -3116,6 +3194,11 @@ VR_INTERFACE const char* VR_CALLTYPE VR_GetVRInitErrorAsEnglishDescription(vr::E
 /* 供 keel_xr_openvr 窗口宿主通过 GetProcAddress 轮询的操作模式注入请求（仅测试引擎提供）。 */
 __declspec(dllexport) int32_t keel_xr_mock_take_operate_request(void) {
     return g_rt.operate_request.exchange(0);
+}
+
+/* 供 keel_xr_openvr 轮盘输入泵轮询的轮盘键/X 键/扇区选择注入请求（仅测试引擎提供）。 */
+__declspec(dllexport) int32_t keel_xr_mock_take_wheel_request(void) {
+    return g_rt.wheel_request.exchange(0);
 }
 
 }  // extern "C"

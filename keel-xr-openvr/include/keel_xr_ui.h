@@ -25,7 +25,7 @@
 extern "C" {
 #endif
 
-#define KEEL_XR_UI_ABI_VERSION 2
+#define KEEL_XR_UI_ABI_VERSION 3
 
 #define KEEL_XR_UI_EVENT_POINTER_MOVE 1
 #define KEEL_XR_UI_EVENT_POINTER_DOWN 2
@@ -37,8 +37,16 @@ extern "C" {
 #define KEEL_XR_UI_EVENT_KEY_CLOSE 8
 /* 引擎测得的窗口 LOD 张角/档位提示（key 为窗口 key；measure 接口为主，事件用于观测） */
 #define KEEL_XR_UI_EVENT_LOD 9
-/* 进入/退出操作模式请求（控制器菜单键或 mock /operate 注入；key 为空，codepoint 0=toggle/1=enter/2=exit） */
+/* 进入/退出操作模式请求（mock /operate 注入；key 为空，codepoint 0=toggle/1=enter/2=exit） */
 #define KEEL_XR_UI_EVENT_OPERATE 10
+/* 轮盘键按住/松开（左 X / mock R/Alt；codepoint 0=按下展开，1=松开触发或取消） */
+#define KEEL_XR_UI_EVENT_WHEEL_KEY 11
+/* 轮盘内确认键 / 操作模式内退出（X 键；mock /wheel confirm 注入） */
+#define KEEL_XR_UI_EVENT_WHEEL_X 12
+/* 轮盘取消（无选中收起；mock /wheel cancel 注入） */
+#define KEEL_XR_UI_EVENT_WHEEL_CANCEL 13
+/* 按方向扇区直接选择（mock /wheel select 注入；codepoint 为 WheelSector 序号 0=RIGHT…7=UP_RIGHT） */
+#define KEEL_XR_UI_EVENT_WHEEL_SELECT 14
 
 typedef struct keel_xr_window_config {
     uint32_t abi_version;
@@ -98,6 +106,61 @@ KEEL_XR_UI_API int32_t keel_xr_window_measure(const char* key, float* out_distan
 /* 把指定窗口当前纹理导出为 32 位 BMP（用于 mock/无头验证）。 */
 KEEL_XR_UI_API int32_t keel_xr_window_save_frame_bmp(const char* key, const char* path_utf8);
 KEEL_XR_UI_API int32_t keel_xr_ui_poll_event(keel_xr_window_event* out);
+
+/*
+ * 轮盘展开/收起时通知引擎：按手把轮盘/确认 action set 的优先级提到 Overlay 全局最大
+ * （沿用 action_priority 的按手受限策略，避免被游戏同按键绑定抢走，也不长期占用）。
+ * hand: -1 双手 / 0 左手 / 1 右手。
+ */
+KEEL_XR_UI_API int32_t keel_xr_ui_set_wheel_active(int32_t active, int32_t hand);
+
+/*
+ * 系统级 3D Surface（设计文档 §6.6.1）：独立 billboard Overlay，默认默认关闭（AUTO）：
+ * 只有注册了 Scene3dSurface（坐标轴开启/插件声明 3D 物体）才创建 Overlay 与渲染。
+ * 坐标轴 Gizmo 是系统内置实例；后续 D3D 物体共用同一生命周期与接口。
+ */
+#define KEEL_XR_SCENE3D_ABI_VERSION 1
+#define KEEL_XR_SCENE3D_BILLBOARD_EYE 0
+#define KEEL_XR_SCENE3D_BILLBOARD_YAW 1
+#define KEEL_XR_SCENE3D_BILLBOARD_FIXED 2
+#define KEEL_XR_SCENE3D_MODE_AUTO 0
+#define KEEL_XR_SCENE3D_MODE_NEVER 1
+#define KEEL_XR_SCENE3D_MODE_ALWAYS 2
+
+typedef struct keel_xr_scene3d_config {
+    uint32_t abi_version;
+    uint32_t surface_width_dp;
+    uint32_t surface_height_dp;
+    float width_meters;
+    uint32_t billboard;            /* EYE / YAW / FIXED */
+    float anchor_x;                /* 世界锚点（anchor_window 为空时生效） */
+    float anchor_y;
+    float anchor_z;
+    char anchor_window[128];       /* 非空时锚定该窗口中心（世界固定窗口） */
+    float anchor_offset_meters;    /* 沿视线朝眼睛前移的偏移（米） */
+    uint32_t receives_pointer;     /* 1 = 控制器射线可拾取并回发指针事件 */
+    uint32_t stereo;               /* 1 = 双目 SBS */
+    uint32_t visible;              /* 1 = 注册后立即显示 */
+    char key[128];
+    char title[128];
+} keel_xr_scene3d_config;
+
+/* 注册/替换一个 3D Surface；NEVER 模式下忽略注册（不创建 Overlay）。 */
+KEEL_XR_UI_API int32_t keel_xr_scene3d_register(const keel_xr_scene3d_config* config);
+KEEL_XR_UI_API int32_t keel_xr_scene3d_unregister(const char* key);
+KEEL_XR_UI_API int32_t keel_xr_scene3d_submit(const char* key, const uint8_t* data, uint32_t length,
+                                              uint32_t revision);
+/* 更新锚点/朝向策略（billboard 同上；offset 沿视线朝眼睛前移）。 */
+KEEL_XR_UI_API int32_t keel_xr_scene3d_set_anchor(const char* key, uint32_t billboard, float anchor_x,
+                                                  float anchor_y, float anchor_z, const char* anchor_window,
+                                                  float offset_meters);
+KEEL_XR_UI_API int32_t keel_xr_scene3d_set_visible(const char* key, int32_t visible);
+/* 系统策略：AUTO（默认）/ NEVER / ALWAYS。 */
+KEEL_XR_UI_API int32_t keel_xr_scene3d_set_mode(int32_t mode);
+
+/* 窗口局部旋转偏移（度，坐标轴 Gizmo 拖拽旋转环后提交；作用于朝向用户的基础姿态之上）。 */
+KEEL_XR_UI_API int32_t keel_xr_window_set_rotation(const char* key, float yaw_deg, float pitch_deg,
+                                                   float roll_deg);
 
 #ifdef __cplusplus
 }

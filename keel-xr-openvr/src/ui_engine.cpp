@@ -1,6 +1,7 @@
 // DisplayList 执行层：D3D11 + Direct2D + DirectWrite 渲染，OpenVR Overlay 提交与输入事件泵。
 #include "keel_xr_ui.h"
 
+#include "action_priority.h"
 #include "keel_xr_openvr.h"
 
 #include <openvr.h>
@@ -21,6 +22,7 @@
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <fstream>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -797,6 +799,28 @@ struct UiEngine {
         bool valid = false;
     };
     std::unordered_map<std::string, Measure> measurements;
+
+    /* 按手轮盘提权掩码：bit0 左手 / bit1 右手（keel_xr_ui_set_wheel_active 设置）。 */
+    std::atomic<int32_t> wheel_active_mask{0};
+
+    /* 3D Surface 指令与系统策略（AUTO 默认；无声明零开销）。 */
+    std::deque<keel_xr_scene3d_config> pending_scene3d;
+    struct PendingSceneAnchor {
+        uint32_t billboard = 0;
+        float anchor_x = 0.0f;
+        float anchor_y = 1.15f;
+        float anchor_z = -1.6f;
+        std::string anchor_window;
+        float offset = 0.055f;
+    };
+    std::unordered_map<std::string, PendingSceneAnchor> pending_scene3d_anchor;
+    struct PendingRotation {
+        float yaw = 0.0f;
+        float pitch = 0.0f;
+        float roll = 0.0f;
+    };
+    std::unordered_map<std::string, PendingRotation> pending_rotation;
+    std::atomic<int32_t> scene3d_mode{KEEL_XR_SCENE3D_MODE_AUTO};
 };
 
 UiEngine& State() {
@@ -850,6 +874,32 @@ vr::HmdMatrix34_t MultiplyMat34(const vr::HmdMatrix34_t& a, const vr::HmdMatrix3
         out.m[row][3] = a.m[row][0] * b.m[0][3] + a.m[row][1] * b.m[1][3] + a.m[row][2] * b.m[2][3] + a.m[row][3];
     }
     return out;
+}
+
+/** 在已有朝向（列向量为局部 X/Y/Z 轴）上右乘局部旋转 Rz(roll)·Rx(pitch)·Ry(yaw)，绕面板中心旋转。 */
+void ApplyLocalRotation(vr::HmdMatrix34_t& m, float yaw_deg, float pitch_deg, float roll_deg) {
+    if (std::fabs(yaw_deg) < 1e-4f && std::fabs(pitch_deg) < 1e-4f && std::fabs(roll_deg) < 1e-4f) return;
+    const float yaw = yaw_deg * static_cast<float>(kPi) / 180.0f;
+    const float pitch = pitch_deg * static_cast<float>(kPi) / 180.0f;
+    const float roll = roll_deg * static_cast<float>(kPi) / 180.0f;
+    const float cy = std::cos(yaw);
+    const float sy = std::sin(yaw);
+    const float cp = std::cos(pitch);
+    const float sp = std::sin(pitch);
+    const float cr = std::cos(roll);
+    const float sr = std::sin(roll);
+    const float r[3][3] = {
+        {cr * cy - sr * sp * sy, -sr * cp, cr * sy + sr * sp * cy},
+        {sr * cy + cr * sp * sy, cr * cp, sr * sy - cr * sp * cy},
+        {-cp * sy, sp, cp * cy},
+    };
+    vr::HmdMatrix34_t out = m;
+    for (int row = 0; row < 3; ++row) {
+        for (int col = 0; col < 3; ++col) {
+            out.m[row][col] = m.m[row][0] * r[0][col] + m.m[row][1] * r[1][col] + m.m[row][2] * r[2][col];
+        }
+    }
+    m = out;
 }
 
 struct AnchorBase {
@@ -921,6 +971,19 @@ struct EngineWindow {
     bool dirty = false;
     bool keyboard_open = false;
 
+    // 系统级 3D Surface（billboard Overlay）与局部旋转偏移
+    bool scene3d = false;
+    uint32_t scene3d_billboard = 0;
+    float anchor_x = 0.0f;
+    float anchor_y = 1.15f;
+    float anchor_z = -1.6f;
+    std::string anchor_window;
+    float anchor_offset = 0.055f;
+    bool receives_pointer = true;
+    float rot_yaw = 0.0f;
+    float rot_pitch = 0.0f;
+    float rot_roll = 0.0f;
+
     float render_scale() const {
         const float desired = std::max(0.05f, dpi * lod_scale);
         const float max_w = static_cast<float>(std::max(1u, surface_w_dp));
@@ -964,6 +1027,7 @@ struct EngineWindow {
         world_transform.m[0][3] = base.x + dx * radius;
         world_transform.m[1][3] = height;
         world_transform.m[2][3] = base.z + dz * radius;
+        ApplyLocalRotation(world_transform, rot_yaw, rot_pitch, rot_roll);
     }
 
     void UpdateOverlayWidth() {
@@ -976,6 +1040,7 @@ struct EngineWindow {
         if (follow_head) {
             local_transform = IdentityMat34();
             local_transform.m[2][3] = -std::max(0.2f, follow_distance);
+            ApplyLocalRotation(local_transform, rot_yaw, rot_pitch, rot_roll);
             overlay->SetOverlayTransformTrackedDeviceRelative(handle, vr::k_unTrackedDeviceIndex_Hmd, &local_transform);
         } else {
             RecomputeWorldTransform();
@@ -1081,6 +1146,65 @@ EngineWindow* FindWindow(std::vector<std::unique_ptr<EngineWindow>>& windows, co
         if (item != nullptr && item->key == key) return item.get();
     }
     return nullptr;
+}
+
+/**
+ * 每帧按 HMD 位姿更新 3D Surface 的 billboard 变换：位置 = 锚点沿视线朝眼睛前移 offset，
+ * 朝向复制 HMD（EYE）/仅水平偏航（YAW）/固定（FIXED）。
+ */
+void UpdateScene3dTransform(EngineWindow& window, const vr::TrackedDevicePose_t& hmd, bool hmd_valid,
+                            std::vector<std::unique_ptr<EngineWindow>>& windows) {
+    if (!hmd_valid) return;
+    const auto& hm = hmd.mDeviceToAbsoluteTracking;
+    float ax = window.anchor_x;
+    float ay = window.anchor_y;
+    float az = window.anchor_z;
+    if (!window.anchor_window.empty()) {
+        EngineWindow* target = FindWindow(windows, window.anchor_window);
+        if (target != nullptr) {
+            ax = target->world_transform.m[0][3];
+            ay = target->world_transform.m[1][3];
+            az = target->world_transform.m[2][3];
+        }
+    }
+    const float fx = -hm.m[0][2];
+    const float fy = -hm.m[1][2];
+    const float fz = -hm.m[2][2];
+    vr::HmdMatrix34_t m = {};
+    if (window.scene3d_billboard == KEEL_XR_SCENE3D_BILLBOARD_FIXED) {
+        m = IdentityMat34();
+        m.m[0][3] = ax;
+        m.m[1][3] = ay;
+        m.m[2][3] = az;
+    } else {
+        if (window.scene3d_billboard == KEEL_XR_SCENE3D_BILLBOARD_YAW) {
+            // 只取水平朝向：面板 +Z 指向眼睛方向（-forward），+Y 保持竖直
+            const float flen = std::sqrt(fx * fx + fz * fz);
+            const float zx = flen > 1e-4f ? -fx / flen : 0.0f;
+            const float zz = flen > 1e-4f ? -fz / flen : -1.0f;
+            m.m[0][0] = zz;
+            m.m[1][0] = 0.0f;
+            m.m[2][0] = -zx;
+            m.m[0][1] = 0.0f;
+            m.m[1][1] = 1.0f;
+            m.m[2][1] = 0.0f;
+            m.m[0][2] = zx;
+            m.m[1][2] = 0.0f;
+            m.m[2][2] = zz;
+        } else {
+            for (int r = 0; r < 3; ++r) {
+                for (int c = 0; c < 3; ++c) m.m[r][c] = hm.m[r][c];
+            }
+        }
+        m.m[0][3] = ax - fx * window.anchor_offset;
+        m.m[1][3] = ay - fy * window.anchor_offset;
+        m.m[2][3] = az - fz * window.anchor_offset;
+        ApplyLocalRotation(m, window.rot_yaw, window.rot_pitch, window.rot_roll);
+    }
+    window.world_transform = m;
+    if (window.overlay != nullptr && window.handle != vr::k_ulOverlayHandleInvalid) {
+        window.overlay->SetOverlayTransformAbsolute(window.handle, vr::TrackingUniverseStanding, &m);
+    }
 }
 
 void PollWindowOverlayEvents(UiEngine& engine, EngineWindow& window) {
@@ -1326,6 +1450,8 @@ void PollWindowsPointer(UiEngine& engine, std::vector<std::unique_ptr<EngineWind
                 item->handle == vr::k_ulOverlayHandleInvalid) {
                 continue;
             }
+            // 声明不接收指针的 3D Surface 不参与拾取
+            if (item->scene3d && !item->receives_pointer) continue;
             vr::HmdMatrix34_t panel = {};
             if (!panelFor(*item, panel)) continue;
             float t = 0.0f;
@@ -1369,31 +1495,221 @@ void PollWindowsPointer(UiEngine& engine, std::vector<std::unique_ptr<EngineWind
     }
 }
 
-void PollOperateHotkey(UiEngine& engine, vr::IVRSystem* system, bool& right_down, bool& left_down) {
-    if (system == nullptr) return;
-    const vr::ETrackedControllerRole roles[2] = {vr::TrackedControllerRole_RightHand,
-                                                 vr::TrackedControllerRole_LeftHand};
-    bool* flags[2] = {&right_down, &left_down};
-    for (int i = 0; i < 2; ++i) {
-        const vr::TrackedDeviceIndex_t index = system->GetTrackedDeviceIndexForControllerRole(roles[i]);
-        if (index == vr::k_unTrackedDeviceIndexInvalid) {
-            *flags[i] = false;
-            continue;
+// ---------------------------------------------------------------------------
+// 轮盘 / X 键输入：OpenVR Input action（左 X → Wheel，右 A → Confirm）+ 旧运行时回退 + mock 注入。
+// 轮盘展开期间通过 action_priority 按手提权，关闭即降回 0；不使用 MakeOverlaysInteractiveIfVisible。
+// ---------------------------------------------------------------------------
+
+void WriteTextFile(const std::wstring& path, const std::string& content) {
+    std::ofstream file(path, std::ios::binary | std::ios::trunc);
+    if (!file) return;
+    file.write(content.data(), static_cast<std::streamsize>(content.size()));
+}
+
+/** 生成并缓存轮盘/确认 action 清单到临时目录，返回 manifest 的 UTF-8 绝对路径。 */
+std::string EnsureWheelManifest() {
+    static std::string cached_path;
+    if (!cached_path.empty()) return cached_path;
+    wchar_t temp[MAX_PATH] = {};
+    const DWORD length = GetTempPathW(MAX_PATH, temp);
+    if (length == 0 || length >= MAX_PATH) return {};
+    const std::wstring dir = std::wstring(temp) + L"keel-xr";
+    CreateDirectoryW(dir.c_str(), nullptr);
+    const std::wstring openvr_dir = dir + L"\\openvr";
+    CreateDirectoryW(openvr_dir.c_str(), nullptr);
+    const std::string manifest = R"JSON({
+  "default_bindings": [
+    {"controller_type": "oculus_touch", "binding_url": "keelxr_bindings_oculus_touch.json"},
+    {"controller_type": "knuckles", "binding_url": "keelxr_bindings_knuckles.json"},
+    {"controller_type": "htc_vive", "binding_url": "keelxr_bindings_vive.json"}
+  ],
+  "actions": [
+    {"name": "/actions/keelxr/in/Wheel", "type": "boolean", "requirement": "optional"},
+    {"name": "/actions/keelxr/in/Confirm", "type": "boolean", "requirement": "optional"}
+  ],
+  "action_sets": [
+    {"name": "/actions/keelxr", "usage": "leftright"}
+  ],
+  "localization": [
+    {"language_tag": "en_US", "/actions/keelxr": "Keel XR",
+     "/actions/keelxr/in/Wheel": "轮盘", "/actions/keelxr/in/Confirm": "操作模式确认"}
+  ]
+})JSON";
+    const std::string bindings_oculus = R"JSON({
+  "bindings": {
+    "/actions/keelxr": {
+      "sources": [
+        {"path": "/user/hand/left/input/x/click", "mode": "button",
+         "inputs": {"click": {"output": "/actions/keelxr/in/Wheel"}}},
+        {"path": "/user/hand/right/input/a/click", "mode": "button",
+         "inputs": {"click": {"output": "/actions/keelxr/in/Confirm"}}}
+      ]
+    }
+  },
+  "controller_type": "oculus_touch"
+})JSON";
+    const std::string bindings_knuckles = R"JSON({
+  "bindings": {
+    "/actions/keelxr": {
+      "sources": [
+        {"path": "/user/hand/left/input/a/click", "mode": "button",
+         "inputs": {"click": {"output": "/actions/keelxr/in/Wheel"}}},
+        {"path": "/user/hand/right/input/a/click", "mode": "button",
+         "inputs": {"click": {"output": "/actions/keelxr/in/Confirm"}}}
+      ]
+    }
+  },
+  "controller_type": "knuckles"
+})JSON";
+    const std::string bindings_vive = R"JSON({
+  "bindings": {
+    "/actions/keelxr": {
+      "sources": [
+        {"path": "/user/hand/left/input/application_menu/click", "mode": "button",
+         "inputs": {"click": {"output": "/actions/keelxr/in/Wheel"}}},
+        {"path": "/user/hand/right/input/application_menu/click", "mode": "button",
+         "inputs": {"click": {"output": "/actions/keelxr/in/Confirm"}}}
+      ]
+    }
+  },
+  "controller_type": "htc_vive"
+})JSON";
+    const std::wstring manifest_path = openvr_dir + L"\\keelxr_actions.json";
+    WriteTextFile(manifest_path, manifest);
+    WriteTextFile(openvr_dir + L"\\keelxr_bindings_oculus_touch.json", bindings_oculus);
+    WriteTextFile(openvr_dir + L"\\keelxr_bindings_knuckles.json", bindings_knuckles);
+    WriteTextFile(openvr_dir + L"\\keelxr_bindings_vive.json", bindings_vive);
+    const int needed = WideCharToMultiByte(CP_UTF8, 0, manifest_path.c_str(), -1, nullptr, 0, nullptr, nullptr);
+    if (needed <= 1) return {};
+    std::string utf8(static_cast<size_t>(needed - 1), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, manifest_path.c_str(), -1, utf8.data(), needed, nullptr, nullptr);
+    cached_path = utf8;
+    return cached_path;
+}
+
+struct WheelInputState {
+    uint32_t generation = 0;
+    vr::IVRInput* input = nullptr;
+    vr::VRActionSetHandle_t action_set = vr::k_ulInvalidActionSetHandle;
+    vr::VRActionHandle_t wheel_action = vr::k_ulInvalidActionHandle;
+    vr::VRActionHandle_t confirm_action = vr::k_ulInvalidActionHandle;
+    vr::VRInputValueHandle_t devices[2] = {vr::k_ulInvalidInputValueHandle, vr::k_ulInvalidInputValueHandle};
+    keel_xr::HandActionBinding hands[2] = {};
+    bool bindings_ready = false;
+    bool held_prev = false;
+    bool confirm_prev = false;
+};
+
+void PollWheelInput(UiEngine& engine, vr::IVRSystem* system, vr::IVRInput* input, uint32_t generation,
+                    WheelInputState& state, bool& wheel_key_down, int32_t (*mock_take_wheel)(void)) {
+    if (input != nullptr && (state.input != input || state.generation != generation)) {
+        state.input = input;
+        state.generation = generation;
+        const std::string manifest = EnsureWheelManifest();
+        if (!manifest.empty()) input->SetActionManifestPath(manifest.c_str());
+        input->GetActionSetHandle("/actions/keelxr", &state.action_set);
+        input->GetActionHandle("/actions/keelxr/in/Wheel", &state.wheel_action);
+        input->GetActionHandle("/actions/keelxr/in/Confirm", &state.confirm_action);
+        input->GetInputSourceHandle("/user/hand/left", &state.devices[0]);
+        input->GetInputSourceHandle("/user/hand/right", &state.devices[1]);
+        state.bindings_ready = state.action_set != vr::k_ulInvalidActionSetHandle &&
+                               state.wheel_action != vr::k_ulInvalidActionHandle;
+        for (int i = 0; i < 2; ++i) {
+            state.hands[i].action_set = state.action_set;
+            state.hands[i].digital_action = state.wheel_action;
+            state.hands[i].device = state.devices[i];
         }
-        vr::VRControllerState_t controller_state = {};
-        if (!system->GetControllerState(index, &controller_state, sizeof(controller_state))) {
-            *flags[i] = false;
-            continue;
+        state.held_prev = false;
+        state.confirm_prev = false;
+    }
+
+    bool held = false;
+    bool confirm = false;
+    if (input != nullptr && state.bindings_ready) {
+        const int32_t mask = engine.wheel_active_mask.load();
+        const bool active[2] = {(mask & 1) != 0, (mask & 2) != 0};
+        // 轮盘展开期间把对应手的 action set 优先级提到全局最大（关闭即回到 0）
+        keel_xr::SubmitHandActionStates(input, state.hands, 2, active, vr::k_ulInvalidActionSetHandle);
+        for (int i = 0; i < 2; ++i) {
+            bool hand_held = false;
+            if (keel_xr::ReadHandDigitalAction(input, state.hands[i], &hand_held, nullptr) && hand_held) held = true;
+            if (state.confirm_action != vr::k_ulInvalidActionHandle) {
+                vr::InputDigitalActionData_t data = {};
+                if (input->GetDigitalActionData(state.confirm_action, &data, sizeof(data), state.devices[i]) ==
+                        vr::VRInputError_None &&
+                    data.bActive && data.bState) {
+                    confirm = true;
+                }
+            }
         }
-        const bool menu =
-            (controller_state.ulButtonPressed & vr::ButtonMaskFromId(vr::k_EButton_ApplicationMenu)) != 0;
-        if (menu && !*flags[i]) {
+    } else if (system != nullptr) {
+        // 未加载 action 清单的旧运行时：回退到传统按键（菜单键按住 = 轮盘，左手 A/X = 确认）
+        const vr::ETrackedControllerRole roles[2] = {vr::TrackedControllerRole_LeftHand,
+                                                     vr::TrackedControllerRole_RightHand};
+        for (int i = 0; i < 2; ++i) {
+            const vr::TrackedDeviceIndex_t index = system->GetTrackedDeviceIndexForControllerRole(roles[i]);
+            if (index == vr::k_unTrackedDeviceIndexInvalid) continue;
+            vr::VRControllerState_t cs = {};
+            if (!system->GetControllerState(index, &cs, sizeof(cs))) continue;
+            if ((cs.ulButtonPressed & vr::ButtonMaskFromId(vr::k_EButton_ApplicationMenu)) != 0) held = true;
+            if (i == 0 && (cs.ulButtonPressed & vr::ButtonMaskFromId(vr::k_EButton_A)) != 0) confirm = true;
+        }
+    }
+
+    if (held != state.held_prev) {
+        state.held_prev = held;
+        wheel_key_down = held;
+        keel_xr_window_event out = {};
+        out.type = KEEL_XR_UI_EVENT_WHEEL_KEY;
+        out.codepoint = held ? 0u : 1u;
+        PushEvent(engine, out);
+    }
+    if (confirm && !state.confirm_prev) {
+        keel_xr_window_event out = {};
+        out.type = KEEL_XR_UI_EVENT_WHEEL_X;
+        PushEvent(engine, out);
+    }
+    state.confirm_prev = confirm;
+
+    if (mock_take_wheel != nullptr) {
+        const int32_t request = mock_take_wheel();
+        if (request >= 1 && request <= 5) {
             keel_xr_window_event out = {};
-            out.type = KEEL_XR_UI_EVENT_OPERATE;
-            out.codepoint = 0;  // toggle
+            if (request == 1) {
+                if (!wheel_key_down) {
+                    wheel_key_down = true;
+                    out.type = KEEL_XR_UI_EVENT_WHEEL_KEY;
+                    out.codepoint = 0u;
+                    PushEvent(engine, out);
+                }
+            } else if (request == 2) {
+                if (wheel_key_down) {
+                    wheel_key_down = false;
+                    out.type = KEEL_XR_UI_EVENT_WHEEL_KEY;
+                    out.codepoint = 1u;
+                    PushEvent(engine, out);
+                }
+            } else if (request == 3) {
+                wheel_key_down = !wheel_key_down;
+                out.type = KEEL_XR_UI_EVENT_WHEEL_KEY;
+                out.codepoint = wheel_key_down ? 0u : 1u;
+                PushEvent(engine, out);
+            } else if (request == 4) {
+                wheel_key_down = false;
+                out.type = KEEL_XR_UI_EVENT_WHEEL_X;
+                PushEvent(engine, out);
+            } else {
+                wheel_key_down = false;
+                out.type = KEEL_XR_UI_EVENT_WHEEL_CANCEL;
+                PushEvent(engine, out);
+            }
+        } else if (request >= 6 && request < 14) {
+            wheel_key_down = false;
+            keel_xr_window_event out = {};
+            out.type = KEEL_XR_UI_EVENT_WHEEL_SELECT;
+            out.codepoint = static_cast<uint32_t>(request - 6);
             PushEvent(engine, out);
         }
-        *flags[i] = menu;
     }
 }
 
@@ -1411,10 +1727,12 @@ void EngineThreadMain() {
     engine.cv.notify_all();
 
     PointerPumpState pointer_state;
-    bool menu_right_down = false;
-    bool menu_left_down = false;
+    WheelInputState wheel_state;
+    bool wheel_key_down = false;
     typedef int32_t (*MockTakeOperateFn)(void);
     MockTakeOperateFn mock_take_operate = nullptr;
+    typedef int32_t (*MockTakeWheelFn)(void);
+    MockTakeWheelFn mock_take_wheel = nullptr;
     HMODULE mock_module = nullptr;
 
     while (engine.running.load()) {
@@ -1429,6 +1747,9 @@ void EngineThreadMain() {
         std::unordered_map<std::string, bool> visibles;
         std::deque<UiEngine::PendingKeyboard> keyboards;
         std::deque<UiEngine::PendingDump> dumps;
+        std::deque<keel_xr_scene3d_config> scene3d_regs;
+        std::unordered_map<std::string, UiEngine::PendingSceneAnchor> scene3d_anchors;
+        std::unordered_map<std::string, UiEngine::PendingRotation> rotations;
         {
             std::lock_guard<std::mutex> lock(engine.mutex);
             registers.swap(engine.pending_registers);
@@ -1441,16 +1762,22 @@ void EngineThreadMain() {
             visibles.swap(engine.pending_visible);
             keyboards.swap(engine.pending_keyboards);
             dumps.swap(engine.pending_dumps);
+            scene3d_regs.swap(engine.pending_scene3d);
+            scene3d_anchors.swap(engine.pending_scene3d_anchor);
+            rotations.swap(engine.pending_rotation);
         }
 
         keel_xr_native_context native = {};
         const bool native_ok = keel_xr_get_native_context(&native) == KEEL_XR_OK && native.vr_overlay != nullptr;
         vr::IVRSystem* system = native_ok ? static_cast<vr::IVRSystem*>(native.vr_system) : nullptr;
+        vr::IVRInput* input = native_ok ? static_cast<vr::IVRInput*>(native.vr_input) : nullptr;
         if (native_ok && native.generation != 0 && mock_module == nullptr) {
             mock_module = GetModuleHandleW(L"openvr_api.dll");
             if (mock_module != nullptr) {
                 mock_take_operate = reinterpret_cast<MockTakeOperateFn>(
                     reinterpret_cast<void*>(GetProcAddress(mock_module, "keel_xr_mock_take_operate_request")));
+                mock_take_wheel = reinterpret_cast<MockTakeWheelFn>(
+                    reinterpret_cast<void*>(GetProcAddress(mock_module, "keel_xr_mock_take_wheel_request")));
             }
         }
 
@@ -1498,6 +1825,57 @@ void EngineThreadMain() {
             window->radius = std::max(0.5f, std::sqrt(distance * distance + lateral * lateral));
             window->azimuth_rad = static_cast<float>(std::atan2(lateral, distance));
             window->height = height_m;
+            if (!window->RebuildSurface(error)) {
+                SetError(engine, error);
+                window->surface.Release();
+                continue;
+            }
+            if (native_ok) {
+                if (!window->CreateOverlay(native, error)) SetError(engine, error);
+            }
+            windows.push_back(std::move(window));
+        }
+
+        // ---- 3D Surface 注册（AUTO/ALWAYS 才创建；NEVER 忽略，保持零开销） ----
+        const int32_t scene3d_mode = engine.scene3d_mode.load();
+        for (const keel_xr_scene3d_config& config : scene3d_regs) {
+            if (scene3d_mode == KEEL_XR_SCENE3D_MODE_NEVER) break;
+            std::string key = CopyField(config.key, sizeof(config.key));
+            if (key.empty()) continue;
+            for (auto it = windows.begin(); it != windows.end(); ++it) {
+                if (*it != nullptr && (*it)->key == key) {
+                    (*it)->DestroyOverlay();
+                    (*it)->surface.Release();
+                    windows.erase(it);
+                    break;
+                }
+            }
+            auto window = std::make_unique<EngineWindow>();
+            window->scene3d = true;
+            window->key = key;
+            window->title = CopyField(config.title, sizeof(config.title));
+            const uint32_t w = std::max(1u, config.surface_width_dp ? config.surface_width_dp : 360u);
+            const uint32_t h = std::max(1u, config.surface_height_dp ? config.surface_height_dp : 360u);
+            window->surface_w_dp = w;
+            window->surface_h_dp = h;
+            window->card_w_dp = w;
+            window->card_h_dp = h;
+            window->width_meters_at_dpi1 = config.width_meters > 0.02f ? config.width_meters : 0.35f;
+            window->dpi = 1.0f;
+            window->lod_scale = 1.0f;  // 3D Surface 强制最高档
+            window->stereo = config.stereo != 0;
+            window->visible = config.visible != 0;
+            window->auto_show = config.visible != 0;
+            window->scene3d_billboard = config.billboard;
+            window->anchor_x = config.anchor_x;
+            window->anchor_y = config.anchor_y;
+            window->anchor_z = config.anchor_z;
+            window->anchor_window = CopyField(config.anchor_window, sizeof(config.anchor_window));
+            window->anchor_offset = config.anchor_offset_meters > 0.0f ? config.anchor_offset_meters : 0.055f;
+            window->receives_pointer = config.receives_pointer != 0;
+            window->follow_head = false;
+            window->base = ComputeAnchorBase(system);
+            window->world_transform = IdentityMat34();
             if (!window->RebuildSurface(error)) {
                 SetError(engine, error);
                 window->surface.Release();
@@ -1566,6 +1944,24 @@ void EngineThreadMain() {
             if (placement.distance > 0.1f) window->follow_distance = placement.distance;
             window->ApplyTransform();
         }
+        for (auto& [key, rotation] : rotations) {
+            EngineWindow* window = FindWindow(windows, key);
+            if (window == nullptr) continue;
+            window->rot_yaw = rotation.yaw;
+            window->rot_pitch = rotation.pitch;
+            window->rot_roll = rotation.roll;
+            if (!window->scene3d) window->ApplyTransform();
+        }
+        for (auto& [key, anchor] : scene3d_anchors) {
+            EngineWindow* window = FindWindow(windows, key);
+            if (window == nullptr || !window->scene3d) continue;
+            window->scene3d_billboard = anchor.billboard;
+            window->anchor_x = anchor.anchor_x;
+            window->anchor_y = anchor.anchor_y;
+            window->anchor_z = anchor.anchor_z;
+            window->anchor_window = anchor.anchor_window;
+            window->anchor_offset = anchor.offset > 0.0f ? anchor.offset : window->anchor_offset;
+        }
         for (auto& [key, visible] : visibles) {
             EngineWindow* window = FindWindow(windows, key);
             if (window == nullptr) continue;
@@ -1603,6 +1999,13 @@ void EngineThreadMain() {
             system->GetDeviceToAbsoluteTrackingPose(vr::TrackingUniverseStanding, 0.0f, &hmd_pose, 1);
             hmd_valid = hmd_pose.bPoseIsValid;
         }
+        // 3D Surface 每帧按 HMD 位姿更新 billboard 变换（贴窗锚点 + 正对眼睛）
+        for (auto& item : windows) {
+            if (item == nullptr || !item->scene3d) continue;
+            if (item->overlay != nullptr && item->handle != vr::k_ulOverlayHandleInvalid) {
+                UpdateScene3dTransform(*item, hmd_pose, hmd_valid, windows);
+            }
+        }
         {
             std::unordered_map<std::string, UiEngine::Measure> measurements;
             for (auto& item : windows) {
@@ -1637,7 +2040,8 @@ void EngineThreadMain() {
             if (item != nullptr) PollWindowOverlayEvents(engine, *item);
         }
         PollWindowsPointer(engine, windows, system, hmd_pose, hmd_valid, pointer_state);
-        PollOperateHotkey(engine, system, menu_right_down, menu_left_down);
+        PollWheelInput(engine, system, input, native_ok ? native.generation : 0, wheel_state, wheel_key_down,
+                       mock_take_wheel);
         if (mock_take_operate != nullptr) {
             const int32_t request = mock_take_operate();
             if (request != 0) {
@@ -1687,6 +2091,7 @@ void EngineThreadMain() {
         }
     }
     windows.clear();
+    engine.wheel_active_mask.store(0);
     {
         std::lock_guard<std::mutex> lock(engine.mutex);
         engine.init_done = false;
@@ -1700,6 +2105,9 @@ void EngineThreadMain() {
         engine.pending_visible.clear();
         engine.pending_keyboards.clear();
         engine.pending_dumps.clear();
+        engine.pending_scene3d.clear();
+        engine.pending_scene3d_anchor.clear();
+        engine.pending_rotation.clear();
     }
 }
 
@@ -1849,6 +2257,84 @@ int32_t keel_xr_window_set_visible(const char* key, int32_t visible) {
     return KEEL_XR_OK;
 }
 
+int32_t keel_xr_window_set_rotation(const char* key, float yaw_deg, float pitch_deg, float roll_deg) {
+    if (key == nullptr || key[0] == '\0') return KEEL_XR_E_INVALID_ARG;
+    UiEngine& engine = State();
+    std::lock_guard<std::mutex> lock(engine.mutex);
+    if (!engine.running.load()) return KEEL_XR_E_NOT_RUNNING;
+    UiEngine::PendingRotation rotation;
+    rotation.yaw = yaw_deg;
+    rotation.pitch = pitch_deg;
+    rotation.roll = roll_deg;
+    engine.pending_rotation[std::string(key)] = rotation;
+    return KEEL_XR_OK;
+}
+
+int32_t keel_xr_scene3d_register(const keel_xr_scene3d_config* config) {
+    if (config == nullptr || config->key[0] == '\0') return KEEL_XR_E_INVALID_ARG;
+    UiEngine& engine = State();
+    std::lock_guard<std::mutex> lock(engine.mutex);
+    if (!engine.running.load()) return KEEL_XR_E_NOT_RUNNING;
+    engine.pending_scene3d.push_back(*config);
+    return KEEL_XR_OK;
+}
+
+int32_t keel_xr_scene3d_unregister(const char* key) {
+    if (key == nullptr || key[0] == '\0') return KEEL_XR_E_INVALID_ARG;
+    UiEngine& engine = State();
+    std::lock_guard<std::mutex> lock(engine.mutex);
+    if (!engine.running.load()) return KEEL_XR_E_NOT_RUNNING;
+    engine.pending_unregisters.push_back(std::string(key));
+    return KEEL_XR_OK;
+}
+
+int32_t keel_xr_scene3d_submit(const char* key, const uint8_t* data, uint32_t length, uint32_t revision) {
+    if (key == nullptr || key[0] == '\0' || (data == nullptr && length > 0)) return KEEL_XR_E_INVALID_ARG;
+    UiEngine& engine = State();
+    std::lock_guard<std::mutex> lock(engine.mutex);
+    if (!engine.running.load()) return KEEL_XR_E_NOT_RUNNING;
+    UiEngine::PendingFrame frame;
+    if (data != nullptr && length > 0) frame.bytes.assign(data, data + length);
+    frame.revision = revision;
+    engine.pending_frames[std::string(key)] = std::move(frame);
+    return KEEL_XR_OK;
+}
+
+int32_t keel_xr_scene3d_set_anchor(const char* key, uint32_t billboard, float anchor_x, float anchor_y,
+                                   float anchor_z, const char* anchor_window, float offset_meters) {
+    if (key == nullptr || key[0] == '\0') return KEEL_XR_E_INVALID_ARG;
+    UiEngine& engine = State();
+    std::lock_guard<std::mutex> lock(engine.mutex);
+    if (!engine.running.load()) return KEEL_XR_E_NOT_RUNNING;
+    UiEngine::PendingSceneAnchor anchor;
+    anchor.billboard = billboard;
+    anchor.anchor_x = anchor_x;
+    anchor.anchor_y = anchor_y;
+    anchor.anchor_z = anchor_z;
+    anchor.anchor_window = anchor_window != nullptr ? anchor_window : "";
+    anchor.offset = offset_meters;
+    engine.pending_scene3d_anchor[std::string(key)] = std::move(anchor);
+    return KEEL_XR_OK;
+}
+
+int32_t keel_xr_scene3d_set_visible(const char* key, int32_t visible) {
+    if (key == nullptr || key[0] == '\0') return KEEL_XR_E_INVALID_ARG;
+    UiEngine& engine = State();
+    std::lock_guard<std::mutex> lock(engine.mutex);
+    if (!engine.running.load()) return KEEL_XR_E_NOT_RUNNING;
+    engine.pending_visible[std::string(key)] = visible != 0;
+    return KEEL_XR_OK;
+}
+
+int32_t keel_xr_scene3d_set_mode(int32_t mode) {
+    UiEngine& engine = State();
+    if (mode != KEEL_XR_SCENE3D_MODE_AUTO && mode != KEEL_XR_SCENE3D_MODE_NEVER && mode != KEEL_XR_SCENE3D_MODE_ALWAYS) {
+        return KEEL_XR_E_INVALID_ARG;
+    }
+    engine.scene3d_mode.store(mode);
+    return KEEL_XR_OK;
+}
+
 int32_t keel_xr_window_show_keyboard(const char* key, int32_t show) {
     if (key == nullptr || key[0] == '\0') return KEEL_XR_E_INVALID_ARG;
     UiEngine& engine = State();
@@ -1890,6 +2376,20 @@ int32_t keel_xr_window_save_frame_bmp(const char* key, const char* path_utf8) {
                                          [&engine, before] { return engine.dump_completed_count > before; });
     if (!done) return KEEL_XR_E_IO;
     return engine.dump_result;
+}
+
+int32_t keel_xr_ui_set_wheel_active(int32_t active, int32_t hand) {
+    UiEngine& engine = State();
+    if (!engine.running.load()) return KEEL_XR_E_NOT_RUNNING;
+    int32_t mask = 0;
+    if (active != 0) {
+        if (hand < 0) mask = 3;
+        else if (hand == 0) mask = 1;
+        else if (hand == 1) mask = 2;
+        else return KEEL_XR_E_INVALID_ARG;
+    }
+    engine.wheel_active_mask.store(mask);
+    return KEEL_XR_OK;
 }
 
 int32_t keel_xr_ui_poll_event(keel_xr_window_event* out) {

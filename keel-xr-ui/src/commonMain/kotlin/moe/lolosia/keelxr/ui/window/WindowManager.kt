@@ -380,6 +380,24 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
         return true
     }
 
+    /**
+     * 直接设置窗口位姿（坐标轴 Gizmo 拖拽 / 设置精确输入）。锁定位置时禁用；
+     * 位置变化发 [WindowEventType.POSITION_CHANGED]，局部旋转变化额外发 [WindowEventType.ROTATION_CHANGED]。
+     */
+    fun setPose(key: String, pose: WindowPose, nowMs: Long, source: WindowEventSource = WindowEventSource.USER): Boolean {
+        val entry = window(key) ?: return false
+        if (entry.locked) return false
+        if (entry.pose == pose) return false
+        val rotationChanged = entry.pose.localYawDeg != pose.localYawDeg ||
+            entry.pose.localPitchDeg != pose.localPitchDeg ||
+            entry.pose.localRollDeg != pose.localRollDeg
+        entry.pose = pose
+        pendingEffects += poseEffect(entry)
+        if (rotationChanged) emit(WindowEventType.ROTATION_CHANGED, entry, source)
+        emit(WindowEventType.POSITION_CHANGED, entry, source)
+        return true
+    }
+
     fun setDpi(key: String, dpi: Float, nowMs: Long, source: WindowEventSource = WindowEventSource.SETTINGS): Boolean {
         val entry = window(key) ?: return false
         if (entry.locked || !entry.capabilities.dpiAdjustable) return false

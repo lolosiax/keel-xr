@@ -25,6 +25,13 @@ import keelxrui.KEEL_XR_UI_EVENT_POINTER_DOWN
 import keelxrui.KEEL_XR_UI_EVENT_POINTER_MOVE
 import keelxrui.KEEL_XR_UI_EVENT_POINTER_UP
 import keelxrui.KEEL_XR_UI_EVENT_WHEEL
+import keelxrui.KEEL_XR_UI_EVENT_WHEEL_CANCEL
+import keelxrui.KEEL_XR_UI_EVENT_WHEEL_KEY
+import keelxrui.KEEL_XR_UI_EVENT_WHEEL_SELECT
+import keelxrui.KEEL_XR_UI_EVENT_WHEEL_X
+import keelxrui.KEEL_XR_SCENE3D_ABI_VERSION
+import keelxrui.KEEL_XR_SCENE3D_BILLBOARD_EYE
+import keelxrui.keel_xr_scene3d_config
 import keelxrui.keel_xr_session_config
 import keelxrui.keel_xr_window_config
 import keelxrui.keel_xr_window_event
@@ -32,11 +39,20 @@ import moe.lolosia.keel.api.Log
 import moe.lolosia.keel.api.Plugin
 import moe.lolosia.keel.api.PluginContext
 import moe.lolosia.keel.api.annotation.KeelPluginMain
+import moe.lolosia.keelxr.api.WheelDeclaration
+import moe.lolosia.keelxr.api.WheelEvent
+import moe.lolosia.keelxr.api.WheelHostMode
+import moe.lolosia.keelxr.api.WheelSector
+import moe.lolosia.keelxr.api.WheelSlot
 import moe.lolosia.keelxr.api.WindowAspect
 import moe.lolosia.keelxr.api.WindowDeclaration
+import moe.lolosia.keelxr.api.WindowEventSource
 import moe.lolosia.keelxr.api.WindowPlacementMode
 import moe.lolosia.keelxr.api.WindowSize
 import moe.lolosia.keelxr.ui.gallery.NotificationScreen
+import moe.lolosia.keelxr.ui.gizmo.GizmoCompositor
+import moe.lolosia.keelxr.ui.gizmo.GizmoController
+import moe.lolosia.keelxr.ui.gizmo.GizmoMetrics
 import moe.lolosia.keelxr.ui.gallery.WidgetGalleryScreen
 import moe.lolosia.keelxr.ui.graphics.DisplayListCodec
 import moe.lolosia.keelxr.ui.runtime.UiRuntime
@@ -48,6 +64,8 @@ import moe.lolosia.keelxr.ui.window.WindowEntry
 import moe.lolosia.keelxr.ui.window.WindowManager
 import moe.lolosia.keelxr.ui.window.WindowPointerAction
 import moe.lolosia.keelxr.ui.window.WindowPose
+import moe.lolosia.keelxr.ui.wheel.WheelDefaults
+import moe.lolosia.keelxr.ui.wheel.WheelManager
 import platform.posix.getenv
 import platform.windows.GetFileAttributesW
 
@@ -70,6 +88,7 @@ class KeelXrUiPlugin : Plugin {
     private var api: KeelXrApi? = null
     private var job: Job? = null
     private var manager: WindowManager? = null
+    private var wheel: WheelManager? = null
     private val windows: MutableMap<String, PluginWindow> = mutableMapOf()
 
     override fun onLoad(context: PluginContext) {
@@ -101,6 +120,7 @@ class KeelXrUiPlugin : Plugin {
             return
         }
         val windowManager = buildWindows(loaded)
+        val wheelManager = wheel ?: WheelManager(windowManager.theme)
         applyEffects(loaded, windowManager)
         logEvents(windowManager)
         val operate = envFlag("KEEL_XR_OPERATE", default = true)
@@ -108,10 +128,14 @@ class KeelXrUiPlugin : Plugin {
         if (operate && windowManager.activeKey == null) {
             windowManager.setActiveWindow(MAIN_KEY, 0L)
         }
+        if (operate && envFlag("KEEL_XR_AXES", default = false)) {
+            windowManager.window(MAIN_KEY)?.axesEnabled = true
+        }
         logEvents(windowManager)
         api = loaded
         manager = windowManager
-        job = ctx.scope.launch(ctx.dispatchers.io) { pump(loaded, windowManager) }
+        wheel = wheelManager
+        job = ctx.scope.launch(ctx.dispatchers.io) { pump(loaded, windowManager, wheelManager) }
         Log.info("Keel XR UI 已启动（$runtimeLabel，窗口=${windowManager.windows().joinToString { it.key }}）")
     }
 
@@ -121,6 +145,7 @@ class KeelXrUiPlugin : Plugin {
         job = null
         api = null
         manager = null
+        wheel = null
         runBlocking { runningJob?.cancelAndJoin() }
         runCatching { loaded.uiStop() }.onFailure { Log.warn("停止 UI 引擎失败：${it.message}") }
         runCatching { loaded.sessionStop() }.onFailure { Log.warn("停止 OpenVR 会话失败：${it.message}") }
@@ -179,7 +204,68 @@ class KeelXrUiPlugin : Plugin {
         for (entry in windowManager.windows()) {
             registerNativeWindow(loaded, entry, stereo)
         }
+        // 系统轮盘：系统内置右扇区（操作模式）+ 示例插件方向槽位（左=静音、上=重置视图）
+        val wheelManager = WheelManager(theme)
+        val externalWheel = envString("KEEL_XR_WHEEL_MODE", "").lowercase() in listOf("external", "ext")
+        wheelManager.updateDeclaration(
+            WheelDeclaration(
+                pluginId = PLUGIN_ID,
+                mode = if (externalWheel) WheelHostMode.EXTERNAL else WheelHostMode.SYSTEM_SLOTS,
+                slots = listOf(
+                    WheelSlot(
+                        id = "$PLUGIN_ID.mute",
+                        pluginId = PLUGIN_ID,
+                        title = "静音",
+                        sector = WheelSector.LEFT,
+                        iconId = "speaker",
+                        action = "demo.toggleMute",
+                    ),
+                    WheelSlot(
+                        id = "$PLUGIN_ID.reset",
+                        pluginId = PLUGIN_ID,
+                        title = "重置视图",
+                        sector = WheelSector.UP,
+                        iconId = "reset",
+                        action = "demo.resetView",
+                        order = 1,
+                    ),
+                    WheelSlot(
+                        id = "$PLUGIN_ID.mic",
+                        pluginId = PLUGIN_ID,
+                        title = "麦克风",
+                        sector = WheelSector.DOWN,
+                        iconId = "mic",
+                        action = "demo.toggleMic",
+                        enabled = false,
+                        order = 2,
+                    ),
+                ),
+            ),
+        )
+        wheel = wheelManager
         return windowManager
+    }
+
+    /** 轮盘展开时才注册的独立 Overlay（跟随头显，位于眼前约 0.62m；关闭即注销释放纹理）。 */
+    private fun registerWheelWindow(api: KeelXrApi, stereo: Boolean) = memScoped {
+        val config = alloc<keel_xr_window_config>()
+        config.abi_version = KEEL_XR_UI_ABI_VERSION.toUInt()
+        config.surface_width_dp = WheelDefaults.SURFACE_WIDTH_DP.toUInt()
+        config.surface_height_dp = WheelDefaults.SURFACE_HEIGHT_DP.toUInt()
+        config.card_width_dp = WheelDefaults.SURFACE_WIDTH_DP.toUInt()
+        config.card_height_dp = WheelDefaults.SURFACE_HEIGHT_DP.toUInt()
+        config.width_meters_at_dpi1 = WheelDefaults.WHEEL_WIDTH_METERS
+        config.dpi = 1f
+        config.stereo = if (stereo) 1u else 0u
+        config.world_anchor = 0u
+        config.anchor_distance_meters = WheelDefaults.WHEEL_WIDTH_METERS
+        config.anchor_lateral_meters = 0f
+        config.anchor_height_meters = 1.15f
+        config.auto_show = 1u
+        writeText(config.key, 128, WheelDefaults.WHEEL_OVERLAY_KEY)
+        writeText(config.title, 128, "轮盘")
+        val rc = api.windowRegister(config.ptr)
+        if (rc != 0) Log.warn("注册轮盘窗口失败：$rc（${api.uiLastError()}）")
     }
 
     private fun registerNativeWindow(api: KeelXrApi, entry: WindowEntry, stereo: Boolean) = memScoped {
@@ -238,10 +324,11 @@ class KeelXrUiPlugin : Plugin {
         return true
     }
 
-    private suspend fun pump(api: KeelXrApi, windowManager: WindowManager) {
+    private suspend fun pump(api: KeelXrApi, windowManager: WindowManager, wheel: WheelManager) {
         val mark = TimeSource.Monotonic.markNow()
         fun now(): Long = mark.elapsedNow().inWholeMilliseconds
         val dumpPath = envString("KEEL_XR_DUMP_FRAME", "").trim()
+        val stereo = envFlag("KEEL_XR_STEREO", default = false)
         var dumped = false
         var lastEngineError = ""
         var lastLodPollMs = -1000L
@@ -251,6 +338,17 @@ class KeelXrUiPlugin : Plugin {
         var pointerNx = -1f
         var pointerNy = -1f
         var contentPressedKey: String? = null
+        var wheelRegistered = false
+        var wheelRevision = 0
+        var wheelLastSignature = -1
+        var gizmo: GizmoController? = null
+        var gizmoWindowKey: String? = null
+        var gizmoOverlayKey: String? = null
+        var gizmoRegistered = false
+        var gizmoShown = false
+        var gizmoRevision = 0
+        var gizmoLastSignature = -1
+        var gizmoLastPose: WindowPose? = null
         try {
             while (currentCoroutineContext().isActive) {
                 memScoped {
@@ -262,19 +360,32 @@ class KeelXrUiPlugin : Plugin {
                         val wKey = key.ifEmpty { null }
                         when (type) {
                             KEEL_XR_UI_EVENT_POINTER_MOVE -> {
-                                if (wKey != pointerKey) {
-                                    if (pointerKey != null) windowManager.onPointerMove(null, -1f, -1f, nowMs)
-                                    pointerKey = wKey
-                                }
-                                pointerNx = event.x
-                                pointerNy = event.y
-                                val action = windowManager.onPointerMove(wKey, event.x, event.y, nowMs)
-                                if (wKey != null && action == WindowPointerAction.CONTENT) {
-                                    forwardPointerMove(windowManager, wKey, event.x, event.y)
+                                if (gizmo != null && wKey != null && wKey == gizmoOverlayKey) {
+                                    gizmo.onPointerMove(event.x, event.y)
+                                    contentPressedKey = null
+                                } else if (wKey == WheelDefaults.WHEEL_OVERLAY_KEY) {
+                                    wheel.onPointerMove(event.x, event.y, nowMs)
+                                } else {
+                                    if (wKey != pointerKey) {
+                                        if (pointerKey != null) windowManager.onPointerMove(null, -1f, -1f, nowMs)
+                                        pointerKey = wKey
+                                    }
+                                    pointerNx = event.x
+                                    pointerNy = event.y
+                                    val action = windowManager.onPointerMove(wKey, event.x, event.y, nowMs)
+                                    if (wKey != null && action == WindowPointerAction.CONTENT) {
+                                        forwardPointerMove(windowManager, wKey, event.x, event.y)
+                                    }
                                 }
                             }
                             KEEL_XR_UI_EVENT_POINTER_DOWN -> {
-                                if (wKey == null) {
+                                if (gizmo != null && wKey != null && wKey == gizmoOverlayKey) {
+                                    gizmo.onPointerDown(event.x, event.y, nowMs)
+                                    contentPressedKey = null
+                                } else if (wKey == WheelDefaults.WHEEL_OVERLAY_KEY) {
+                                    wheel.onPointerDown(event.x, event.y, nowMs)
+                                    contentPressedKey = null
+                                } else if (wKey == null) {
                                     windowManager.onOutsidePointerDown(nowMs)
                                     contentPressedKey = null
                                 } else {
@@ -294,7 +405,12 @@ class KeelXrUiPlugin : Plugin {
                                 }
                             }
                             KEEL_XR_UI_EVENT_POINTER_UP -> {
-                                if (wKey == null) {
+                                if (gizmo != null && wKey != null && wKey == gizmoOverlayKey) {
+                                    gizmo.onPointerUp(nowMs)
+                                    contentPressedKey = null
+                                } else if (wKey == WheelDefaults.WHEEL_OVERLAY_KEY) {
+                                    contentPressedKey = null
+                                } else if (wKey == null) {
                                     contentPressedKey = null
                                     windowManager.onOutsidePointerUp(nowMs)
                                     pointerKey = null
@@ -344,10 +460,25 @@ class KeelXrUiPlugin : Plugin {
                                     windowManager.setActiveWindow(MAIN_KEY, nowMs)
                                 }
                             }
+                            KEEL_XR_UI_EVENT_WHEEL_KEY -> {
+                                wheel.onWheelKey(event.codepoint.toInt() == 0, nowMs, windowManager.operateMode)
+                            }
+                            KEEL_XR_UI_EVENT_WHEEL_X -> {
+                                wheel.onXKey(nowMs, windowManager.operateMode)
+                            }
+                            KEEL_XR_UI_EVENT_WHEEL_CANCEL -> {
+                                wheel.cancel(nowMs)
+                            }
+                            KEEL_XR_UI_EVENT_WHEEL_SELECT -> {
+                                val sector = WheelSector.fromOrdinal(event.codepoint.toInt())
+                                if (sector != null) wheel.selectSector(sector, nowMs)
+                                else Log.warn("未知轮盘扇区序号：${event.codepoint}")
+                            }
                         }
                     }
                 }
                 val tickNow = now()
+                handleWheelEvents(wheel, windowManager, tickNow)
                 windowManager.tick(tickNow)
 
                 // LOD：≤10Hz 读取引擎测量的张角，由 WindowLodEvaluator 做迟滞/驻留判定
@@ -379,6 +510,100 @@ class KeelXrUiPlugin : Plugin {
                         pw.keyboardVisible = shouldShow
                         api.windowShowKeyboard(key, shouldShow)
                     }
+                }
+
+                // 轮盘：展开时才注册独立 Overlay 并提交帧；收起即注销释放纹理与提权
+                val wheelList = wheel.renderList(tickNow)
+                if (wheelList != null) {
+                    if (!wheelRegistered) {
+                        registerWheelWindow(api, stereo)
+                        wheelRegistered = true
+                        wheelLastSignature = -1
+                        wheelRevision = 0
+                        api.uiSetWheelActive(true, -1)
+                    }
+                    val wheelSig = wheel.visualSignature()
+                    if (wheelSig != wheelLastSignature) {
+                        wheelLastSignature = wheelSig
+                        wheelRevision += 1
+                        val bytes = DisplayListCodec.encode(wheelList)
+                        val rc = api.windowSubmit(WheelDefaults.WHEEL_OVERLAY_KEY, bytes, wheelRevision)
+                        if (rc != 0) Log.warn("提交轮盘帧失败：$rc（${api.uiLastError()}）")
+                    }
+                } else if (wheelRegistered) {
+                    wheelRegistered = false
+                    wheelLastSignature = -1
+                    api.uiSetWheelActive(false, -1)
+                    api.windowUnregister(WheelDefaults.WHEEL_OVERLAY_KEY)
+                    pointerKey = null
+                }
+
+                // 坐标轴 Gizmo（系统级 3D Surface）：仅操作态且窗口开启坐标轴时注册/渲染；
+                // 关闭坐标轴、锁定、退出操作模式或窗口关闭时注销 Overlay（AUTO 模式零常驻开销）
+                val axesEntry = windowManager.windows().firstOrNull {
+                    it.axesEnabled && it.visible && !it.locked && windowManager.operateMode
+                }
+                if (axesEntry != null) {
+                    var ctrl = gizmo
+                    if (ctrl == null || gizmoWindowKey != axesEntry.key) {
+                        val oldKey = gizmoOverlayKey
+                        if (gizmoRegistered && oldKey != null) api.scene3dUnregister(oldKey)
+                        gizmoRegistered = false
+                        gizmoShown = false
+                        gizmoRevision = 0
+                        gizmoLastSignature = -1
+                        gizmoLastPose = null
+                        ctrl = GizmoController(
+                            initialPose = axesEntry.pose,
+                            windowKey = axesEntry.key,
+                            snapEnabled = envFlag("KEEL_XR_GIZMO_SNAP", default = true),
+                        )
+                        gizmo = ctrl
+                        gizmoWindowKey = axesEntry.key
+                        gizmoOverlayKey = GizmoMetrics.overlayKey(axesEntry.key)
+                    }
+                    // 拖拽产生的位姿/旋转变化实时提交给 WindowManager（松手后事件已按 Position/RotationChanged 记录）
+                    val currentPose = ctrl.pose
+                    if (currentPose != gizmoLastPose) {
+                        gizmoLastPose = currentPose
+                        windowManager.setPose(axesEntry.key, currentPose, tickNow, WindowEventSource.USER)
+                    }
+                    val overlayKey = gizmoOverlayKey
+                    if (overlayKey != null) {
+                        if (!gizmoRegistered) {
+                            registerGizmoSurface(api, overlayKey, axesEntry.key, stereo)
+                            gizmoRegistered = true
+                        }
+                        val gizmoList = GizmoCompositor.compose(ctrl, windowManager.theme)
+                        val gizmoSig = ctrl.visualSignature()
+                        if (gizmoSig != gizmoLastSignature) {
+                            gizmoLastSignature = gizmoSig
+                            gizmoRevision += 1
+                            val bytes = DisplayListCodec.encode(gizmoList)
+                            val rc = api.scene3dSubmit(overlayKey, bytes, gizmoRevision)
+                            if (rc != 0) Log.warn("提交坐标轴帧失败：$rc（${api.uiLastError()}）")
+                            if (!gizmoShown) {
+                                api.scene3dSetVisible(overlayKey, true)
+                                gizmoShown = true
+                            }
+                        }
+                    }
+                    val ticks = ctrl.takeHapticTicks()
+                    if (ticks > 0) Log.info("坐标轴触觉 tick ×$ticks handle=${ctrl.activeHandle}")
+                } else if (gizmo != null) {
+                    val oldKey = gizmoOverlayKey
+                    if (gizmoRegistered && oldKey != null) api.scene3dUnregister(oldKey)
+                    gizmo.deactivate()
+                    Log.info("坐标轴已关闭（${gizmoWindowKey ?: "-"}）")
+                    gizmo = null
+                    gizmoWindowKey = null
+                    gizmoOverlayKey = null
+                    gizmoRegistered = false
+                    gizmoShown = false
+                    gizmoRevision = 0
+                    gizmoLastSignature = -1
+                    gizmoLastPose = null
+                    pointerKey = null
                 }
 
                 // 合成并提交每个窗口的 DisplayList
@@ -442,17 +667,19 @@ class KeelXrUiPlugin : Plugin {
                     if (rc != 0) Log.warn("设置窗口几何失败（${effect.windowKey}）：$rc")
                 }
                 is WindowEffect.Pose -> {
+                    val pose = effect.pose
                     if (effect.placement == WindowPlacementMode.FOLLOW_HEAD) {
                         api.windowSetPlacement(effect.windowKey, true, effect.follow.distance)
                     } else {
                         api.windowSetPolarPose(
                             effect.windowKey,
-                            effect.pose.azimuthDeg,
-                            effect.pose.radiusMeters,
-                            effect.pose.heightMeters,
+                            pose.azimuthDeg,
+                            pose.radiusMeters,
+                            pose.heightMeters,
                         )
                         api.windowSetPlacement(effect.windowKey, false, effect.follow.distance)
                     }
+                    api.windowSetRotation(effect.windowKey, pose.localYawDeg, pose.localPitchDeg, pose.localRollDeg)
                 }
                 is WindowEffect.Lod -> {
                     api.windowSetLod(effect.windowKey, effect.scale)
@@ -463,6 +690,63 @@ class KeelXrUiPlugin : Plugin {
                     windows.remove(effect.windowKey)
                 }
                 is WindowEffect.Visibility -> api.windowSetVisible(effect.windowKey, effect.visible)
+            }
+        }
+    }
+
+    /** 注册坐标轴的 3D Surface（billboard 贴窗锚点，收指针；先隐藏，首帧提交后再显示）。 */
+    private fun registerGizmoSurface(api: KeelXrApi, overlayKey: String, anchorWindow: String, stereo: Boolean) = memScoped {
+        val config = alloc<keel_xr_scene3d_config>()
+        config.abi_version = KEEL_XR_SCENE3D_ABI_VERSION.toUInt()
+        config.surface_width_dp = GizmoMetrics.SURFACE_SIZE_DP.toUInt()
+        config.surface_height_dp = GizmoMetrics.SURFACE_SIZE_DP.toUInt()
+        config.width_meters = GizmoMetrics.SURFACE_WIDTH_METERS
+        config.billboard = KEEL_XR_SCENE3D_BILLBOARD_EYE.toUInt()
+        config.anchor_x = 0f
+        config.anchor_y = 1.15f
+        config.anchor_z = -1.6f
+        config.anchor_offset_meters = GizmoMetrics.ANCHOR_OFFSET_METERS
+        config.receives_pointer = 1u
+        config.stereo = if (stereo) 1u else 0u
+        config.visible = 0u
+        writeText(config.anchor_window, 128, anchorWindow)
+        writeText(config.key, 128, overlayKey)
+        writeText(config.title, 128, "坐标轴")
+        val rc = api.scene3dRegister(config.ptr)
+        if (rc != 0) Log.warn("注册 3D Surface 失败（$overlayKey）：$rc（${api.uiLastError()}）")
+    }
+
+    /** 消费轮盘事件：记录日志；系统右扇区（window.operate.toggle）进入/退出操作模式，示例槽位打日志。 */
+    private fun handleWheelEvents(wheel: WheelManager, windowManager: WindowManager, nowMs: Long) {
+        val ticks = wheel.takeHapticTicks()
+        if (ticks > 0) Log.info("轮盘触觉 tick ×$ticks")
+        for (event in wheel.drainEvents()) {
+            when (event) {
+                is WheelEvent.Opened -> Log.info("轮盘展开（${event.pluginId}）")
+                is WheelEvent.Closed -> Log.info("轮盘收起（reason=${event.reason}）")
+                is WheelEvent.Hover -> Log.info("轮盘悬停 slot=${event.slotId ?: "-"} plugin=${event.pluginId}")
+                is WheelEvent.Cancel -> Log.info("轮盘取消（${event.pluginId}）")
+                is WheelEvent.DeclarationUpdated -> Log.info("轮盘声明更新（${event.pluginId}）")
+                is WheelEvent.OperateToggle -> {
+                    Log.info("轮盘操作模式切换请求 enter=${event.enter}（${event.pluginId}）")
+                    windowManager.setOperateMode(event.enter, nowMs)
+                    if (event.enter && windowManager.activeKey == null) windowManager.setActiveWindow(MAIN_KEY, nowMs)
+                }
+                is WheelEvent.SlotSelected -> {
+                    Log.info(
+                        "轮盘选择 slot=${event.slotId} action=${event.action} payload=${event.payload} plugin=${event.pluginId}",
+                    )
+                    when {
+                        event.action == WheelDefaults.OPERATE_ACTION && event.slotId == WheelDefaults.OPERATE_SLOT_ID -> {
+                            val next = !windowManager.operateMode
+                            windowManager.setOperateMode(next, nowMs)
+                            if (next && windowManager.activeKey == null) {
+                                windowManager.setActiveWindow(MAIN_KEY, nowMs)
+                            }
+                        }
+                        event.action.startsWith("demo.") -> Log.info("演示轮盘行为：${event.action}")
+                    }
+                }
             }
         }
     }
@@ -559,5 +843,6 @@ class KeelXrUiPlugin : Plugin {
     companion object {
         private const val MAIN_KEY = "keel-xr.ui.gallery"
         private const val NOTES_KEY = "keel-xr.ui.notes"
+        private const val PLUGIN_ID = "keel-plugin-xr-ui"
     }
 }

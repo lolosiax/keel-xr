@@ -1,6 +1,7 @@
 package moe.lolosia.keelxr.plugin
 
 import kotlinx.cinterop.*
+import keelxrui.keel_xr_scene3d_config
 import keelxrui.keel_xr_session_config
 import keelxrui.keel_xr_window_config
 import keelxrui.keel_xr_window_event
@@ -58,6 +59,22 @@ class KeelXrApi private constructor(private val module: HMODULE) {
         GetProcAddress(module, "keel_xr_window_measure")?.reinterpret()
     private val windowSaveFrameFn: CPointer<CFunction<(CPointer<ByteVar>?, CPointer<ByteVar>?) -> Int>>? =
         GetProcAddress(module, "keel_xr_window_save_frame_bmp")?.reinterpret()
+    private val uiSetWheelActiveFn: CPointer<CFunction<(Int, Int) -> Int>>? =
+        GetProcAddress(module, "keel_xr_ui_set_wheel_active")?.reinterpret()
+    private val windowSetRotationFn: CPointer<CFunction<(CPointer<ByteVar>?, Float, Float, Float) -> Int>>? =
+        GetProcAddress(module, "keel_xr_window_set_rotation")?.reinterpret()
+    private val scene3dRegisterFn: CPointer<CFunction<(CPointer<keel_xr_scene3d_config>?) -> Int>>? =
+        GetProcAddress(module, "keel_xr_scene3d_register")?.reinterpret()
+    private val scene3dUnregisterFn: CPointer<CFunction<(CPointer<ByteVar>?) -> Int>>? =
+        GetProcAddress(module, "keel_xr_scene3d_unregister")?.reinterpret()
+    private val scene3dSubmitFn: CPointer<CFunction<(CPointer<ByteVar>?, CPointer<UByteVar>?, UInt, UInt) -> Int>>? =
+        GetProcAddress(module, "keel_xr_scene3d_submit")?.reinterpret()
+    private val scene3dSetAnchorFn: CPointer<CFunction<(CPointer<ByteVar>?, UInt, Float, Float, Float, CPointer<ByteVar>?, Float) -> Int>>? =
+        GetProcAddress(module, "keel_xr_scene3d_set_anchor")?.reinterpret()
+    private val scene3dSetVisibleFn: CPointer<CFunction<(CPointer<ByteVar>?, Int) -> Int>>? =
+        GetProcAddress(module, "keel_xr_scene3d_set_visible")?.reinterpret()
+    private val scene3dSetModeFn: CPointer<CFunction<(Int) -> Int>>? =
+        GetProcAddress(module, "keel_xr_scene3d_set_mode")?.reinterpret()
 
     private val missing: Boolean =
         sessionStartFn == null || sessionStopFn == null || sessionIsRunningFn == null || sessionLastErrorFn == null ||
@@ -65,7 +82,10 @@ class KeelXrApi private constructor(private val module: HMODULE) {
             windowRegisterFn == null || windowUnregisterFn == null || windowSubmitFn == null ||
             windowSetGeometryFn == null || windowSetLodFn == null || windowSetPolarPoseFn == null ||
             windowSetPlacementFn == null || windowSetVisibleFn == null || windowShowKeyboardFn == null ||
-            windowMeasureFn == null || windowSaveFrameFn == null
+            windowMeasureFn == null || windowSaveFrameFn == null || uiSetWheelActiveFn == null ||
+            windowSetRotationFn == null || scene3dRegisterFn == null || scene3dUnregisterFn == null ||
+            scene3dSubmitFn == null || scene3dSetAnchorFn == null || scene3dSetVisibleFn == null ||
+            scene3dSetModeFn == null
 
     fun sessionStart(config: CPointer<keel_xr_session_config>): Int = sessionStartFn?.invoke(config) ?: -1
     fun sessionStop(): Int = sessionStopFn?.invoke() ?: -1
@@ -145,6 +165,47 @@ class KeelXrApi private constructor(private val module: HMODULE) {
             windowSaveFrameFn?.invoke(keyPtr, pathPtr) ?: -1
         }
     }
+
+    /** 轮盘展开/收起时按手提权对应 action set 优先级（hand: -1 双手 / 0 左 / 1 右）。 */
+    fun uiSetWheelActive(active: Boolean, hand: Int = -1): Int =
+        uiSetWheelActiveFn?.invoke(if (active) 1 else 0, hand) ?: -1
+
+    fun windowSetRotation(key: String, yawDeg: Float, pitchDeg: Float, rollDeg: Float): Int =
+        withCString(key) { keyPtr ->
+            windowSetRotationFn?.invoke(keyPtr, yawDeg, pitchDeg, rollDeg) ?: -1
+        }
+
+    fun scene3dRegister(config: CPointer<keel_xr_scene3d_config>): Int = scene3dRegisterFn?.invoke(config) ?: -1
+
+    fun scene3dUnregister(key: String): Int = withCString(key) { keyPtr ->
+        scene3dUnregisterFn?.invoke(keyPtr) ?: -1
+    }
+
+    fun scene3dSubmit(key: String, bytes: ByteArray, revision: Int): Int = bytes.usePinned { pinned ->
+        withCString(key) { keyPtr ->
+            scene3dSubmitFn?.invoke(keyPtr, pinned.addressOf(0).reinterpret(), bytes.size.toUInt(), revision.toUInt()) ?: -1
+        }
+    }
+
+    fun scene3dSetAnchor(
+        key: String,
+        billboard: Int,
+        anchorX: Float,
+        anchorY: Float,
+        anchorZ: Float,
+        anchorWindow: String,
+        offsetMeters: Float,
+    ): Int = withCString(key) { keyPtr ->
+        withCString(anchorWindow) { windowPtr ->
+            scene3dSetAnchorFn?.invoke(keyPtr, billboard.toUInt(), anchorX, anchorY, anchorZ, windowPtr, offsetMeters) ?: -1
+        }
+    }
+
+    fun scene3dSetVisible(key: String, visible: Boolean): Int = withCString(key) { keyPtr ->
+        scene3dSetVisibleFn?.invoke(keyPtr, if (visible) 1 else 0) ?: -1
+    }
+
+    fun scene3dSetMode(mode: Int): Int = scene3dSetModeFn?.invoke(mode) ?: -1
 
     fun close() {
         FreeLibrary(module)
