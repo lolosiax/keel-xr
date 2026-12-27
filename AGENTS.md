@@ -10,9 +10,9 @@
   - OpenVR/SteamVR 只是首个 runtime backend（`keel-xr-openvr`）；后续 OpenXR/PICO/JVM 预览/mock 只新增「显示列表 + 输入事件」后端，不再造 RmlUi/Win32/Compose Desktop/WebView2 等第二套 UI 写法。
   - `keel-xr-openvr` 只做底层适配：OpenVR Overlay/位姿/输入事件/action 优先级、D3D11 + Direct2D/DirectWrite 执行 DisplayList、Mipmap、屏幕捕获/系统输入适配；**不写控件树/布局/焦点/滚动/IME 状态机**。
 - 与 `keel` 关系：
-  - 现有 `keel:keel-ui`（`@UiApi`/`UiPage`/CBOR RPC/`KeelUiClient`/`UiRpcRouter`）与 `keel-ui-ksp` 是既有 UI 契约/传输运行时，拟迁入本仓库；迁入时**保持 artifact 坐标（`moe.lolosia.keel:keel-ui`、`keel-ui-ksp`）、包名、版本与 API 兼容**，不做顺带重命名。
+  - 既有 `keel-ui`（`@UiApi`/`UiPage`/CBOR RPC/`KeelUiClient`/`UiRpcRouter`）、`keel-ui-ksp` 与通用 `keel-plugin-webview`（WebView2 壳插件）已从 `keel` 迁入本仓库；**保持 artifact 坐标（`moe.lolosia.keel:keel-ui`、`moe.lolosia.keel.toolchain:keel-ui-ksp`、`moe.lolosia.keel.plugins:keel-plugin-webview`）、包名、版本与 API 兼容**，不做顺带重命名；`keel` 侧改为从 Maven/Maven Local 消费这些工件。
   - 新 UI 核心使用独立名称 `keel-xr-ui`，避免与既有 `keel-ui`（RPC/契约运行时）冲突；两者长期保持兼容，页面/ViewModel 不重复实现两套。
-  - `keel-plugin-webview`、`keel-template-ui` 等宿主/插件模板留在 `keel` 仓库；它们消费 `keel-ui` 工件，不把宿主逻辑搬进本仓库。
+  - `keel-template-ui` 等插件模板留在 `keel` 仓库；它消费本仓库发布的 `keel-ui` / `keel-ui-ksp` / `keel-plugin-webview` 工件，不把模板迁入本仓库。
 - 与 `keel-vrc` 关系：`vrc-panel` / `vrc-translate` 等插件通过 `*-api`/Maven 工件消费本仓库；`vrc-panel` 负责业务面板与行为，通用窗口/渲染能力逐步迁到 `keel-xr-openvr`，同一进程只能有一个 OpenVR 初始化者。开发调试用 `ovr-mock-plugin` 也归属本仓库；`keel-vrc` 的 `keelPrepareRun` 通过 sibling `../keel-xr` 构建并加载它，不进入发行包。
 
 ## 1. 模块与命名
@@ -20,8 +20,9 @@
 - `keel-xr-api/`：公共悬浮窗口/变换/输入模式/事件/参考物契约（KMP commonMain，纯 Kotlin，不依赖 OpenVR/Compose/Keel）；由 vrc-panel 通用 surface 描述与事件抽象而来，`wireName`/`cValue` 保持兼容；后续含双目渲染策略（Mono/Stereo）与背景采样 Provider 契约（`BackdropCapabilities`/`BackdropFrame`/状态事件）。
 - `keel-xr-openvr/`：OpenVR 底层适配基础（C++17 + C ABI）：动态加载 `openvr_api.dll`、Overlay 会话/原生上下文、`ShowDashboard`、触觉、按手受限 Action Set 优先级（`action_priority.h`）；不包含 RmlUi/业务面板/控件逻辑，渲染器与输入泵后续在此之上铺设（渲染须从第一版预留双目 SBS 与背景采样适配，默认单目关闭）。
 - `ovr-mock-plugin/`：开发调试用 OpenVR 运行时模拟器与测试引擎（mock `openvr_api.dll` + 3D 代理场景预览 + 键鼠虚拟手柄 + 本地 HTTP 调试接口），仅开发启动加载，不进入发行产物；`native/` 为 MSVC C++17 mock DLL，`keel-plugin-ovr-mock/` 为 Keel 调试插件；HTTP 接口支持截图、Overlay 鼠标注入、相机/Overlay/手柄位姿、Action 注入，详见 [doc/ovr-mock-test-engine.md](doc/ovr-mock-test-engine.md)。
-- `keel-ui/`：从 `keel` 迁入的既有 UI 运行时，坐标与包名不变。
-- `keel-ui-ksp/`：从 `keel` 迁入的既有 `@UiApi` KSP。
+- `keel-ui/`：从 `keel` 迁入的既有 UI 运行时（协议/RPC/WebView 桥，纯 Kotlin，不依赖 Compose），坐标与包名不变。
+- `keel-ui-ksp/`：从 `keel` 迁入的既有 `@UiApi` KSP 生成器（JVM 工具链 21）。
+- `keel-plugin-webview/`：从 `keel` 迁入的通用 WebView2 壳插件（mingwX64 插件 + `native/` C++ WebView2 外壳）；WebView2 SDK 通过 `tools/thirdparty/manifest.json` 的 `webview2` 条目拉取，不 vendor 头文件/二进制入库。
 - `keel-xr-ui/`：新的声明式 UI 核心（纯 Kotlin commonMain：Theme 预设与种子派生、约束布局、基础控件、交互状态机、`DisplayList` 指令集与 `KXDL` 二进制编码、`UiLint`、示例 `gallery/WidgetGalleryScreen`）。
 - `keel-xr-ui-preview/`：JVM 预览/校验工具（Java2D 执行 DisplayList，导出多尺寸×多主题接触表、交互态图与 lint；不进插件发行包）。
 - `keel-plugin-xr-ui/`：Keel 演示插件（mingwX64）：动态加载 `keel_xr_openvr.dll`、优先 SteamVR/回退 ovr-mock、轮询输入事件驱动画廊页面并按 revision 提交 DisplayList。

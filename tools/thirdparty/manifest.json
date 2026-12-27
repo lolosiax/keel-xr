@@ -12,6 +12,22 @@
       "license": "BSD-3-Clause",
       "licenseFiles": ["tools/thirdparty/licenses/openvr/LICENSE"],
       "usedBy": "ovr-mock-plugin/native（mock openvr_api.dll 复用 OpenVR 2.18.4 头文件）"
+    },
+    "webview2": {
+      "version": "1.0.3179.45",
+      "kind": "zip",
+      "url": "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/1.0.3179.45/microsoft.web.webview2.1.0.3179.45.nupkg",
+      "sha256": "70bd381c5d67f97a6a80294001cde125ab5b24b6d36098ad901d8e15efd752d0",
+      "size": 8800595,
+      "license": "BSD-3-Clause",
+      "licenseFiles": ["tools/thirdparty/licenses/webview2/LICENSE"],
+      "usedBy": "keel-plugin-webview/native（WebView2 外壳 DLL：头文件 + x64 WebView2Loader）",
+      "entries": {
+        "build/native/include/WebView2.h": "WebView2.h",
+        "build/native/include/WebView2EnvironmentOptions.h": "WebView2EnvironmentOptions.h",
+        "build/native/x64/WebView2Loader.dll": "WebView2Loader.dll",
+        "build/native/x64/WebView2Loader.dll.lib": "WebView2Loader.dll.lib"
+      }
     }
   }
 }

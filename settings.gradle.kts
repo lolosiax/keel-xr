@@ -35,6 +35,20 @@ dependencyResolutionManagement {
 
 rootProject.name = "keel-xr"
 
+// 从 keel 迁入的公共 UI 运行时 / KSP 生成器 / WebView2 壳插件（保持原 artifact 坐标与包名）
+include(":keel-ui")
+include(":keel-ui-ksp")
+include(":keel-plugin-webview")
+include(":keel-plugin-webview:native")
+
+// WebView2 壳插件仅支持 Windows（expect/actual 只有 mingwX64），关闭 keel 插件的标准目标自动创建，
+// 由模块脚本在 kotlin { mingwX64 { ... } } 里自行声明。
+gradle.beforeProject {
+    if (name == "keel-plugin-webview") {
+        extensions.extraProperties["keel.standardTargets"] = "false"
+    }
+}
+
 // 公共 UI / XR 契约（纯 Kotlin，可被插件与 UI/运行时模块共同依赖）
 include(":keel-xr-api")
 
