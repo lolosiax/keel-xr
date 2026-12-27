@@ -212,9 +212,9 @@ class UiWidgetEnhancementTest {
         val rightW = UiTextMetrics.lineWidth("RIGHT", fontSize, 400)
         assertEquals(rightBox.x + rightBox.width - rightW, rightText.x, 0.6f)
 
-        // KXDL 往返保留扩展文本（monospace），版本仍为 1
+        // KXDL 往返保留扩展文本（monospace）；当前写出 v2 编码（含图片资源表）
         val encoded = DisplayListCodec.encode(list)
-        assertEquals(1, encoded[4].toInt() and 0xFF)
+        assertEquals(2, encoded[4].toInt() and 0xFF)
         assertEquals(list, DisplayListCodec.decode(encoded))
     }
 

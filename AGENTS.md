@@ -23,7 +23,7 @@
 - `keel-ui/`：从 `keel` 迁入的既有 UI 运行时（协议/RPC/WebView 桥，纯 Kotlin，不依赖 Compose），坐标与包名不变。
 - `keel-ui-ksp/`：从 `keel` 迁入的既有 `@UiApi` KSP 生成器（JVM 工具链 21）。
 - `keel-plugin-webview/`：从 `keel` 迁入的通用 WebView2 壳插件（mingwX64 插件 + `native/` C++ WebView2 外壳）；WebView2 SDK 通过 `tools/thirdparty/manifest.json` 的 `webview2` 条目拉取，不 vendor 头文件/二进制入库。
-- `keel-xr-ui/`：新的声明式 UI 核心（纯 Kotlin commonMain：Theme 预设与种子派生、约束布局/对齐/Arrangement/weight、基础控件与增强控件 `Icon`/`Tabs`/`SegmentedControl`/`NavigationRail`/`Rating`/`Spinner`/`Snackbar`/`AlertDialog`、`Modifier.clickable`、交互状态机与 `UiNavigator`、`DisplayList` 指令集与 `KXDL` 二进制编码（v1 兼容，op 7 等宽文本）、`UiLint`、`window/` 窗口管理/持久化与 `wheel/`/`gizmo/`、示例 `gallery/WidgetGalleryScreen` 与 `gallery/ComponentGalleryScreen`）。
+- `keel-xr-ui/`：新的声明式 UI 核心（纯 Kotlin commonMain：Theme 预设与种子派生、约束布局/对齐/Arrangement/weight、基础控件与增强控件 `Image`/`Icon`/`Tabs`/`SegmentedControl`/`NavigationRail`/`Rating`/`Spinner`/`Snackbar`/`AlertDialog`、`Modifier.clickable`、交互状态机与 `UiNavigator`、`DisplayList` 指令集与 `KXDL` 二进制编码（v1 兼容，v2 图片资源表与 op 8 图片指令，op 7 等宽文本）、`UiLint`、`window/` 窗口管理/持久化与 `wheel/`/`gizmo/`、示例 `gallery/WidgetGalleryScreen` 与 `gallery/ComponentGalleryScreen`）。图片节点统一复用上游 `moe.lolosia.keel:keel-image` 解码（PNG/JPEG/WebP/GIF、EXIF/缩放），结果按 RGBA8 进入 DisplayList 资源表。
 - `keel-xr-ui-preview/`：JVM 预览/校验工具（Java2D 执行 DisplayList，导出多尺寸×多主题接触表、交互态图、控件示例与 lint；不进插件发行包）。
 - `keel-xr-openvr/`：OpenVR 适配层与 C ABI（多窗口 Overlay、轮盘/3D Surface、`ui_engine.cpp` D3D11 + Direct2D/DirectWrite 执行 KXDL，含 op 7 等宽文本）。
 - `keel-plugin-xr-ui/`：Keel 宿主插件（mingwX64）：动态加载 `keel_xr_openvr.dll`、显式 `KEEL_XR_RUNTIME=vr|mock`、轮询输入事件驱动页面并按 revision 提交 DisplayList；提供 `@PublicApi` 宿主桥接（外部窗口/轮盘/场景/设置/查询与控制），外部窗口用 `keel-xr-ui/window/` 的 `WindowPersistedState`/`WindowStatePersistence` 恢复与保存。
@@ -37,7 +37,7 @@
 ## 2. 版本与依赖
 
 - 版本来源与 `keel` 对齐；迁入的 `keel-ui` / `keel-ui-ksp` 继续跟随 `keelVersion`，其它模块可独立版本但需在 catalog 统一登记。
-- 禁止在子模块写死依赖版本；新增依赖先改 catalog。
+- 禁止在子模块写死依赖版本；新增依赖先改 catalog。`keel-xr-ui` 的图片解码依赖 catalog 的 `keel-image`（`moe.lolosia.keel:keel-image`，由上游 keel 发布，自带静态链接的 PNG/JPEG/WebP 编解码与纯 Kotlin GIF，不把第三方源码/二进制复制进本仓库）。
 - **第三方依赖遵循 keel 规范**：上游源码、单头文件、预编译二进制一律不入库；统一登记到 `tools/thirdparty/manifest.json`（version/url/sha256/size/license/licenseFiles），由 `tools/thirdparty/fetch.ps1` 拉到 `.gitignore` 的 `.cache/thirdparty/<lib>/<version>/`，许可证文本放 `tools/thirdparty/licenses/`，根 `THIRD-PARTY-NOTICES.md` 逐项登记；CMake/Gradle 只读缓存。
 - 许可门禁：MIT/BSD/ISC/Zlib/BSL/Apache-2.0/Public Domain/FTL 允许；LGPL 仅动态并附源码地址与可替换说明；GPL/AGPL/未知/无许可默认拒绝；最终产物带 `licenses/` 与通知。
 - 参考工程 `keel` 的 `AGENTS.md`、`doc/abi-design.md`、`doc/thirdparty-licensing.md`；项目级/模块级 AGENTS 只能收紧，不能放宽 keel 规则（尤其禁止「随包第三方源码」「从别的工程拷贝头文件」）。

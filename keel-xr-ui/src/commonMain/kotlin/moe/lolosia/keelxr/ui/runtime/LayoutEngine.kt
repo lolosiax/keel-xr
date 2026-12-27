@@ -126,6 +126,7 @@ object LayoutEngine {
                     height = resolveHeight(m, size, constraints)
                 }
             }
+            is UiNode.Image -> measureImage(node, constraints, runtime)
             is UiNode.Tabs -> measureTabs(node, constraints, theme)
             is UiNode.SegmentedControl -> measureSegmentedControl(node, constraints, theme)
             is UiNode.NavigationRail -> measureNavigationRail(node, constraints, theme)
@@ -134,6 +135,40 @@ object LayoutEngine {
             is UiNode.Snackbar -> measureSnackbar(node, constraints, theme)
             is UiNode.AlertDialog -> measureAlertDialog(node, constraints, theme)
         }
+    }
+
+    private fun measureImage(node: UiNode.Image, constraints: LayoutConstraints, runtime: UiRuntime): LayoutBox {
+        val m = node.modifier
+        val intrinsic = runtime.imageCache.probe(node.source)
+        val aspect: Float? = intrinsic?.let { pair ->
+            val value = pair.second.toFloat() / max(1, pair.first)
+            value.takeIf { it.isFinite() && it > 0f }
+        }
+        var natW = intrinsic?.first?.toFloat() ?: 64f
+        var natH = intrinsic?.second?.toFloat() ?: 64f
+        val maxNat = max(natW, natH)
+        if (maxNat > 256f) {
+            val scale = 256f / maxNat
+            natW *= scale
+            natH *= scale
+        }
+        val fixedW = m.widthDp
+        val fixedH = m.heightDp
+        val box = LayoutBox(node)
+        box.width = when {
+            fixedW != null -> resolveWidth(m, fixedW, constraints)
+            m.fillMaxWidth -> constraints.maxWidth
+            fixedH != null && aspect != null -> resolveWidth(m, fixedH / aspect, constraints)
+            else -> resolveWidth(m, natW, constraints)
+        }
+        val wrapHeight = when {
+            fixedH != null -> fixedH
+            (fixedW != null || m.fillMaxWidth) && aspect != null -> box.width * aspect
+            m.fillMaxHeight && !unbounded(constraints.maxHeight) -> constraints.maxHeight
+            else -> natH
+        }
+        box.height = resolveHeight(m, wrapHeight, constraints)
+        return box
     }
 
     private fun resolveWidth(modifier: Modifier, wrapWidth: Float, constraints: LayoutConstraints): Float {

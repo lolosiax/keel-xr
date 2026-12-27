@@ -6,4 +6,6 @@ data class DisplayList(
     val height: Float,
     val backgroundColor: UiColor,
     val commands: List<DrawCommand>,
+    /** 指令引用到的图片资源（按 id 去重）；无图片时为空映射。 */
+    val images: Map<String, ImageResource> = emptyMap(),
 )

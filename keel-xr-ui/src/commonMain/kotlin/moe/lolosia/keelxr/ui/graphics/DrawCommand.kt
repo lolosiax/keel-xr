@@ -1,5 +1,7 @@
 package moe.lolosia.keelxr.ui.graphics
 
+import moe.lolosia.keelxr.ui.runtime.ImageFit
+
 /** DisplayList 的扁平绘制指令（与具体后端无关，逻辑像素坐标）。 */
 sealed interface DrawCommand {
 
@@ -57,4 +59,19 @@ sealed interface DrawCommand {
     ) : DrawCommand
 
     data object PopClip : DrawCommand
+
+    /**
+     * 绘制图片：像素来自 [DisplayList.images] 中 id 为 [imageId] 的 [ImageResource]。
+     * 渲染后端缺失该资源时跳过本条指令；[fit] 决定等比裁剪/留白/拉伸。
+     */
+    data class Image(
+        val x: Float,
+        val y: Float,
+        val width: Float,
+        val height: Float,
+        val imageId: String,
+        val fit: ImageFit = ImageFit.Cover,
+        val cornerRadius: Float = 0f,
+        val opacity: Float = 1f,
+    ) : DrawCommand
 }

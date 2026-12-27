@@ -5,6 +5,7 @@ import moe.lolosia.keelxr.ui.runtime.ChoiceItem
 import moe.lolosia.keelxr.ui.runtime.ContentAlignment
 import moe.lolosia.keelxr.ui.runtime.HorizontalAlignment
 import moe.lolosia.keelxr.ui.runtime.HorizontalArrangement
+import moe.lolosia.keelxr.ui.runtime.ImageFit
 import moe.lolosia.keelxr.ui.runtime.KeyboardType
 import moe.lolosia.keelxr.ui.runtime.Modifier
 import moe.lolosia.keelxr.ui.runtime.TextAlign
@@ -45,6 +46,7 @@ class ComponentGalleryScreen : UiScreen {
                     )
                     column(modifier = Modifier().weight(1f), spacing = MicaStyle.space16) {
                         textLayoutCard(runtime)
+                        imageCard(runtime)
                         inputCard(runtime)
                         navigationCard(runtime, navigator)
                         actionsCard(runtime)
@@ -72,6 +74,48 @@ class ComponentGalleryScreen : UiScreen {
                     runtime.state.setFlag("comp.dialog", false)
                     runtime.invalidate()
                 },
+            )
+        }
+    }
+
+    private fun UiScope.imageCard(runtime: UiRuntime) {
+        val colors = runtime.theme.colors
+        card(modifier = Modifier().fillMaxWidth()) {
+            text("图片与裁剪", fontSize = MicaStyle.fontSizeTitle, weight = MicaStyle.weightSemiBold)
+            flowRow(
+                modifier = Modifier().fillMaxWidth(),
+                spacing = MicaStyle.space16,
+                runSpacing = MicaStyle.space8,
+            ) {
+                imageBase64(
+                    base64 = demoImageBase64,
+                    modifier = Modifier().width(64f).height(64f),
+                    contentScale = ImageFit.Cover,
+                    cornerRadius = MicaStyle.radiusControl,
+                )
+                imageBase64(
+                    base64 = demoImageBase64,
+                    modifier = Modifier().width(96f).height(64f).background(colors.surfaceAlt, MicaStyle.radiusControl),
+                    contentScale = ImageFit.Contain,
+                    cornerRadius = 8f,
+                )
+                imageBase64(
+                    base64 = "invalid-image-data",
+                    modifier = Modifier().width(64f).height(64f),
+                    contentScale = ImageFit.Cover,
+                    cornerRadius = MicaStyle.radiusControl,
+                    placeholderBackground = colors.surfaceAlt,
+                )
+            }
+            text(
+                "Base64 / 字节 / data URI 统一由 keel-image 解码（PNG/JPEG/WebP/GIF）",
+                fontSize = MicaStyle.fontSizeCaption,
+                color = colors.textSecondary,
+            )
+            text(
+                "Cover 裁剪 · Contain 留白 · 解码失败回退占位图标",
+                fontSize = MicaStyle.fontSizeCaption,
+                color = colors.textSecondary,
             )
         }
     }
@@ -484,7 +528,7 @@ class ComponentGalleryScreen : UiScreen {
         val names = listOf(
             "nav", "home", "log", "copy", "settings", "download", "star", "check",
             "close", "refresh", "link", "warning", "info", "eye", "eyeOff", "search",
-            "add", "delete", "edit", "upload", "user", "globe", "volume", "mic", "bell", "lock",
+            "add", "delete", "edit", "upload", "user", "globe", "volume", "mic", "bell", "lock", "image",
         )
         card(modifier = Modifier().fillMaxWidth()) {
             text("矢量图标库", fontSize = MicaStyle.fontSizeTitle, weight = MicaStyle.weightSemiBold)
@@ -507,4 +551,25 @@ class ComponentGalleryScreen : UiScreen {
             )
         }
     }
+
+    /** 32x32 蓝紫圆形演示图（PNG，仅用于预览接触表与解码自检）。 */
+    private val demoImageBase64 = """
+        iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAEeklEQVR42u3XP+veZBQGYL+iQ4cOHQodHDp0KLyGGAhpiIQQAjHE
+        QAghEkIIvAoOTpa21BYVq6j4BxU/gpP74/UJ+vpra106nPXh4jzDue+3/vo7hP9z3noDeNkH7t199voAd04/hrunH8K7p+/De6fv
+        Qnr6Ntw7PQvvn74J1enr0Jy+Ch+cvgwfnp6+esDt6KdwJwKIACKACCACiAAigAggAogAoqdhjJ68GsCt+JfwTvxzuB0DxAAxQAwQ
+        A8QAMUAMEAPEADFADBA/CXP8RfgofvzigJvJr+FWApAAJAAJQAKQACQACUACkAAkAAlAApAAJAAJQPI4bMmjqwNupL+FmylACpAC
+        pAApQAqQAqQAKUAKkAKkAClACpACpAApQAqQPgpH+vCKgAwgA8gAMoAMIAPIADKADCADyAAygAwgA8gAMoAMIAPIADKA7AqA6/nv
+        4UYOkAPkADlADpAD5AA5QA6QA+QAOUAOkAPkADlADpAD5AA5QP4wfJw/uAy4VvwRrhcABUABUAAUAAVAAVAAFAAFQAFQABQABUAB
+        UAAUAAVAAVAAFAAFQPEgfFrcvwAoAUqAEqAEKAFKgBKgBCgBSoASoAQoAUqAEqAEKAFKgBKgBCgBSoASoAQoLwEqgAqgAqgAKoAK
+        oAKoACqACqACqAAqgAqgAqgAKoAKoAKoACqACqACqACqS4AaoAaoAWqAGqAGqAFqgBqgBqgBaoAaoAaoAWqAGqAGqAFqgBqgBqgB
+        aoD6EqABaAAagAagAWgAGoAGoAFoABqABqABaAAagAagAWgAGoAGoAFoABqABqB5DuDt9s9wrQVoAVqAFqAFaAFagBagBWgBWoAW
+        oAVoAVqAFqAFaAFagBagBWgBWoAWoL0fPms/f84GOoAOoAPoADqADqAD6AA6gA6gA+gAOoAOoAPoADqADqAD6AA6gA6gA+gAuktf
+        0AP0AD1AD9AD9AA9QA/QA/QAPUAP0AP0AD1AD9AD9AA9QA/QA/QAPUAP0F8CDAADwAAwAAwAA8AAMAAMAAPAADAADAADwAAwAAwA
+        A8AAMAAMAAPAADAADJcAI8AIMAKMACPACDACjAAjwAgwAowAI8AIMAKMACPACDACjAAjwAgwAowA4yXABDABTAATwAQwAUwAE8AE
+        MAFMABPABDABTAATwAQwAUwAE8AEMAFMABPAdP9f3IIZYAaYAWaAGWAGmAFmgBlgBpgBZoAZYAaYAWaAGWAGmAFmgBlgBpgfXOEa
+        LgALwAKwACwAC8ACsAAsAAvAArAALAALwAKwACwAC8ACsAAsVz3HK8AKsAKsACvACrACrAArwAqwAqwAK8AKsAKsACvACrACrADr
+        wxdIRBvABrABbAAbwAawAWwAG8AGsAFsABvABrABbAAbwAawPXqJTLgD7AA7wA6wA+wAO8AOsAPsADvADrAD7AA7wA6wP35FqfgA
+        OAAOgAPgADgADoAD4AA4AA6AA+B48h/0gjPAGeAMcAY4A5wBzgBngDPAGeD89DU2o0+evSmnLzX/AGsbcak2LKKaAAAAAElFTkSu
+        QmCC
+    """.trimIndent()
 }

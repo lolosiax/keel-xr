@@ -177,6 +177,7 @@ object DesktopShellCompositor {
             height = height,
             backgroundColor = colors.canvas,
             commands = out,
+            images = selectedContent?.images.orEmpty(),
         )
     }
 
@@ -193,6 +194,7 @@ object DesktopShellCompositor {
                 )
                 is DrawCommand.Circle -> out += command.copy(cx = command.cx + dx, cy = command.cy + dy)
                 is DrawCommand.PushClip -> out += command.copy(x = command.x + dx, y = command.y + dy)
+                is DrawCommand.Image -> out += command.copy(x = command.x + dx, y = command.y + dy)
                 DrawCommand.PopClip -> out += DrawCommand.PopClip
             }
         }

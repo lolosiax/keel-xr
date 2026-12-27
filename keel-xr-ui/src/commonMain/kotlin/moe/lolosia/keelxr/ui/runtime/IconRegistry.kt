@@ -19,6 +19,7 @@ object IconRegistry {
         "refresh", "link", "warning", "info", "search", "add", "delete", "edit", "eye", "eyeOff",
         "chevronLeft", "chevronRight", "chevronDown", "chevronUp", "upload", "user", "globe",
         "volume", "mic", "bell", "play", "pause", "lock", "unlock", "menu",
+        "image",
     )
 
     fun has(name: String): Boolean = name in names
@@ -95,6 +96,7 @@ object IconRegistry {
             "lock" -> sketch.lock(locked = true)
             "unlock" -> sketch.lock(locked = false)
             "menu" -> sketch.menu()
+            "image" -> sketch.image()
             else -> sketch.fallbackMark()
         }
     }
@@ -396,6 +398,12 @@ object IconRegistry {
                 line(16f, 10.6f, 16f, 7f)
             }
             dot(12f, 15.2f, 1.2f)
+        }
+
+        fun image() {
+            roundRect(4f, 5f, 16f, 14f, 2.6f)
+            polyline(listOf(5.4f to 16.8f, 9.4f to 12.2f, 12.4f to 15.2f, 14.8f to 12.8f, 18.6f to 16.8f), width = stroke * 0.85f)
+            circle(15.8f, 8.8f, 1.3f)
         }
 
         fun fallbackMark() {

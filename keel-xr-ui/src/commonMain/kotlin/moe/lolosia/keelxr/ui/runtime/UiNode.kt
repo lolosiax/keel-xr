@@ -205,6 +205,17 @@ sealed interface UiNode {
         override val key: String = "",
     ) : UiNode
 
+    data class Image(
+        val source: UiImageSource,
+        override val modifier: Modifier = Modifier(),
+        val contentScale: ImageFit = ImageFit.Cover,
+        val cornerRadius: Float = 0f,
+        val opacity: Float = 1f,
+        val placeholderBackground: UiColor? = null,
+        val placeholderIcon: String = "image",
+        override val key: String = "",
+    ) : UiNode
+
     data class Tabs(
         val id: String,
         val items: List<ChoiceItem>,

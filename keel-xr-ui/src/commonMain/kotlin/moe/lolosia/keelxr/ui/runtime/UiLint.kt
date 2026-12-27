@@ -70,6 +70,7 @@ object UiLint {
             is UiNode.Spinner -> "Spinner"
             is UiNode.Snackbar -> "Snackbar"
             is UiNode.AlertDialog -> "AlertDialog"
+            is UiNode.Image -> "Image"
         }
         val extra = when (node) {
             is UiNode.Text -> ":${node.text.take(16)}"
@@ -85,6 +86,7 @@ object UiLint {
             is UiNode.Rating -> ":${node.id}"
             is UiNode.Snackbar -> ":${node.message.take(16)}"
             is UiNode.AlertDialog -> ":${node.title}"
+            is UiNode.Image -> ":${node.contentScale.name}"
             else -> ""
         }
         return kind + (if (node.key.isNotEmpty()) "[${node.key}]" else "") + extra

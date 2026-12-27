@@ -72,6 +72,96 @@ class UiScope {
         children += UiNode.Icon(name, modifier, color, size, key)
     }
 
+    /** 图片节点：来源统一由 keel-image 解码；未指定宽高时按固有尺寸（上限 256dp）布局。 */
+    fun image(
+        source: UiImageSource,
+        modifier: Modifier = Modifier(),
+        contentScale: ImageFit = ImageFit.Cover,
+        cornerRadius: Float = 0f,
+        opacity: Float = 1f,
+        placeholderBackground: UiColor? = null,
+        placeholderIcon: String = "image",
+        key: String = "",
+    ) {
+        children += UiNode.Image(
+            source = source,
+            modifier = modifier,
+            contentScale = contentScale,
+            cornerRadius = cornerRadius,
+            opacity = opacity,
+            placeholderBackground = placeholderBackground,
+            placeholderIcon = placeholderIcon,
+            key = key,
+        )
+    }
+
+    /** Base64 图片便捷入口（允许换行；contentScale/圆角等参数同 [image]）。 */
+    fun imageBase64(
+        base64: String,
+        modifier: Modifier = Modifier(),
+        contentScale: ImageFit = ImageFit.Cover,
+        cornerRadius: Float = 0f,
+        opacity: Float = 1f,
+        placeholderBackground: UiColor? = null,
+        placeholderIcon: String = "image",
+        key: String = "",
+    ) {
+        image(
+            source = UiImageSource.Base64(base64),
+            modifier = modifier,
+            contentScale = contentScale,
+            cornerRadius = cornerRadius,
+            opacity = opacity,
+            placeholderBackground = placeholderBackground,
+            placeholderIcon = placeholderIcon,
+            key = key,
+        )
+    }
+
+    fun imageBytes(
+        bytes: ByteArray,
+        modifier: Modifier = Modifier(),
+        contentScale: ImageFit = ImageFit.Cover,
+        cornerRadius: Float = 0f,
+        opacity: Float = 1f,
+        placeholderBackground: UiColor? = null,
+        placeholderIcon: String = "image",
+        key: String = "",
+    ) {
+        image(
+            source = UiImageSource.Bytes(bytes),
+            modifier = modifier,
+            contentScale = contentScale,
+            cornerRadius = cornerRadius,
+            opacity = opacity,
+            placeholderBackground = placeholderBackground,
+            placeholderIcon = placeholderIcon,
+            key = key,
+        )
+    }
+
+    fun imageDataUri(
+        uri: String,
+        modifier: Modifier = Modifier(),
+        contentScale: ImageFit = ImageFit.Cover,
+        cornerRadius: Float = 0f,
+        opacity: Float = 1f,
+        placeholderBackground: UiColor? = null,
+        placeholderIcon: String = "image",
+        key: String = "",
+    ) {
+        image(
+            source = UiImageSource.DataUri(uri),
+            modifier = modifier,
+            contentScale = contentScale,
+            cornerRadius = cornerRadius,
+            opacity = opacity,
+            placeholderBackground = placeholderBackground,
+            placeholderIcon = placeholderIcon,
+            key = key,
+        )
+    }
+
     fun button(
         id: String,
         label: String,

@@ -157,6 +157,27 @@ public:
         return Utf8ToWide(utf8);
     }
 
+    std::string str() {
+        const uint32_t length = u32();
+        if (!ok_ || length > (1u << 24) || pos_ + length > size_) {
+            ok_ = false;
+            return {};
+        }
+        std::string out(reinterpret_cast<const char*>(data_ + pos_), length);
+        pos_ += length;
+        return out;
+    }
+
+    const uint8_t* raw(size_t length) {
+        if (!ok_ || pos_ + length > size_) {
+            ok_ = false;
+            return nullptr;
+        }
+        const uint8_t* ptr = data_ + pos_;
+        pos_ += length;
+        return ptr;
+    }
+
 private:
     const uint8_t* data_;
     size_t size_;
@@ -229,6 +250,7 @@ public:
         float height = 0.0f;
         uint32_t background = kDefaultBackground;
         uint32_t count = 0;
+        size_t commands_start = 0;
         std::string header_error;
         if (data != nullptr && size > 0) {
             KxdlReader header(data, size);
@@ -242,10 +264,19 @@ public:
             height = header.f32();
             background = header.u32();
             count = header.u32();
-            if (!header.ok() || m0 != 'K' || m1 != 'X' || m2 != 'D' || m3 != 'L' || version != 1 || width <= 0.0f ||
-                height <= 0.0f || count > 200000u) {
+            if (!header.ok() || m0 != 'K' || m1 != 'X' || m2 != 'D' || m3 != 'L' ||
+                (version != 1 && version != 2) || width <= 0.0f || height <= 0.0f || count > 200000u) {
                 header_error = "DisplayList 头无效";
+            } else if (version == 2) {
+                std::string image_error;
+                if (!ParseImageResources(header, image_error)) {
+                    header_error = image_error;
+                } else {
+                    commands_start = size - header.remaining();
+                    has_frame = true;
+                }
             } else {
+                commands_start = size - header.remaining();
                 has_frame = true;
             }
         }
@@ -256,15 +287,7 @@ public:
         clip_stack_.clear();
         bool ok = header_error.empty();
         if (has_frame) {
-            KxdlReader reader(data, size);
-            // 跳过 24 字节头（magic/version/reserved/width/height/background/count）
-            for (int i = 0; i < 4; ++i) reader.u8();
-            reader.u16();
-            reader.u16();
-            reader.f32();
-            reader.f32();
-            reader.u32();
-            reader.u32();
+            KxdlReader reader(data + commands_start, size - commands_start);
             for (uint32_t i = 0; i < count && reader.ok(); ++i) {
                 const uint8_t op = reader.u8();
                 if (op == 1) {
@@ -295,6 +318,8 @@ public:
                     }
                 } else if (op == 7) {
                     DrawTextExtended(reader);
+                } else if (op == 8) {
+                    DrawImage(reader);
                 } else {
                     error = "DisplayList 含未知指令";
                     ok = false;
@@ -361,6 +386,7 @@ private:
 
     void ReleaseTarget() {
         clip_stack_.clear();
+        images_.clear();
         brush_.Reset();
         target_.Reset();
         hwnd_ = nullptr;
@@ -516,6 +542,113 @@ private:
         }
     }
 
+    /** 解析 KXDL v2 图片资源表：RGBA8 直通 alpha → 预乘 BGRA 位图并按 id 缓存。 */
+    bool ParseImageResources(KxdlReader& r, std::string& error) {
+        const uint32_t count = r.u32();
+        if (!r.ok() || count > 512u) {
+            error = "DisplayList 图片资源数量非法";
+            return false;
+        }
+        if (images_.size() > 256u) images_.clear();
+        for (uint32_t i = 0; i < count; ++i) {
+            const std::string id = r.str();
+            const uint32_t w = r.u32();
+            const uint32_t h = r.u32();
+            const uint32_t len = r.u32();
+            if (!r.ok() || id.empty() || w == 0 || h == 0 || w > 8192u || h > 8192u) {
+                error = "DisplayList 图片资源头无效";
+                return false;
+            }
+            const uint64_t expected = static_cast<uint64_t>(w) * h * 4u;
+            if (len != expected || len > 64u * 1024u * 1024u) {
+                error = "DisplayList 图片像素长度非法";
+                return false;
+            }
+            const uint8_t* pixels = r.raw(len);
+            if (pixels == nullptr) {
+                error = "DisplayList 图片像素越界";
+                return false;
+            }
+            if (images_.find(id) != images_.end()) continue;
+            std::vector<uint8_t> premul(len);
+            const size_t pixel_count = static_cast<size_t>(w) * h;
+            for (size_t p = 0; p < pixel_count; ++p) {
+                const uint32_t a = pixels[p * 4 + 3];
+                const uint8_t r8 = static_cast<uint8_t>((pixels[p * 4 + 0] * a + 127u) / 255u);
+                const uint8_t g8 = static_cast<uint8_t>((pixels[p * 4 + 1] * a + 127u) / 255u);
+                const uint8_t b8 = static_cast<uint8_t>((pixels[p * 4 + 2] * a + 127u) / 255u);
+                premul[p * 4 + 0] = b8;
+                premul[p * 4 + 1] = g8;
+                premul[p * 4 + 2] = r8;
+                premul[p * 4 + 3] = static_cast<uint8_t>(a);
+            }
+            const D2D1_BITMAP_PROPERTIES props = D2D1::BitmapProperties(
+                D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), dpi_, dpi_);
+            ComPtr<ID2D1Bitmap> bitmap;
+            const HRESULT hr = target_->CreateBitmap(
+                D2D1::SizeU(w, h), premul.data(), w * 4u, &props, &bitmap);
+            if (FAILED(hr) || !bitmap) {
+                error = "创建图片位图失败";
+                return false;
+            }
+            images_.emplace(id, bitmap);
+        }
+        return r.ok();
+    }
+
+    // 图片指令（opcode 8）：x/y/w/h、圆角、不透明度、fit（0 Cover / 1 Contain / 2 Fill）、imageId
+    void DrawImage(KxdlReader& r) {
+        const float x = r.f32();
+        const float y = r.f32();
+        const float w = r.f32();
+        const float h = r.f32();
+        const float radius = r.f32();
+        const float opacity = r.f32();
+        const uint32_t fit = r.u32();
+        const std::string id = r.str();
+        if (!r.ok() || w <= 0.0f || h <= 0.0f || opacity <= 0.001f) return;
+        auto it = images_.find(id);
+        if (it == images_.end() || !it->second) return;
+        ID2D1Bitmap* bitmap = it->second.Get();
+        const D2D1_SIZE_F size = bitmap->GetSize();
+        if (size.width <= 0.0f || size.height <= 0.0f) return;
+        D2D1_RECT_F src = D2D1::RectF(0.0f, 0.0f, size.width, size.height);
+        D2D1_RECT_F dst = D2D1::RectF(x, y, x + w, y + h);
+        if (fit == 1u) {
+            const float s = std::min(w / size.width, h / size.height);
+            const float dw = size.width * s;
+            const float dh = size.height * s;
+            dst = D2D1::RectF(x + (w - dw) / 2.0f, y + (h - dh) / 2.0f, x + (w + dw) / 2.0f, y + (h + dh) / 2.0f);
+        } else if (fit == 0u) {
+            const float s = std::max(w / size.width, h / size.height);
+            const float sw = std::min(size.width, w / s);
+            const float sh = std::min(size.height, h / s);
+            src = D2D1::RectF(
+                (size.width - sw) / 2.0f, (size.height - sh) / 2.0f,
+                (size.width + sw) / 2.0f, (size.height + sh) / 2.0f);
+        }
+        const float op = std::clamp(opacity, 0.0f, 1.0f);
+        const float rx = std::clamp(radius, 0.0f, std::min(w, h) / 2.0f);
+        if (rx <= 0.01f) {
+            target_->DrawBitmap(bitmap, &dst, op, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, &src);
+            return;
+        }
+        ComPtr<ID2D1RoundedRectangleGeometry> geometry;
+        ComPtr<ID2D1Layer> layer;
+        if (FAILED(factory_->CreateRoundedRectangleGeometry(
+                       D2D1::RoundedRect(D2D1::RectF(x, y, x + w, y + h), rx, rx), &geometry)) ||
+            !geometry || FAILED(target_->CreateLayer(nullptr, &layer)) || !layer) {
+            target_->DrawBitmap(bitmap, &dst, op, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, &src);
+            return;
+        }
+        const D2D1_LAYER_PARAMETERS params = D2D1::LayerParameters(
+            D2D1::InfiniteRect(), geometry.Get(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            D2D1::IdentityMatrix(), 1.0f, nullptr);
+        target_->PushLayer(params, layer.Get());
+        target_->DrawBitmap(bitmap, &dst, op, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, &src);
+        target_->PopLayer();
+    }
+
     void SetColor(uint32_t argb) {
         if (brush_ != nullptr) brush_->SetColor(ArgbToColor(argb));
     }
@@ -568,6 +701,7 @@ private:
     float dpi_ = 96.0f;
     std::vector<D2D1_RECT_F> clip_stack_;
     std::unordered_map<int, ComPtr<IDWriteTextFormat>> formats_;
+    std::unordered_map<std::string, ComPtr<ID2D1Bitmap>> images_;
 };
 
 struct DesktopEvent {

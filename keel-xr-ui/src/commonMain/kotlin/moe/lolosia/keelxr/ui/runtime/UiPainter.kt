@@ -8,6 +8,7 @@ import kotlin.math.min
 import kotlin.math.sin
 import moe.lolosia.keelxr.ui.graphics.DisplayList
 import moe.lolosia.keelxr.ui.graphics.DrawCommand
+import moe.lolosia.keelxr.ui.graphics.ImageResource
 import moe.lolosia.keelxr.ui.graphics.UiColor
 import moe.lolosia.keelxr.ui.theme.VrcColorScheme
 import moe.lolosia.keelxr.ui.theme.VrcTheme
@@ -17,11 +18,18 @@ object UiPainter {
 
     fun paint(root: LayoutBox, theme: VrcTheme, runtime: UiRuntime): DisplayList {
         val out = mutableListOf<DrawCommand>()
-        paintBox(root, theme, runtime, out)
-        return DisplayList(runtime.viewportWidth, runtime.viewportHeight, runtime.effectiveBackground(), out)
+        val images = LinkedHashMap<String, ImageResource>()
+        paintBox(root, theme, runtime, out, images)
+        return DisplayList(runtime.viewportWidth, runtime.viewportHeight, runtime.effectiveBackground(), out, images)
     }
 
-    private fun paintBox(box: LayoutBox, theme: VrcTheme, runtime: UiRuntime, out: MutableList<DrawCommand>) {
+    private fun paintBox(
+        box: LayoutBox,
+        theme: VrcTheme,
+        runtime: UiRuntime,
+        out: MutableList<DrawCommand>,
+        images: MutableMap<String, ImageResource>,
+    ) {
         val node = box.node
         val colors = theme.colors
         val style = theme.style
@@ -60,6 +68,7 @@ object UiPainter {
         when (node) {
             is UiNode.Text -> paintText(box, node, theme, hovered, pressed, focused, out)
             is UiNode.Icon -> paintIcon(box, node, theme, out)
+            is UiNode.Image -> paintImage(box, node, theme, runtime, out, images)
             is UiNode.Card -> {
                 out += DrawCommand.RoundRect(
                     x = box.x,
@@ -113,7 +122,7 @@ object UiPainter {
         if (scroll) {
             out += DrawCommand.PushClip(box.x, box.y, box.width, box.height)
         }
-        for (child in box.children) paintBox(child, theme, runtime, out)
+        for (child in box.children) paintBox(child, theme, runtime, out, images)
         if (scroll) {
             out += DrawCommand.PopClip
             paintScrollbar(box, theme, runtime, out)
@@ -257,6 +266,63 @@ object UiPainter {
             size = size,
             color = color,
             fallbackFontSize = size * 0.82f,
+        )
+    }
+
+    private fun paintImage(
+        box: LayoutBox,
+        node: UiNode.Image,
+        theme: VrcTheme,
+        runtime: UiRuntime,
+        out: MutableList<DrawCommand>,
+        images: MutableMap<String, ImageResource>,
+    ) {
+        if (box.width <= 0f || box.height <= 0f) return
+        val colors = theme.colors
+        val style = theme.style
+        val radius = if (node.cornerRadius > 0f) node.cornerRadius else 0f
+        // 目标像素按逻辑尺寸 2 倍采样（覆盖常见 DPI/LOD），并归一到分桶复用解码缓存
+        val edge = runtime.imageCache.bucketEdge(max(1f, max(box.width, box.height) * 2f))
+        val decoded = runtime.imageCache.resolve(node.source, edge)
+        if (decoded == null) {
+            val background = node.placeholderBackground ?: colors.surfaceAlt
+            out += DrawCommand.RoundRect(
+                x = box.x,
+                y = box.y,
+                width = box.width,
+                height = box.height,
+                radius = if (radius > 0f) radius else style.radiusControl,
+                fill = background,
+            )
+            val iconSize = min(box.width, box.height) * 0.45f
+            if (iconSize >= 8f) {
+                IconRegistry.drawGlyphOrIcon(
+                    out = out,
+                    glyphOrName = node.placeholderIcon.ifEmpty { "image" },
+                    cx = box.x + box.width / 2f,
+                    cy = box.y + box.height / 2f,
+                    size = iconSize,
+                    color = colors.textSecondary.withAlpha(0.75f),
+                    fallbackFontSize = iconSize * 0.8f,
+                )
+            }
+            return
+        }
+        val id = runtime.imageCache.imageId(node.source) ?: return
+        if (images[id] == null) {
+            images[id] = ImageResource(id = id, width = decoded.width, height = decoded.height, pixels = decoded.pixels)
+        }
+        val opacity = node.opacity.coerceIn(0f, 1f)
+        if (opacity <= 0.001f) return
+        out += DrawCommand.Image(
+            x = box.x,
+            y = box.y,
+            width = box.width,
+            height = box.height,
+            imageId = id,
+            fit = node.contentScale,
+            cornerRadius = radius,
+            opacity = opacity,
         )
     }
 

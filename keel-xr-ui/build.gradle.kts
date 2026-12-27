@@ -15,9 +15,12 @@ kotlin {
     sourceSets {
         commonMain.dependencies {
             api(project(":keel-xr-api"))
+            // 复用上游 keel-image 的统一解码（PNG/JPEG/WebP/GIF、EXIF/缩放），解码结果按 RGBA8 进入 DisplayList
+            implementation(libs.keel.image)
         }
         commonTest.dependencies {
             implementation(kotlin("test"))
+            implementation(libs.keel.image)
         }
     }
 }

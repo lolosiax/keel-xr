@@ -6,7 +6,9 @@ import kotlin.test.assertNull
 import moe.lolosia.keelxr.ui.graphics.DisplayList
 import moe.lolosia.keelxr.ui.graphics.DisplayListCodec
 import moe.lolosia.keelxr.ui.graphics.DrawCommand
+import moe.lolosia.keelxr.ui.graphics.ImageResource
 import moe.lolosia.keelxr.ui.graphics.UiColor
+import moe.lolosia.keelxr.ui.runtime.ImageFit
 
 class DisplayListCodecTest {
 
@@ -32,6 +34,27 @@ class DisplayListCodecTest {
                 DrawCommand.Circle(10f, 11f, 12f, fill = UiColor(0xFF0000FFu), border = UiColor(0xFFFFFFFFu), borderWidth = 1f),
                 DrawCommand.PushClip(0f, 0f, 100f, 50f, radius = 6f),
                 DrawCommand.PopClip,
+                DrawCommand.Image(
+                    x = 8f,
+                    y = 9f,
+                    width = 64f,
+                    height = 48f,
+                    imageId = "img-codec",
+                    fit = ImageFit.Contain,
+                    cornerRadius = 8f,
+                    opacity = 0.75f,
+                ),
+            ),
+            images = mapOf(
+                "img-codec" to ImageResource(
+                    id = "img-codec",
+                    width = 2,
+                    height = 1,
+                    pixels = byteArrayOf(
+                        255.toByte(), 0, 0, 255.toByte(),
+                        0, 255.toByte(), 0, 128.toByte(),
+                    ),
+                ),
             ),
         )
         val encoded = DisplayListCodec.encode(list)

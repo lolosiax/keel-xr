@@ -1,11 +1,13 @@
 package moe.lolosia.keelxr.ui.preview
 
+import java.awt.AlphaComposite
 import java.awt.BasicStroke
 import java.awt.Color
 import java.awt.Font
 import java.awt.GradientPaint
 import java.awt.Graphics2D
 import java.awt.RenderingHints
+import java.awt.geom.AffineTransform
 import java.awt.geom.Ellipse2D
 import java.awt.geom.Line2D
 import java.awt.geom.RoundRectangle2D
@@ -15,7 +17,9 @@ import kotlin.math.max
 import kotlin.math.min
 import moe.lolosia.keelxr.ui.graphics.DisplayList
 import moe.lolosia.keelxr.ui.graphics.DrawCommand
+import moe.lolosia.keelxr.ui.graphics.ImageResource
 import moe.lolosia.keelxr.ui.graphics.UiColor
+import moe.lolosia.keelxr.ui.runtime.ImageFit
 
 /** JVM 预览/接触表用 Java2D 光栅后端；只执行 DisplayList，与原生 D2D 后端语义对齐。 */
 object Java2dRenderer {
@@ -30,6 +34,7 @@ object Java2dRenderer {
         g.fillRect(0, 0, width, height)
         val clipStack = ArrayDeque<java.awt.Shape?>()
         var currentClip: java.awt.Shape? = null
+        val imageCache = HashMap<String, BufferedImage>()
         for (command in list.commands) {
             when (command) {
                 is DrawCommand.RoundRect -> drawRoundRect(g, command)
@@ -57,9 +62,93 @@ object Java2dRenderer {
                     currentClip = if (clipStack.isNotEmpty()) clipStack.removeLast() else null
                     g.clip = currentClip
                 }
+                is DrawCommand.Image -> drawImage(g, command, list.images, imageCache)
             }
         }
         g.dispose()
+        return image
+    }
+
+    private fun drawImage(
+        g: Graphics2D,
+        c: DrawCommand.Image,
+        resources: Map<String, ImageResource>,
+        cache: MutableMap<String, BufferedImage>,
+    ) {
+        if (c.width <= 0f || c.height <= 0f || c.opacity <= 0.001f) return
+        val resource = resources[c.imageId] ?: return
+        val image = cache.getOrPut(resource.id) { toBufferedImage(resource) }
+        val iw = image.width.toFloat()
+        val ih = image.height.toFloat()
+        if (iw <= 0f || ih <= 0f) return
+        val dx: Float
+        val dy: Float
+        val dw: Float
+        val dh: Float
+        var sx = 0f
+        var sy = 0f
+        var sw = iw
+        var sh = ih
+        when (c.fit) {
+            ImageFit.Fill -> {
+                dx = c.x
+                dy = c.y
+                dw = c.width
+                dh = c.height
+            }
+            ImageFit.Contain -> {
+                val scale = min(c.width / iw, c.height / ih)
+                dw = iw * scale
+                dh = ih * scale
+                dx = c.x + (c.width - dw) / 2f
+                dy = c.y + (c.height - dh) / 2f
+            }
+            ImageFit.Cover -> {
+                val scale = max(c.width / iw, c.height / ih)
+                sw = min(iw, c.width / scale)
+                sh = min(ih, c.height / scale)
+                sx = (iw - sw) / 2f
+                sy = (ih - sh) / 2f
+                dx = c.x
+                dy = c.y
+                dw = c.width
+                dh = c.height
+            }
+        }
+        val g2 = g.create() as Graphics2D
+        try {
+            g2.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR)
+            if (c.cornerRadius > 0f) {
+                val radius = min(c.cornerRadius, min(c.width, c.height) / 2f)
+                g2.clip(RoundRectangle2D.Float(c.x, c.y, c.width, c.height, radius * 2f, radius * 2f))
+            }
+            if (c.opacity < 0.999f) {
+                g2.composite = AlphaComposite.getInstance(AlphaComposite.SRC_OVER, c.opacity.coerceIn(0f, 1f))
+            }
+            val transform = AffineTransform()
+            transform.translate(dx.toDouble(), dy.toDouble())
+            transform.scale((dw / sw).toDouble(), (dh / sh).toDouble())
+            transform.translate(-sx.toDouble(), -sy.toDouble())
+            g2.drawImage(image, transform, null)
+        } finally {
+            g2.dispose()
+        }
+    }
+
+    private fun toBufferedImage(resource: ImageResource): BufferedImage {
+        val pixels = resource.pixels
+        val stride = resource.width
+        val ints = IntArray(stride * resource.height)
+        for (i in ints.indices) {
+            val offset = i * 4
+            val r = pixels[offset].toInt() and 0xFF
+            val g = pixels[offset + 1].toInt() and 0xFF
+            val b = pixels[offset + 2].toInt() and 0xFF
+            val a = pixels[offset + 3].toInt() and 0xFF
+            ints[i] = (a shl 24) or (r shl 16) or (g shl 8) or b
+        }
+        val image = BufferedImage(stride, resource.height, BufferedImage.TYPE_INT_ARGB)
+        image.setRGB(0, 0, stride, resource.height, ints, 0, stride)
         return image
     }
 

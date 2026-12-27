@@ -28,7 +28,7 @@ class UiCoreTest {
         assertEquals('X'.code.toByte(), bytes[1])
         assertEquals('D'.code.toByte(), bytes[2])
         assertEquals('L'.code.toByte(), bytes[3])
-        assertEquals(1, bytes[4].toInt() and 0xFF)
+        assertEquals(2, bytes[4].toInt() and 0xFF)
         assertTrue(list.commands.isNotEmpty())
     }
 

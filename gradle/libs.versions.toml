@@ -18,6 +18,7 @@ kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serializa
 kotlinx-serialization-cbor = { module = "org.jetbrains.kotlinx:kotlinx-serialization-cbor", version.ref = "kotlinx-serialization" }
 kotlinx-browser = { module = "org.jetbrains.kotlinx:kotlinx-browser", version.ref = "kotlinx-browser" }
 keel-api = { module = "moe.lolosia.keel:keel-api", version.ref = "keel" }
+keel-image = { module = "moe.lolosia.keel:keel-image", version.ref = "keel" }
 keel-ui = { module = "moe.lolosia.keel:keel-ui", version.ref = "keel" }
 keel-ui-ksp = { module = "moe.lolosia.keel.toolchain:keel-ui-ksp", version.ref = "keel" }
 

@@ -20,6 +20,13 @@ class UiRuntime(initialTheme: VrcTheme, initialScreen: UiScreen) {
 
     val state: UiStateHolder = UiStateHolder()
     val scrollOffsets: MutableMap<String, Float> = mutableMapOf()
+    internal val imageCache: UiImageCache = UiImageCache()
+
+    /** 清空图片解码缓存并请求重绘（页面切换大图集或外部图片源变更后可调用）。 */
+    fun clearImageCache() {
+        imageCache.clear()
+        invalidate()
+    }
 
     // 默认 16:9 逻辑窗口（1280×720dp）；窗口系统与预览统一按 16:9 默认
     var viewportWidth: Float = 1280f

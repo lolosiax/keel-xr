@@ -945,7 +945,13 @@ class KeelXrUiPlugin : Plugin {
                         val fitted = if (ext.content.width == layout.content.width && ext.content.height == layout.content.height) {
                             ext.content
                         } else {
-                            DisplayList(layout.content.width, layout.content.height, ext.content.backgroundColor, ext.content.commands)
+                            DisplayList(
+                                layout.content.width,
+                                layout.content.height,
+                                ext.content.backgroundColor,
+                                ext.content.commands,
+                                ext.content.images,
+                            )
                         }
                         if (ext.lastContentRevision != ext.contentRevision ||
                             ext.lastChromeEpoch != chromeEpoch ||

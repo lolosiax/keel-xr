@@ -166,6 +166,7 @@ object WindowCompositor {
             height = layout.surfaceHeight,
             backgroundColor = UiColor.Transparent,
             commands = out,
+            images = content.images,
         )
     }
 
@@ -415,6 +416,7 @@ object WindowCompositor {
                 is DrawCommand.Line -> out += command.copy(x1 = command.x1 + dx, y1 = command.y1 + dy, x2 = command.x2 + dx, y2 = command.y2 + dy)
                 is DrawCommand.Circle -> out += command.copy(cx = command.cx + dx, cy = command.cy + dy)
                 is DrawCommand.PushClip -> out += command.copy(x = command.x + dx, y = command.y + dy)
+                is DrawCommand.Image -> out += command.copy(x = command.x + dx, y = command.y + dy)
                 DrawCommand.PopClip -> out += DrawCommand.PopClip
             }
         }
