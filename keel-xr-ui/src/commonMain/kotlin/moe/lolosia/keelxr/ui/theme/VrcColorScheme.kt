@@ -28,6 +28,7 @@ data class VrcColorScheme(
     val success: UiColor,
     val warning: UiColor,
     val danger: UiColor,
+    val info: UiColor,
 ) {
     val isDark: Boolean get() = mode == ThemeMode.Dark
 
@@ -35,6 +36,7 @@ data class VrcColorScheme(
         private val successColor = UiColor.opaque(0x0D8A7F)
         private val warningColor = UiColor.opaque(0xFFA64D)
         private val dangerColor = UiColor.opaque(0xE05D5D)
+        private val infoColor = UiColor.opaque(0x2F7DE1)
 
         /** 用户自定义主题：种子色 + 明暗模式派生整套语义配色。 */
         fun derive(seed: UiColor, mode: ThemeMode, id: String = "custom", displayName: String = "自定义"): VrcColorScheme {
@@ -64,6 +66,7 @@ data class VrcColorScheme(
                     success = successColor,
                     warning = warningColor,
                     danger = dangerColor,
+                    info = infoColor,
                 )
             } else {
                 val base = UiColor.opaque(0x0A0D14).mix(s, 0.10f)
@@ -91,6 +94,7 @@ data class VrcColorScheme(
                     success = successColor.mix(UiColor.opaque(0xFFFFFF), 0.15f),
                     warning = warningColor,
                     danger = dangerColor.mix(UiColor.opaque(0xFFFFFF), 0.1f),
+                    info = infoColor.mix(UiColor.opaque(0xFFFFFF), 0.15f),
                 )
             }
         }

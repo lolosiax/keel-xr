@@ -38,6 +38,18 @@ object MicaStyle {
     val switchWidth: Float = 42f
     val switchHeight: Float = 24f
 
+    val tabHeight: Float = 42f
+    val segmentHeight: Float = 34f
+    val navigationRailWidth: Float = 88f
+    val navItemHeight: Float = 64f
+    val ratingSize: Float = 32f
+    val ratingGap: Float = 4f
+    val spinnerSize: Float = 28f
+    val snackbarHeight: Float = 44f
+    val dialogWidth: Float = 420f
+    val fieldLabelGap: Float = 4f
+    val dialogButtonHeight: Float = 40f
+
     val minRayTarget: Float = 32f
     val minPokeTarget: Float = 32f
 }

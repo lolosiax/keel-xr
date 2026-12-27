@@ -68,3 +68,10 @@ include(":keel-plugin-xr-ui")
 // 宿主 @PublicApi 契约工件（由 keel-plugin-xr-ui 的 KSP 生成并同步；外部插件经 Maven Local 消费）
 include(":keel-plugin-xr-ui-api")
 project(":keel-plugin-xr-ui-api").projectDir = file("keel-plugin-xr-ui/api")
+
+// Keel XR 桌面主面板宿主（Win32 + Direct2D/DirectWrite 执行 DisplayList，替代旧 WebView 壳）
+include(":keel-plugin-xr-desktop")
+include(":keel-plugin-xr-desktop:native")
+// 桌面宿主 @PublicApi 契约工件（由 keel-plugin-xr-desktop 的 KSP 生成并同步；外部插件经 Maven Local 消费）
+include(":keel-plugin-xr-desktop-api")
+project(":keel-plugin-xr-desktop-api").projectDir = file("keel-plugin-xr-desktop/api")

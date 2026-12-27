@@ -120,7 +120,8 @@ object Java2dRenderer {
             c.weight >= 500 -> Font.PLAIN
             else -> Font.PLAIN
         }
-        val font = Font("Microsoft YaHei UI", style, c.fontSize.toInt().coerceAtLeast(8))
+        val family = if (c.monospace) "Consolas" else "Microsoft YaHei UI"
+        val font = Font(family, style, c.fontSize.toInt().coerceAtLeast(8))
         g.font = font
         g.color = awt(c.color)
         val fm = g.fontMetrics

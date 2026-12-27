@@ -22,6 +22,59 @@ class WindowContractTest {
         assertTrue(declaration.capabilities.resizable)
         assertTrue(declaration.capabilities.gizmoEnabled)
         assertTrue(declaration.customRegions.isEmpty())
+        assertNull(declaration.azimuthDeg)
+        assertNull(declaration.radiusMeters)
+        assertNull(declaration.heightMeters)
+        assertEquals(0f, declaration.yawDeg)
+        assertEquals(0f, declaration.pitchDeg)
+        assertEquals(0f, declaration.rollDeg)
+        assertEquals(1f, declaration.opacity)
+    }
+
+    @Test
+    fun declarationCarriesOptionalInitialGeometryAndRotation() {
+        val declaration = WindowDeclaration(
+            key = "vrc-translate.main",
+            azimuthDeg = 12f,
+            radiusMeters = 1.8f,
+            heightMeters = 1.2f,
+            yawDeg = 5f,
+            pitchDeg = -3f,
+            rollDeg = 2f,
+            opacity = 0.8f,
+        )
+        assertEquals(12f, declaration.azimuthDeg)
+        assertEquals(1.8f, declaration.radiusMeters)
+        assertEquals(1.2f, declaration.heightMeters)
+        assertEquals(5f, declaration.yawDeg)
+        assertEquals(-3f, declaration.pitchDeg)
+        assertEquals(2f, declaration.rollDeg)
+        assertEquals(0.8f, declaration.opacity)
+    }
+
+    @Test
+    fun snapshotCarriesOpacityAndSurvivesWindowEventWireRoundTrip() {
+        val defaults = WindowStateSnapshot()
+        assertEquals(1f, defaults.opacity)
+        val snapshot = WindowStateSnapshot(
+            placementMode = WindowPlacementMode.FOLLOW_HEAD,
+            logicalSize = WindowSize(1000f, 560f),
+            dpi = 1.25f,
+            widthMeters = 1.125f,
+            opacity = 0.65f,
+        )
+        val event = WindowEvent(
+            type = WindowEventType.CLOSED,
+            key = "vrc-translate.main",
+            seq = 9L,
+            source = WindowEventSource.USER,
+            state = snapshot,
+        )
+        val decoded = XrHostProtocol.decodeWindowEvent(XrHostProtocol.encodeWindowEvent(event))
+        assertTrue(decoded != null)
+        assertEquals(0.65f, decoded.state.opacity)
+        assertEquals(1.25f, decoded.state.dpi)
+        assertEquals(WindowPlacementMode.FOLLOW_HEAD, decoded.state.placementMode)
     }
 
     @Test

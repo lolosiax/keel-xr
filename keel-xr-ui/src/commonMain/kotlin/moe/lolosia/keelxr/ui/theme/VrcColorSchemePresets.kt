@@ -146,6 +146,7 @@ object VrcColorSchemePresets {
         success = UiColor.opaque(0x0D8A7F),
         warning = UiColor.opaque(0xFFA64D),
         danger = UiColor.opaque(0xE05D5D),
+        info = UiColor.opaque(0x2F7DE1),
     )
 
     private fun darkPreset(
@@ -179,5 +180,6 @@ object VrcColorSchemePresets {
         success = UiColor.opaque(0x0D8A7F).mix(UiColor.opaque(0xFFFFFF), 0.15f),
         warning = UiColor.opaque(0xFFA64D),
         danger = UiColor.opaque(0xE05D5D).mix(UiColor.opaque(0xFFFFFF), 0.1f),
+        info = UiColor.opaque(0x2F7DE1).mix(UiColor.opaque(0xFFFFFF), 0.15f),
     )
 }

@@ -1,5 +1,6 @@
 package moe.lolosia.keelxr.ui.window
 
+import kotlin.math.roundToInt
 import moe.lolosia.keelxr.api.FollowSettings
 import moe.lolosia.keelxr.api.LodTier
 import moe.lolosia.keelxr.api.WindowCapabilities
@@ -14,6 +15,7 @@ class WindowEntry(
     val declaration: WindowDeclaration,
     initialPose: WindowPose,
     initialLocked: Boolean = false,
+    initialOpacity: Float = declaration.opacity,
 ) {
     val key: String get() = declaration.key
 
@@ -32,7 +34,7 @@ class WindowEntry(
     var pose: WindowPose = initialPose
     val initialPose: WindowPose = initialPose
     var widthMetersAtDpi1: Float = declaration.widthMetersAtDpi1
-    var opacity: Float = 1.0f
+    var opacity: Float = ((initialOpacity.coerceIn(0.3f, 1.0f) * 100f).roundToInt() / 100f).coerceIn(0.3f, 1.0f)
     var axesEnabled: Boolean = false
     var settingsOpen: Boolean = false
     var hoveredSettings: WindowSettingsId? = null

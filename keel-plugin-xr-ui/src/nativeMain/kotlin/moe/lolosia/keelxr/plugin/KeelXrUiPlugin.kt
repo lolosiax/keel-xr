@@ -46,8 +46,6 @@ import moe.lolosia.keel.api.PluginContext
 import moe.lolosia.keel.api.annotation.KeelPluginMain
 import moe.lolosia.keel.api.annotation.PublicApi
 import moe.lolosia.keel.api.messaging.Message
-import moe.lolosia.keelxr.api.FollowSettings
-import moe.lolosia.keelxr.api.LodTier
 import moe.lolosia.keelxr.api.WheelDeclaration
 import moe.lolosia.keelxr.api.WheelEvent
 import moe.lolosia.keelxr.api.WheelHostMode
@@ -61,6 +59,7 @@ import moe.lolosia.keelxr.api.WindowInputEvent
 import moe.lolosia.keelxr.api.WindowInputType
 import moe.lolosia.keelxr.api.WindowPlacementMode
 import moe.lolosia.keelxr.api.WindowSize
+import moe.lolosia.keelxr.api.WindowStateSnapshot
 import moe.lolosia.keelxr.api.XrHostProtocol
 import moe.lolosia.keelxr.ui.gallery.NotificationScreen
 import moe.lolosia.keelxr.ui.gizmo.GizmoCompositor
@@ -77,8 +76,10 @@ import moe.lolosia.keelxr.ui.window.WindowCompositor
 import moe.lolosia.keelxr.ui.window.WindowEffect
 import moe.lolosia.keelxr.ui.window.WindowEntry
 import moe.lolosia.keelxr.ui.window.WindowManager
+import moe.lolosia.keelxr.ui.window.WindowPersistedState
 import moe.lolosia.keelxr.ui.window.WindowPointerAction
 import moe.lolosia.keelxr.ui.window.WindowPose
+import moe.lolosia.keelxr.ui.window.WindowStatePersistence
 import moe.lolosia.keelxr.ui.wheel.WheelDefaults
 import moe.lolosia.keelxr.ui.wheel.WheelManager
 import platform.posix.getenv
@@ -121,6 +122,34 @@ class KeelXrUiPlugin : Plugin {
         class UpdateWindow(val declaration: WindowDeclaration, val reply: CompletableDeferred<String>) : HostCommand()
         class UnregisterWindow(val key: String, val reply: CompletableDeferred<String>) : HostCommand()
         class SetWindowVisible(val key: String, val visible: Boolean, val reply: CompletableDeferred<String>) : HostCommand()
+        class IsWindowClosed(val key: String, val reply: CompletableDeferred<Boolean>) : HostCommand()
+        class GetWindowState(val key: String, val reply: CompletableDeferred<WindowStateSnapshot?>) : HostCommand()
+        class SetWindowGeometry(
+            val key: String,
+            val logicalWidthDp: Float,
+            val logicalHeightDp: Float,
+            val dpi: Float,
+            val widthMetersAtDpi1: Float,
+            val reply: CompletableDeferred<String>,
+        ) : HostCommand()
+        class SetWindowPose(
+            val key: String,
+            val azimuthDeg: Float,
+            val radiusMeters: Float,
+            val heightMeters: Float,
+            val yawDeg: Float,
+            val pitchDeg: Float,
+            val rollDeg: Float,
+            val reply: CompletableDeferred<String>,
+        ) : HostCommand()
+        class SetWindowPlacement(
+            val key: String,
+            val placement: WindowPlacementMode,
+            val followDistance: Float,
+            val reply: CompletableDeferred<String>,
+        ) : HostCommand()
+        class SetWindowOpacity(val key: String, val opacity: Float, val reply: CompletableDeferred<String>) : HostCommand()
+        class SetWindowLodOverride(val key: String, val tier: String, val reply: CompletableDeferred<String>) : HostCommand()
         class SubmitFrame(val source: String, val payload: WindowFramePayload) : HostCommand()
     }
 
@@ -131,13 +160,19 @@ class KeelXrUiPlugin : Plugin {
     private var wheel: WheelManager? = null
     private val windows: MutableMap<String, PluginWindow> = mutableMapOf()
     private val externalWindows: MutableMap<String, ExternalWindow> = mutableMapOf()
+    /** 全部外部窗口（含已关闭/当前未注册）的最近状态，按稳定 key 保存，避免历史丢失。 */
+    private val externalWindowStates: MutableMap<String, XrUiWindowSettings> = mutableMapOf()
+    /** 关闭后窗口条目已移除，保留最近 owner 以便 CLOSED 事件仍可按 ownerPluginId 投递。 */
+    private val lastExternalOwners: MutableMap<String, String> = mutableMapOf()
     private val commands: Channel<HostCommand> = Channel(Channel.UNLIMITED)
+    private var configuredRuntime: String = ""
 
     private companion object {
         private const val MAIN_KEY = "keel-xr.ui.gallery"
         private const val NOTES_KEY = "keel-xr.ui.notes"
         private const val PLUGIN_ID = XrHostProtocol.HOST_PLUGIN_ID
         private const val SETTINGS_SECTION = "xrUi"
+        private val HOST_WINDOW_KEYS = setOf(MAIN_KEY, NOTES_KEY)
     }
 
     override fun onLoad(context: PluginContext) {
@@ -202,11 +237,74 @@ class KeelXrUiPlugin : Plugin {
     suspend fun setWindowVisible(key: String, visible: Boolean): String =
         submitHostCommand { HostCommand.SetWindowVisible(key, visible, it) }
 
+    /** 查询窗口是否已被用户通过窗口边框关闭（查持久化记录；无记录或当前已注册返回 false）。 */
+    @PublicApi
+    suspend fun isWindowClosed(key: String): Boolean =
+        submitHostCommandTyped(false) { HostCommand.IsWindowClosed(key, it) }
+
+    /** 查询窗口当前状态快照；窗口已关闭/未注册时按持久化记录重建，无记录返回 null。 */
+    @PublicApi
+    suspend fun getWindowState(key: String): WindowStateSnapshot? =
+        submitHostCommandTyped<WindowStateSnapshot?>(null) { HostCommand.GetWindowState(key, it) }
+
+    /** 设置窗口逻辑尺寸、DPI 与 dpi=1 物理宽度；空串成功。 */
+    @PublicApi
+    suspend fun setWindowGeometry(
+        key: String,
+        logicalWidthDp: Float,
+        logicalHeightDp: Float,
+        dpi: Float,
+        widthMetersAtDpi1: Float,
+    ): String = submitHostCommand {
+        HostCommand.SetWindowGeometry(key, logicalWidthDp, logicalHeightDp, dpi, widthMetersAtDpi1, it)
+    }
+
+    /** 设置窗口极坐标位姿与局部旋转（度）；空串成功。 */
+    @PublicApi
+    suspend fun setWindowPose(
+        key: String,
+        azimuthDeg: Float,
+        radiusMeters: Float,
+        heightMeters: Float,
+        yawDeg: Float,
+        pitchDeg: Float,
+        rollDeg: Float,
+    ): String = submitHostCommand {
+        HostCommand.SetWindowPose(key, azimuthDeg, radiusMeters, heightMeters, yawDeg, pitchDeg, rollDeg, it)
+    }
+
+    /** 设置窗口放置模式（WORLD/FOLLOW_HEAD）与跟随距离（米）；空串成功。 */
+    @PublicApi
+    suspend fun setWindowPlacement(
+        key: String,
+        placement: WindowPlacementMode,
+        followDistance: Float,
+    ): String = submitHostCommand {
+        HostCommand.SetWindowPlacement(key, placement, followDistance, it)
+    }
+
+    /** 设置窗口 Overlay 不透明度（0.3~1.0，宿主夹取）；空串成功。 */
+    @PublicApi
+    suspend fun setWindowOpacity(key: String, opacity: Float): String =
+        submitHostCommand { HostCommand.SetWindowOpacity(key, opacity, it) }
+
+    /** 覆盖分辨率分档：`AUTO`（空等同）/`LOW`/`MEDIUM`/`HIGH`；空串成功。 */
+    @PublicApi
+    suspend fun setWindowLodOverride(key: String, tier: String): String =
+        submitHostCommand { HostCommand.SetWindowLodOverride(key, tier, it) }
+
     private suspend fun submitHostCommand(build: (CompletableDeferred<String>) -> HostCommand): String {
         if (api == null) return "宿主未启动"
         val reply = CompletableDeferred<String>()
         if (!commands.trySend(build(reply)).isSuccess) return "宿主繁忙"
         return withTimeoutOrNull(3000L) { reply.await() } ?: "宿主无响应"
+    }
+
+    private suspend fun <T> submitHostCommandTyped(fallback: T, build: (CompletableDeferred<T>) -> HostCommand): T {
+        if (api == null) return fallback
+        val reply = CompletableDeferred<T>()
+        if (!commands.trySend(build(reply)).isSuccess) return fallback
+        return withTimeoutOrNull(3000L) { reply.await() } ?: fallback
     }
 
     override fun onEnable() {
@@ -221,7 +319,9 @@ class KeelXrUiPlugin : Plugin {
             Log.warn("加载 keel_xr_openvr.dll 失败：$dllPath")
             return
         }
-        val runtimeLabel = startSession(loaded, ctx)
+        val persisted = runCatching { ctx.config.read(XrUiPluginSettings.serializer(), SETTINGS_SECTION) }.getOrNull()
+        configuredRuntime = persisted?.runtime.orEmpty()
+        val runtimeLabel = startSession(loaded, ctx, configuredRuntime)
         if (runtimeLabel == null) {
             Log.warn("启动 OpenVR 会话失败：${loaded.sessionLastError()}")
             loaded.close()
@@ -235,9 +335,9 @@ class KeelXrUiPlugin : Plugin {
         }
         val windowManager = buildWindows(loaded)
         val wheelManager = wheel ?: WheelManager(windowManager.theme)
-        val persisted = runCatching { ctx.config.read(XrUiPluginSettings.serializer(), SETTINGS_SECTION) }.getOrNull()
+        seedExternalWindowStates(persisted)
         if (persisted != null) applyPersistedSettings(windowManager, wheelManager, persisted)
-        applyEffects(loaded, windowManager)
+        applyEffects(loaded, windowManager, wheelManager)
         logEvents(windowManager, windowManager.window(MAIN_KEY))
         wheelManager.drainEvents()
         val operate = envFlag("KEEL_XR_OPERATE", default = true)
@@ -262,14 +362,7 @@ class KeelXrUiPlugin : Plugin {
         job = null
         val lastManager = manager
         val lastWheel = wheel
-        val ctx = context
-        if (lastManager != null && lastWheel != null) {
-            runCatching {
-                val snapshot = buildPersistedSettings(lastManager, lastWheel)
-                ctx?.config?.write(XrUiPluginSettings.serializer(), snapshot, SETTINGS_SECTION)
-                ctx?.config?.save()
-            }.onFailure { Log.warn("保存窗口/轮盘设置失败：${it.message}") }
-        }
+        if (lastManager != null && lastWheel != null) saveSettings(lastManager, lastWheel)
         api = null
         manager = null
         wheel = null
@@ -285,6 +378,13 @@ class KeelXrUiPlugin : Plugin {
                 is HostCommand.UpdateWindow -> cmd.reply.complete("宿主已停止")
                 is HostCommand.UnregisterWindow -> cmd.reply.complete("宿主已停止")
                 is HostCommand.SetWindowVisible -> cmd.reply.complete("宿主已停止")
+                is HostCommand.IsWindowClosed -> cmd.reply.complete(false)
+                is HostCommand.GetWindowState -> cmd.reply.complete(null)
+                is HostCommand.SetWindowGeometry -> cmd.reply.complete("宿主已停止")
+                is HostCommand.SetWindowPose -> cmd.reply.complete("宿主已停止")
+                is HostCommand.SetWindowPlacement -> cmd.reply.complete("宿主已停止")
+                is HostCommand.SetWindowOpacity -> cmd.reply.complete("宿主已停止")
+                is HostCommand.SetWindowLodOverride -> cmd.reply.complete("宿主已停止")
                 is HostCommand.SubmitFrame -> Unit
             }
         }
@@ -346,14 +446,14 @@ class KeelXrUiPlugin : Plugin {
         for (entry in windowManager.windows()) {
             registerNativeWindow(loaded, entry, stereo)
         }
-        // 系统轮盘：系统内置右扇区（操作模式）+ 示例插件方向槽位（左=静音、上=重置视图）
+        // 系统轮盘：系统内置右扇区（操作模式）始终可用。
+        // 示例槽位会占用真实扇区，生产默认不注册（避免挤掉下游插件槽位）；演示/联调时设置 KEEL_XR_DEMO_WHEEL=1。
         val wheelManager = WheelManager(theme)
+        val demoWheel = envFlag("KEEL_XR_DEMO_WHEEL", default = false)
         val externalWheel = envString("KEEL_XR_WHEEL_MODE", "").lowercase() in listOf("external", "ext")
-        wheelManager.updateDeclaration(
-            WheelDeclaration(
-                pluginId = PLUGIN_ID,
-                mode = if (externalWheel) WheelHostMode.EXTERNAL else WheelHostMode.SYSTEM_SLOTS,
-                slots = listOf(
+        if (demoWheel || externalWheel) {
+            val demoSlots = if (demoWheel) {
+                listOf(
                     WheelSlot(
                         id = "$PLUGIN_ID.mute",
                         pluginId = PLUGIN_ID,
@@ -397,9 +497,20 @@ class KeelXrUiPlugin : Plugin {
                         enabled = false,
                         order = 2,
                     ),
+                )
+            } else {
+                emptyList()
+            }
+            wheelManager.updateDeclaration(
+                WheelDeclaration(
+                    pluginId = PLUGIN_ID,
+                    mode = if (externalWheel) WheelHostMode.EXTERNAL else WheelHostMode.SYSTEM_SLOTS,
+                    slots = demoSlots,
                 ),
-            ),
-        )
+            )
+        } else {
+            Log.info("示例轮盘槽位未注册（默认不占扇区；演示请设置 KEEL_XR_DEMO_WHEEL=1）")
+        }
         wheel = wheelManager
         return windowManager
     }
@@ -450,17 +561,33 @@ class KeelXrUiPlugin : Plugin {
         if (rc != 0) Log.warn("注册窗口失败（${entry.key}）：$rc（${api.uiLastError()}）")
     }
 
-    private fun startSession(api: KeelXrApi, ctx: PluginContext): String? {
+    private fun startSession(api: KeelXrApi, ctx: PluginContext, configuredRuntime: String): String? {
         val envDll = getenv("KEEL_XR_OPENVR_DLL")?.toKString().orEmpty().trim()
-        val runtimeMode = getenv("KEEL_XR_RUNTIME")?.toKString().orEmpty().trim().lowercase()
-        val forceSteamVr = runtimeMode == "vr"
+        val envRuntime = getenv("KEEL_XR_RUNTIME")?.toKString().orEmpty().trim().lowercase()
+        // 显式模式：环境变量优先，其次插件配置 xrUi.runtime；vr/steamvr 只用 SteamVR（不回退 mock），mock 只用 ovr-mock
+        val runtimeMode = envRuntime.ifEmpty { configuredRuntime.trim().lowercase() }
+        val forceSteamVr = runtimeMode == "vr" || runtimeMode == "steamvr"
+        val forceMock = runtimeMode == "mock" || runtimeMode == "ovr-mock"
         val mockDll = resolveMockOpenVrDll(ctx)
-        val candidates = buildList {
-            if (mockDll.isNotBlank() && !forceSteamVr) add(mockDll to "ovr-mock")
-            if (envDll.isNotBlank() && fileExists(envDll)) add(envDll to "自定义 openvr_api.dll")
-            add("" to "SteamVR")
-            if (mockDll.isNotBlank() && forceSteamVr) add(mockDll to "ovr-mock")
+        if (forceMock && mockDll.isBlank()) {
+            Log.warn("已显式指定 runtime=mock，但未找到 ovr-mock 的 openvr_api.dll")
+            return null
         }
+        val candidates = buildList {
+            when {
+                forceMock -> add(mockDll to "ovr-mock（显式）")
+                forceSteamVr -> {
+                    if (envDll.isNotBlank() && fileExists(envDll)) add(envDll to "自定义 openvr_api.dll")
+                    add("" to "SteamVR")
+                }
+                else -> {
+                    if (mockDll.isNotBlank()) add(mockDll to "ovr-mock")
+                    if (envDll.isNotBlank() && fileExists(envDll)) add(envDll to "自定义 openvr_api.dll")
+                    add("" to "SteamVR")
+                }
+            }
+        }
+        Log.info("OpenVR 运行时选择：mode=${runtimeMode.ifEmpty { "auto" }} candidates=${candidates.joinToString { it.second }}")
         for ((dll, label) in candidates) {
             val rc = memScoped {
                 val config = alloc<keel_xr_session_config>()
@@ -667,7 +794,8 @@ class KeelXrUiPlugin : Plugin {
                     }
                 }
 
-                applyEffects(api, windowManager)
+                applyEffects(api, windowManager, wheel)
+                syncExternalWindowStates(windowManager)
                 logEvents(windowManager, windowManager.window(MAIN_KEY))
 
                 // 视觉状态签名变化 → 触发所有窗口重新合成（仅边框/悬停/锁定时）
@@ -884,11 +1012,27 @@ class KeelXrUiPlugin : Plugin {
                     val owner = decl.ownerPluginId
                     when {
                         decl.key.isBlank() -> cmd.reply.complete("窗口 key 不能为空")
-                        owner.isBlank() || owner == XrHostProtocol.HOST_PLUGIN_ID ->
+                        !isExternalOwner(owner) ->
                             cmd.reply.complete("外部窗口需填写 ownerPluginId（宿主自己的窗口请直接声明）")
                         windowManager.window(decl.key) != null -> cmd.reply.complete("窗口已存在：${decl.key}")
                         else -> {
+                            val persisted = externalWindowStates[decl.key]
                             val entry = windowManager.addWindow(decl)
+                            if (persisted != null) {
+                                WindowStatePersistence.apply(
+                                    windowManager,
+                                    decl.key,
+                                    persisted.toPersistedState(),
+                                    nowMs,
+                                    WindowEventSource.SETTINGS,
+                                    force = true,
+                                )
+                                if (persisted.closed) {
+                                    externalWindowStates[decl.key] = persisted.copy(closed = false)
+                                    saveSettings(windowManager, wheel)
+                                }
+                            }
+                            syncExternalWindowState(windowManager, decl.key)
                             registerNativeWindow(api, entry, stereo)
                             val layout = entry.layout()
                             externalWindows[decl.key] = ExternalWindow(
@@ -897,6 +1041,7 @@ class KeelXrUiPlugin : Plugin {
                                 content = DisplayList(layout.content.width, layout.content.height, UiColor.Transparent, emptyList()),
                                 contentRevision = 0,
                             )
+                            lastExternalOwners[decl.key] = owner
                             Log.info("外部窗口已注册 key=${decl.key} owner=$owner")
                             cmd.reply.complete("")
                         }
@@ -916,11 +1061,13 @@ class KeelXrUiPlugin : Plugin {
                     if (windowManager.window(cmd.key) == null) {
                         cmd.reply.complete("未找到窗口：${cmd.key}")
                     } else {
+                        syncExternalWindowState(windowManager, cmd.key)
                         windowManager.removeWindow(cmd.key)
                         api.windowShowKeyboard(cmd.key, false)
                         api.windowUnregister(cmd.key)
                         windows.remove(cmd.key)
                         externalWindows.remove(cmd.key)
+                        lastExternalOwners.remove(cmd.key)
                         Log.info("外部窗口已注销 key=${cmd.key}")
                         cmd.reply.complete("")
                     }
@@ -930,6 +1077,98 @@ class KeelXrUiPlugin : Plugin {
                         cmd.reply.complete("未找到窗口：${cmd.key}")
                     } else {
                         windowManager.setVisible(cmd.key, cmd.visible)
+                        cmd.reply.complete("")
+                    }
+                }
+                is HostCommand.IsWindowClosed -> {
+                    val live = windowManager.window(cmd.key) != null
+                    cmd.reply.complete(!live && externalWindowStates[cmd.key]?.closed == true)
+                }
+                is HostCommand.GetWindowState -> {
+                    val snapshot = windowManager.snapshot(cmd.key)
+                        ?: externalWindowStates[cmd.key]?.let { WindowStatePersistence.snapshot(it.toPersistedState()) }
+                    cmd.reply.complete(snapshot)
+                }
+                is HostCommand.SetWindowGeometry -> {
+                    if (windowManager.window(cmd.key) == null) {
+                        cmd.reply.complete("未找到窗口：${cmd.key}")
+                    } else {
+                        val source = WindowEventSource.PLUGIN
+                        windowManager.setDpi(cmd.key, cmd.dpi, nowMs, source, force = true)
+                        windowManager.setWidthMetersAtDpi1(cmd.key, cmd.widthMetersAtDpi1, nowMs, source, force = true)
+                        windowManager.setLogicalSize(
+                            cmd.key,
+                            cmd.logicalWidthDp,
+                            cmd.logicalHeightDp,
+                            nowMs,
+                            source,
+                            force = true,
+                        )
+                        syncExternalWindowState(windowManager, cmd.key)
+                        cmd.reply.complete("")
+                    }
+                }
+                is HostCommand.SetWindowPose -> {
+                    if (windowManager.window(cmd.key) == null) {
+                        cmd.reply.complete("未找到窗口：${cmd.key}")
+                    } else {
+                        val pose = WindowPose(
+                            azimuthDeg = cmd.azimuthDeg,
+                            radiusMeters = cmd.radiusMeters,
+                            heightMeters = cmd.heightMeters,
+                            localYawDeg = cmd.yawDeg,
+                            localPitchDeg = cmd.pitchDeg,
+                            localRollDeg = cmd.rollDeg,
+                        )
+                        windowManager.setPose(cmd.key, pose, nowMs, WindowEventSource.PLUGIN, force = true)
+                        syncExternalWindowState(windowManager, cmd.key)
+                        cmd.reply.complete("")
+                    }
+                }
+                is HostCommand.SetWindowPlacement -> {
+                    if (windowManager.window(cmd.key) == null) {
+                        cmd.reply.complete("未找到窗口：${cmd.key}")
+                    } else {
+                        val source = WindowEventSource.PLUGIN
+                        windowManager.setPlacement(cmd.key, cmd.placement, nowMs, source, force = true)
+                        windowManager.window(cmd.key)?.let { entry ->
+                            windowManager.setFollowSettings(
+                                cmd.key,
+                                entry.follow.copy(distance = cmd.followDistance),
+                                nowMs,
+                                source,
+                                force = true,
+                            )
+                        }
+                        syncExternalWindowState(windowManager, cmd.key)
+                        cmd.reply.complete("")
+                    }
+                }
+                is HostCommand.SetWindowOpacity -> {
+                    if (windowManager.window(cmd.key) == null) {
+                        cmd.reply.complete("未找到窗口：${cmd.key}")
+                    } else {
+                        windowManager.setOpacity(cmd.key, cmd.opacity)
+                        syncExternalWindowState(windowManager, cmd.key)
+                        cmd.reply.complete("")
+                    }
+                }
+                is HostCommand.SetWindowLodOverride -> {
+                    val normalized = cmd.tier.trim().uppercase()
+                    if (normalized.isNotEmpty() && normalized != "AUTO" &&
+                        normalized != "LOW" && normalized != "MEDIUM" && normalized != "HIGH"
+                    ) {
+                        cmd.reply.complete("未知 LOD 档位：${cmd.tier}")
+                    } else if (windowManager.window(cmd.key) == null) {
+                        cmd.reply.complete("未找到窗口：${cmd.key}")
+                    } else {
+                        windowManager.setLodOverride(
+                            cmd.key,
+                            WindowStatePersistence.parseLodTier(cmd.tier),
+                            nowMs,
+                            WindowEventSource.PLUGIN,
+                        )
+                        syncExternalWindowState(windowManager, cmd.key)
                         cmd.reply.complete("")
                     }
                 }
@@ -953,7 +1192,7 @@ class KeelXrUiPlugin : Plugin {
         }
     }
 
-    private fun applyEffects(api: KeelXrApi, windowManager: WindowManager) {
+    private fun applyEffects(api: KeelXrApi, windowManager: WindowManager, wheel: WheelManager) {
         for (effect in windowManager.drainEffects()) {
             when (effect) {
                 is WindowEffect.Geometry -> {
@@ -987,10 +1226,20 @@ class KeelXrUiPlugin : Plugin {
                     api.windowSetLod(effect.windowKey, effect.scale)
                 }
                 is WindowEffect.Close -> {
-                    api.windowShowKeyboard(effect.windowKey, false)
-                    api.windowUnregister(effect.windowKey)
-                    windows.remove(effect.windowKey)
-                    externalWindows.remove(effect.windowKey)
+                    val key = effect.windowKey
+                    api.windowShowKeyboard(key, false)
+                    api.windowUnregister(key)
+                    windows.remove(key)
+                    val ext = externalWindows.remove(key)
+                    if (ext != null) {
+                        lastExternalOwners[key] = ext.owner
+                        val closedState = windowManager.lastClosedState(key)
+                        val record = closedState?.toWindowSettings() ?: externalWindowStates[key]
+                        if (record != null) {
+                            externalWindowStates[key] = record.copy(closed = true)
+                            saveSettings(windowManager, wheel)
+                        }
+                    }
                 }
                 is WindowEffect.Visibility -> api.windowSetVisible(effect.windowKey, effect.visible)
                 is WindowEffect.Opacity -> api.windowSetOpacity(effect.windowKey, effect.opacity)
@@ -998,88 +1247,44 @@ class KeelXrUiPlugin : Plugin {
         }
     }
 
-    /** 从插件配置恢复全局设置与宿主窗口状态（外部窗口由拥有者自己持久化）。 */
+    /** 从插件配置恢复全局设置与宿主窗口状态；外部窗口记录在外部窗口按 key 注册时恢复。 */
     private fun applyPersistedSettings(windowManager: WindowManager, wheel: WheelManager, settings: XrUiPluginSettings) {
         settings.showTitleInReadOnly?.let { windowManager.setShowTitleInReadOnly(it) }
         settings.autoExpandToolbar?.let { windowManager.setAutoExpandToolbar(it) }
         settings.wheelVisible?.let { wheel.setVisible(it) }
         settings.systemOperateSlot?.let { wheel.setSystemOperateEnabled(it) }
         for ((key, ws) in settings.windows) {
-            val entry = windowManager.window(key) ?: continue
-            var pose = entry.pose
-            if (ws.azimuthDeg != null) pose = pose.copy(azimuthDeg = ws.azimuthDeg)
-            if (ws.radiusMeters != null) pose = pose.copy(radiusMeters = ws.radiusMeters)
-            if (ws.heightMeters != null) pose = pose.copy(heightMeters = ws.heightMeters)
-            if (ws.yawDeg != 0f || ws.pitchDeg != 0f || ws.rollDeg != 0f) {
-                pose = pose.copy(
-                    localYawDeg = ws.yawDeg,
-                    localPitchDeg = ws.pitchDeg,
-                    localRollDeg = ws.rollDeg,
-                )
-            }
-            if (pose != entry.pose) windowManager.setPose(key, pose, 0L, WindowEventSource.SETTINGS)
-            if (ws.logicalWidthDp != null || ws.logicalHeightDp != null) {
-                windowManager.setLogicalSize(
-                    key,
-                    ws.logicalWidthDp ?: entry.logicalWidthDp,
-                    ws.logicalHeightDp ?: entry.logicalHeightDp,
-                    0L,
-                    WindowEventSource.SETTINGS,
-                )
-            }
-            ws.dpi?.let { windowManager.setDpi(key, it, 0L, WindowEventSource.SETTINGS) }
-            ws.widthMetersAtDpi1?.let { windowManager.setWidthMetersAtDpi1(key, it, 0L, WindowEventSource.SETTINGS) }
-            if (ws.opacity != 1f) windowManager.setOpacity(key, ws.opacity)
-            when (ws.placement) {
-                "FOLLOW_HEAD" -> windowManager.setPlacement(key, WindowPlacementMode.FOLLOW_HEAD, 0L, WindowEventSource.SETTINGS)
-                "WORLD" -> windowManager.setPlacement(key, WindowPlacementMode.WORLD, 0L, WindowEventSource.SETTINGS)
-            }
-            val current = windowManager.window(key) ?: continue
-            var follow: FollowSettings = current.follow
-            var followChanged = false
-            ws.followDistance?.let { follow = follow.copy(distance = it); followChanged = true }
-            ws.keepHorizon?.let { follow = follow.copy(keepHorizon = it); followChanged = true }
-            ws.curvedSurface?.let { follow = follow.copy(curvedSurface = it); followChanged = true }
-            ws.curveRadius?.let { follow = follow.copy(curveRadius = it); followChanged = true }
-            if (followChanged) windowManager.setFollowSettings(key, follow, 0L, WindowEventSource.SETTINGS)
-            if (ws.lodOverride.isNotEmpty()) {
-                val tier = when (ws.lodOverride.uppercase()) {
-                    "LOW" -> LodTier.LOW
-                    "MEDIUM" -> LodTier.MEDIUM
-                    "HIGH" -> LodTier.HIGH
-                    else -> null
-                }
-                windowManager.setLodOverride(key, tier, 0L, WindowEventSource.SETTINGS)
-            }
+            if (windowManager.window(key) == null) continue
+            WindowStatePersistence.apply(
+                windowManager,
+                key,
+                ws.toPersistedState(),
+                0L,
+                WindowEventSource.SETTINGS,
+                force = true,
+            )
+        }
+    }
+
+    /** 读取配置里的外部窗口历史记录（含已关闭/未注册项），按稳定 key 保留。 */
+    private fun seedExternalWindowStates(settings: XrUiPluginSettings?) {
+        externalWindowStates.clear()
+        if (settings == null) return
+        for ((key, ws) in settings.windows) {
+            if (key in HOST_WINDOW_KEYS) continue
+            externalWindowStates[key] = ws
         }
     }
 
     private fun buildPersistedSettings(windowManager: WindowManager, wheel: WheelManager): XrUiPluginSettings {
         val windowsMap = linkedMapOf<String, XrUiWindowSettings>()
+        // 先放入全部外部窗口历史（含已关闭/未注册），再由当前存活窗口覆盖为最新状态
+        for ((key, ws) in externalWindowStates) windowsMap[key] = ws
         for (entry in windowManager.windows()) {
-            val owner = entry.declaration.ownerPluginId
-            if (owner.isNotEmpty() && owner != XrHostProtocol.HOST_PLUGIN_ID) continue
-            windowsMap[entry.key] = XrUiWindowSettings(
-                azimuthDeg = entry.pose.azimuthDeg,
-                radiusMeters = entry.pose.radiusMeters,
-                heightMeters = entry.pose.heightMeters,
-                yawDeg = entry.pose.localYawDeg,
-                pitchDeg = entry.pose.localPitchDeg,
-                rollDeg = entry.pose.localRollDeg,
-                logicalWidthDp = entry.logicalWidthDp,
-                logicalHeightDp = entry.logicalHeightDp,
-                dpi = entry.dpi,
-                widthMetersAtDpi1 = entry.widthMetersAtDpi1,
-                opacity = entry.opacity,
-                placement = entry.placement.name,
-                followDistance = entry.follow.distance,
-                keepHorizon = entry.follow.keepHorizon,
-                curvedSurface = entry.follow.curvedSurface,
-                curveRadius = entry.follow.curveRadius,
-                lodOverride = entry.forceLodTierOverride?.name.orEmpty(),
-            )
+            windowsMap[entry.key] = WindowStatePersistence.capture(entry, closed = false).toWindowSettings()
         }
         return XrUiPluginSettings(
+            runtime = configuredRuntime,
             showTitleInReadOnly = windowManager.showTitleInReadOnly,
             autoExpandToolbar = windowManager.autoExpandToolbar,
             wheelVisible = wheel.wheelVisible,
@@ -1087,6 +1292,74 @@ class KeelXrUiPlugin : Plugin {
             windows = windowsMap,
         )
     }
+
+    private fun saveSettings(windowManager: WindowManager, wheel: WheelManager) {
+        val ctx = context ?: return
+        runCatching {
+            val snapshot = buildPersistedSettings(windowManager, wheel)
+            ctx.config.write(XrUiPluginSettings.serializer(), snapshot, SETTINGS_SECTION)
+            ctx.config.save()
+        }.onFailure { Log.warn("保存窗口/轮盘设置失败：${it.message}") }
+    }
+
+    private fun isExternalOwner(owner: String): Boolean =
+        owner.isNotEmpty() && owner != XrHostProtocol.HOST_PLUGIN_ID
+
+    private fun syncExternalWindowState(windowManager: WindowManager, key: String) {
+        val entry = windowManager.window(key) ?: return
+        if (!isExternalOwner(entry.declaration.ownerPluginId)) return
+        externalWindowStates[key] = WindowStatePersistence.capture(entry, closed = false).toWindowSettings()
+    }
+
+    private fun syncExternalWindowStates(windowManager: WindowManager) {
+        for (entry in windowManager.windows()) {
+            if (!isExternalOwner(entry.declaration.ownerPluginId)) continue
+            externalWindowStates[entry.key] =
+                WindowStatePersistence.capture(entry, closed = false).toWindowSettings()
+        }
+    }
+
+    private fun XrUiWindowSettings.toPersistedState(): WindowPersistedState = WindowPersistedState(
+        azimuthDeg = azimuthDeg,
+        radiusMeters = radiusMeters,
+        heightMeters = heightMeters,
+        yawDeg = yawDeg,
+        pitchDeg = pitchDeg,
+        rollDeg = rollDeg,
+        logicalWidthDp = logicalWidthDp,
+        logicalHeightDp = logicalHeightDp,
+        dpi = dpi,
+        widthMetersAtDpi1 = widthMetersAtDpi1,
+        opacity = opacity,
+        placement = placement,
+        followDistance = followDistance,
+        keepHorizon = keepHorizon,
+        curvedSurface = curvedSurface,
+        curveRadius = curveRadius,
+        lodOverride = lodOverride,
+        closed = closed,
+    )
+
+    private fun WindowPersistedState.toWindowSettings(): XrUiWindowSettings = XrUiWindowSettings(
+        azimuthDeg = azimuthDeg,
+        radiusMeters = radiusMeters,
+        heightMeters = heightMeters,
+        yawDeg = yawDeg,
+        pitchDeg = pitchDeg,
+        rollDeg = rollDeg,
+        logicalWidthDp = logicalWidthDp,
+        logicalHeightDp = logicalHeightDp,
+        dpi = dpi,
+        widthMetersAtDpi1 = widthMetersAtDpi1,
+        opacity = opacity,
+        placement = placement,
+        followDistance = followDistance,
+        keepHorizon = keepHorizon,
+        curvedSurface = curvedSurface,
+        curveRadius = curveRadius,
+        lodOverride = lodOverride,
+        closed = closed,
+    )
 
     /** 注册坐标轴的 3D Surface（billboard 贴窗锚点，收指针；先隐藏，首帧提交后再显示）。 */
     private fun registerGizmoSurface(api: KeelXrApi, overlayKey: String, anchorWindow: String, stereo: Boolean) = memScoped {
@@ -1172,7 +1445,7 @@ class KeelXrUiPlugin : Plugin {
                     "lod=${s.lod.tier}@${s.lod.angularDeg.toInt()}° tex=${s.lod.texWidth}x${s.lod.texHeight}",
             )
             val entry = if (event.key.isNotEmpty()) windowManager.window(event.key) else fallbackEntry
-            val owner = entry?.declaration?.ownerPluginId.orEmpty()
+            val owner = entry?.declaration?.ownerPluginId.orEmpty().ifEmpty { lastExternalOwners[event.key].orEmpty() }
             if (owner.isNotEmpty() && owner != XrHostProtocol.HOST_PLUGIN_ID) {
                 postToPlugin(owner, XrHostProtocol.CHANNEL_WINDOW_EVENT, XrHostProtocol.encodeWindowEvent(event))
             }

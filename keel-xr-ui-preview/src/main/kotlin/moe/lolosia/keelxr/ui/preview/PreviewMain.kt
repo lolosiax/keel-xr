@@ -11,9 +11,11 @@ import kotlin.math.max
 import moe.lolosia.keelxr.api.WindowAspect
 import moe.lolosia.keelxr.api.WindowDeclaration
 import moe.lolosia.keelxr.api.WindowSize
+import moe.lolosia.keelxr.ui.gallery.ComponentGalleryScreen
 import moe.lolosia.keelxr.ui.gallery.WidgetGalleryScreen
 import moe.lolosia.keelxr.ui.runtime.UiLint
 import moe.lolosia.keelxr.ui.runtime.UiRuntime
+import moe.lolosia.keelxr.ui.runtime.UiScreen
 import moe.lolosia.keelxr.ui.theme.VrcColorScheme
 import moe.lolosia.keelxr.ui.theme.VrcColorSchemePresets
 import moe.lolosia.keelxr.ui.theme.VrcTheme
@@ -29,6 +31,7 @@ private data class Tile(
     val hoverId: String? = null,
     val pressId: String? = null,
     val focusId: String? = null,
+    val setup: (UiRuntime) -> Unit = {},
 )
 
 fun main() {
@@ -36,12 +39,13 @@ fun main() {
     outDir.mkdirs()
 
     val lint = StringBuilder()
-    fun renderTile(tile: Tile): Pair<BufferedImage, List<String>> {
-        val runtime = UiRuntime(VrcTheme(tile.theme), WidgetGalleryScreen())
+    fun renderTile(tile: Tile, screenFactory: () -> UiScreen = { WidgetGalleryScreen() }): Pair<BufferedImage, List<String>> {
+        val runtime = UiRuntime(VrcTheme(tile.theme), screenFactory())
         runtime.resize(tile.width.toFloat(), tile.height.toFloat())
         if (tile.hoverId != null) runtime.hoveredId = tile.hoverId
         if (tile.pressId != null) runtime.pressedId = tile.pressId
         if (tile.focusId != null) runtime.focusedId = tile.focusId
+        tile.setup(runtime)
         runtime.invalidate()
         val list = runtime.displayList()
         val issues = UiLint.check(runtime.layoutRoot(), tile.width.toFloat(), tile.height.toFloat(), runtime.theme)
@@ -75,6 +79,41 @@ fun main() {
     )
     val stateRendered = stateTiles.map { it to renderTile(it).first }
     writeSheet(File(outDir, "states.png"), stateRendered, maxRowWidth = 2600)
+
+    // 扩展控件展示：文字排版 / 输入框增强 / 导航与分段 / 图标 / 进度 / 布局 / 对话框
+    val componentFactory: () -> UiScreen = { ComponentGalleryScreen() }
+    val controlsMain = renderTile(Tile("controls", VrcColorSchemePresets.BlueWhite, 1280, 720), componentFactory).first
+    ImageIO.write(controlsMain, "png", File(outDir, "controls.png"))
+    val componentTiles = listOf(
+        Tile("compact", VrcColorSchemePresets.BlueWhite, 360, 720),
+        Tile("medium", VrcColorSchemePresets.BlueWhite, 600, 800),
+        Tile("wide", VrcColorSchemePresets.BlueWhite, 1280, 720),
+        Tile("purple", VrcColorSchemePresets.PurpleWhite, 760, 960),
+        Tile("dark", VrcColorSchemePresets.VrcBlueBlack, 760, 960),
+    )
+    val componentRendered = componentTiles.map { it to renderTile(it, componentFactory).first }
+    writeSheet(File(outDir, "controls-sheet.png"), componentRendered, maxRowWidth = 2340)
+
+    val dialogTiles = listOf(
+        Tile("确认对话框 · 浅色", VrcColorSchemePresets.BlueWhite, 900, 700, setup = { it.state.setFlag("comp.dialog", true) }),
+        Tile("确认对话框 · 暗色", VrcColorSchemePresets.VrcBlueBlack, 900, 700, setup = { it.state.setFlag("comp.dialog", true) }),
+        Tile("可点击 Box 悬停", VrcColorSchemePresets.BlueWhite, 760, 960, hoverId = "comp.click.box"),
+    )
+    val dialogRendered = dialogTiles.map { it to renderTile(it, componentFactory).first }
+    writeSheet(File(outDir, "controls-states.png"), dialogRendered, maxRowWidth = 2700)
+    ImageIO.write(dialogRendered[0].second, "png", File(outDir, "dialog.png"))
+
+    // 滚动到中下部的分段接触表：导航/评分/按钮/进度/布局/图标
+    val sectionTiles = listOf(
+        Tile("输入框与导航", VrcColorSchemePresets.BlueWhite, 1280, 720, setup = { it.scrollOffsets["components"] = 300f }),
+        Tile("按钮与状态", VrcColorSchemePresets.BlueWhite, 1280, 720, setup = { it.scrollOffsets["components"] = 720f }),
+        Tile("布局与图标", VrcColorSchemePresets.BlueWhite, 1280, 720, setup = { it.scrollOffsets["components"] = 9999f }),
+        Tile("暗色 · 布局与图标", VrcColorSchemePresets.VrcBlueBlack, 1280, 720, setup = { it.scrollOffsets["components"] = 9999f }),
+    )
+    val sectionRendered = sectionTiles.map { it to renderTile(it, componentFactory).first }
+    writeSheet(File(outDir, "controls-sections.png"), sectionRendered, maxRowWidth = 2700)
+    ImageIO.write(sectionRendered[1].second, "png", File(outDir, "controls-sections-2.png"))
+    ImageIO.write(sectionRendered[2].second, "png", File(outDir, "controls-sections-3.png"))
 
     File(outDir, "lint.txt").writeText(lint.toString())
     renderWindowPreview(outDir)

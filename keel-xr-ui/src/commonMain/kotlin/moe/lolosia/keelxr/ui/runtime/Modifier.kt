@@ -17,10 +17,17 @@ data class Modifier(
     val border: UiColor? = null,
     val borderWidth: Float = 0f,
     val minHeight: Float? = null,
+    val fillMaxHeight: Boolean = false,
+    val align: ContentAlignment? = null,
+    val horizontalAlign: HorizontalAlignment? = null,
+    val clickableId: String? = null,
+    val onClick: (() -> Unit)? = null,
+    val clickableEnabled: Boolean = true,
 ) {
     fun width(dp: Float): Modifier = copy(widthDp = dp)
     fun height(dp: Float): Modifier = copy(heightDp = dp)
     fun fillMaxWidth(): Modifier = copy(fillMaxWidth = true)
+    fun fillMaxHeight(): Modifier = copy(fillMaxHeight = true)
     fun padding(all: Float): Modifier = copy(
         paddingStart = all,
         paddingEnd = all,
@@ -43,4 +50,17 @@ data class Modifier(
     fun border(color: UiColor, width: Float = 1f, radius: Float = 0f): Modifier =
         copy(border = color, borderWidth = width, backgroundRadius = if (backgroundRadius == 0f) radius else backgroundRadius)
     fun minHeight(value: Float): Modifier = copy(minHeight = value)
+
+    /** Box 子节点按二维对齐；Row/Column 中由具体容器决定是否生效。 */
+    fun align(value: ContentAlignment): Modifier = copy(align = value)
+
+    /** 纵向容器子节点的水平对齐覆盖。 */
+    fun align(value: HorizontalAlignment): Modifier = copy(horizontalAlign = value)
+
+    /** 任意节点点击：悬停/按下/焦点态使用 [id]，命中与键盘激活由运行时统一分发。 */
+    fun clickable(
+        id: String,
+        enabled: Boolean = true,
+        onClick: (() -> Unit)? = null,
+    ): Modifier = copy(clickableId = id, onClick = onClick, clickableEnabled = enabled)
 }

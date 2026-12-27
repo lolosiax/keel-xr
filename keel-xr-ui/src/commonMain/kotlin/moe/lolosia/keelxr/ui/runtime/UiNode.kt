@@ -12,6 +12,7 @@ sealed interface UiNode {
         val children: List<UiNode>,
         val spacing: Float = 0f,
         override val key: String = "",
+        val horizontalAlignment: HorizontalAlignment = HorizontalAlignment.Start,
     ) : UiNode
 
     data class Row(
@@ -20,12 +21,14 @@ sealed interface UiNode {
         val spacing: Float = 0f,
         val verticalCenter: Boolean = false,
         override val key: String = "",
+        val horizontalArrangement: HorizontalArrangement = HorizontalArrangement.Start,
     ) : UiNode
 
     data class Box(
         override val modifier: Modifier = Modifier(),
         val children: List<UiNode>,
         override val key: String = "",
+        val contentAlignment: ContentAlignment = ContentAlignment.TopStart,
     ) : UiNode
 
     data class FlowRow(
@@ -55,6 +58,13 @@ sealed interface UiNode {
         val weight: Int = 400,
         val singleLine: Boolean = false,
         override val key: String = "",
+        val maxLines: Int = 0,
+        val overflow: TextOverflow = TextOverflow.Clip,
+        val textAlign: TextAlign = TextAlign.Left,
+        val lineHeight: Float = 0f,
+        val monospace: Boolean = false,
+        val tooltip: String = "",
+        val onClick: (() -> Unit)? = null,
     ) : UiNode
 
     data class Button(
@@ -64,6 +74,7 @@ sealed interface UiNode {
         val kind: ButtonKind = ButtonKind.Primary,
         val enabled: Boolean = true,
         val onClick: (() -> Unit)? = null,
+        val leadingGlyph: String = "",
     ) : UiNode {
         override val key: String get() = id
     }
@@ -86,6 +97,15 @@ sealed interface UiNode {
         val enabled: Boolean = true,
         val onChange: ((String) -> Unit)? = null,
         val onSubmit: ((String) -> Unit)? = null,
+        val label: String = "",
+        val password: Boolean = false,
+        val errorText: String = "",
+        val maxLength: Int = 0,
+        val multiline: Boolean = false,
+        val keyboardType: KeyboardType = KeyboardType.Text,
+        val numericOnly: Boolean = false,
+        val showPassword: Boolean = false,
+        val showPasswordToggle: Boolean = true,
     ) : UiNode {
         override val key: String get() = id
     }
@@ -145,6 +165,7 @@ sealed interface UiNode {
         val children: List<UiNode>,
         val spacing: Float = 12f,
         override val key: String = "",
+        val horizontalAlignment: HorizontalAlignment = HorizontalAlignment.Start,
     ) : UiNode
 
     data class ListItem(
@@ -155,6 +176,9 @@ sealed interface UiNode {
         val selected: Boolean = false,
         override val modifier: Modifier = Modifier(),
         val onClick: (() -> Unit)? = null,
+        val leadingGlyph: String = "",
+        val trailingGlyph: String = "",
+        val enabled: Boolean = true,
     ) : UiNode {
         override val key: String get() = id
     }
@@ -163,10 +187,100 @@ sealed interface UiNode {
         val value: Float,
         override val modifier: Modifier = Modifier(),
         override val key: String = "",
+        val label: String = "",
+        val tone: UiTone = UiTone.Accent,
+        val indeterminate: Boolean = false,
     ) : UiNode
 
     data class Divider(
         override val modifier: Modifier = Modifier(),
         override val key: String = "",
     ) : UiNode
+
+    data class Icon(
+        val name: String,
+        override val modifier: Modifier = Modifier(),
+        val color: UiColor? = null,
+        val size: Float? = null,
+        override val key: String = "",
+    ) : UiNode
+
+    data class Tabs(
+        val id: String,
+        val items: List<ChoiceItem>,
+        val selected: String,
+        override val modifier: Modifier = Modifier(),
+        val even: Boolean = true,
+        val enabled: Boolean = true,
+        val onSelect: ((String) -> Unit)? = null,
+    ) : UiNode {
+        override val key: String get() = id
+    }
+
+    data class SegmentedControl(
+        val id: String,
+        val options: List<ChoiceItem>,
+        val selected: String,
+        override val modifier: Modifier = Modifier(),
+        val enabled: Boolean = true,
+        val onSelect: ((String) -> Unit)? = null,
+    ) : UiNode {
+        override val key: String get() = id
+    }
+
+    data class NavigationRail(
+        val id: String,
+        val items: List<ChoiceItem>,
+        val selected: String,
+        override val modifier: Modifier = Modifier(),
+        val enabled: Boolean = true,
+        val onSelect: ((String) -> Unit)? = null,
+    ) : UiNode {
+        override val key: String get() = id
+    }
+
+    data class Rating(
+        val id: String,
+        val value: Int,
+        override val modifier: Modifier = Modifier(),
+        val max: Int = 5,
+        val readOnly: Boolean = true,
+        val enabled: Boolean = true,
+        val onChange: ((Int) -> Unit)? = null,
+    ) : UiNode {
+        override val key: String get() = id
+    }
+
+    data class Spinner(
+        override val modifier: Modifier = Modifier(),
+        override val key: String = "",
+        val tone: UiTone = UiTone.Accent,
+        val label: String = "",
+        val size: Float? = null,
+    ) : UiNode
+
+    data class Snackbar(
+        val message: String,
+        override val modifier: Modifier = Modifier(),
+        override val key: String = "",
+        val tone: UiTone = UiTone.Neutral,
+        val actionText: String = "",
+        val onAction: (() -> Unit)? = null,
+    ) : UiNode
+
+    data class AlertDialog(
+        val id: String,
+        val title: String,
+        val message: String,
+        override val modifier: Modifier = Modifier(),
+        val confirmText: String = "确认",
+        val cancelText: String = "取消",
+        val showCancel: Boolean = true,
+        val tone: UiTone = UiTone.Accent,
+        val dismissOnScrim: Boolean = false,
+        val onConfirm: (() -> Unit)? = null,
+        val onCancel: (() -> Unit)? = null,
+    ) : UiNode {
+        override val key: String get() = id
+    }
 }

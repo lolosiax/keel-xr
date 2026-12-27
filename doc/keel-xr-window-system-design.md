@@ -391,7 +391,7 @@ data class WindowEvent(
 - `keel-xr-ui`：默认轮盘组件（环形扇区、图标/文字/角标、hover/高亮/触觉、二级菜单、边界坡）；跟随主题配色与字体；系统内置行为注册（`wheel.operate` 固定右扇区）。
 - `keel-xr-openvr`：轮盘键（左/右手，沿用 vrc-panel 轮盘的按 X 唤起习惯与 `action_priority` 优先级策略）、摇杆/位移/朝向输入、轮盘 Overlay 位姿与输入路由、X 键事件捕获；**不使用** `VROverlayFlags_MakeOverlaysInteractiveIfVisible` 全局 laser mouse（会抢占全部手柄输入；射线由引擎自绘）。
 - `ovr-mock-plugin`：R/Alt 轮盘模拟沿用并扩展为可注入行为槽位与选择事件，用于自动化。
-- `keel-plugin-xr-ui`：示例插件，演示注册方向行为槽位与 `EXTERNAL` 模式。
+- `keel-plugin-xr-ui`：示例插件；演示槽位默认关闭（`KEEL_XR_DEMO_WHEEL=1` 才注册），避免占用扇区影响下游插件；`EXTERNAL` 模式仍可经 `KEEL_XR_WHEEL_MODE=external` 演示。
 - `vrc-panel`（后续迁移）：将现有静音、好友/快捷按钮注册为轮盘行为（静音放左扇区），控制显隐；或切到 `EXTERNAL` 按协议自行渲染并处理轮盘事件。
 
 ### 10.2 两种接入模式
@@ -477,7 +477,8 @@ data class WheelDeclaration(
   - `keel-xr-ui`：`wheel/` 包 `WheelDefaults`/`WheelGeometry`/`WheelRegistry`（系统内置右扇区 `wheel.operate`、扇区冲突拒绝与自动分配、隐藏不占位/禁用不可触发）/`WheelManager`（轮盘键按住展开/松开触发、X 键确认与操作模式退出、指针悬停与点击、按扇区注入选择、EXTERNAL 事件流与默认 UI 隐藏、触觉 tick）/`WheelIcons`/`WheelCompositor`（浅色云母主题圆盘与方向卡片、悬停高亮与操作提示）；`WheelSystemTest` 覆盖排序/冲突/显隐/选择/外置事件/合成；JVM 预览新增 `wheel-states.png`、`wheel-open.png`；
   - `keel-xr-openvr`：C ABI 3 新增 `KEEL_XR_UI_EVENT_WHEEL_KEY(11)/WHEEL_X(12)/WHEEL_CANCEL(13)/WHEEL_SELECT(14)` 与 `keel_xr_ui_set_wheel_active`；`action_priority` 按手提权（`/actions/keelxr/in/Wheel` 左 X、`/actions/keelxr/in/Confirm` 右 A，自动生成临时 action 清单；旧运行时回退菜单键/A 键）；轮盘复用多窗口宿主作为跟随头显的独立 Overlay，关闭即注销；
   - `ovr-mock-plugin`：`POST /wheel`（open/close/toggle/confirm/x/cancel/select+sector）与 `keel_xr_mock_take_wheel_request`，`/state.wheel`；`OpenWheel`/`keelxr/in/Wheel`/`Confirm` 动作句柄固定，支持 R/Alt 与 `/input/digital` 注入；
-  - `keel-plugin-xr-ui`：注册示例槽位（左=静音、上=重置视图、下=禁用麦克风）并消费 `WheelEvent`，右扇区触发操作模式；`KEEL_XR_WHEEL_MODE=external` 演示 EXTERNAL；mock 已端到端验证展开/悬停/确认/取消/右扇区进入操作模式/X 退出/动作注入。
+  - `keel-plugin-xr-ui`：示例槽位改为开发开关 `KEEL_XR_DEMO_WHEEL=1` 控制（左=静音、上=更多子菜单、下=禁用麦克风），默认不占扇区；右扇区触发操作模式；`KEEL_XR_WHEEL_MODE=external` 演示 EXTERNAL；mock 已端到端验证展开/悬停/确认/取消/右扇区进入操作模式/X 退出/动作注入。
+  - 运行时显式配置：`KEEL_XR_RUNTIME=vr|mock` 或插件配置 `xrUi.runtime`（`vr` 只用 SteamVR、`mock` 只用 ovr-mock、`auto` 优先 mock）；下游 `vrc-panel` 的 `runtimeMode` 需与之匹配；单一 OpenVR 初始化者切换后再共用 SteamVR。
 - **P2**：系统级 3D Surface 与坐标轴 Gizmo——已落地（2026-12-27）：
   - `keel-xr-api`：`Scene3dSurface`/`Scene3dBillboard`/`Scene3dAnchor`/`Scene3dMode`；`WindowEventType` 新增 `ROTATION_CHANGED`；
   - `keel-xr-ui`：`gizmo/` 包 `GizmoHandle`/`GizmoMetrics`/`GizmoProjection`（假 3D 透视相机与 FOV）/`GizmoController`（中心方块优先的 12dp 命中、轴段/椭圆环折线命中、平移 0.01m 吸附与 0.10m 大刻度、旋转 5° 吸附与 15° 大刻度、触觉 tick、位置折算回极坐标并写入局部 yaw/pitch/roll）/`GizmoCompositor`（三轴红绿蓝、三环高亮刻度、中心方块、数值 HUD、主题玻璃底盘）；`WindowPose` 增加局部旋转字段，`WindowManager.setPose` 发 `POSITION_CHANGED` + `ROTATION_CHANGED`；`GizmoTest` 与预览 `gizmo-states.png`/`gizmo.png`；

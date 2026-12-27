@@ -17,4 +17,5 @@ data class WindowStateSnapshot(
     val follow: FollowSettings = FollowSettings(),
     val capabilities: WindowCapabilities = WindowCapabilities(),
     val visible: Boolean = true,
+    val opacity: Float = 1f,
 )

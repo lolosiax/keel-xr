@@ -22,4 +22,6 @@ data class XrUiWindowSettings(
     val curvedSurface: Boolean? = null,
     val curveRadius: Float? = null,
     val lodOverride: String = "",
+    /** 用户是否通过窗口边框关闭；重新注册同 key 即重新打开并清除。 */
+    val closed: Boolean = false,
 )

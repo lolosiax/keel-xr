@@ -89,7 +89,7 @@
   - 移动长胶囊（底栏中间宽按钮，约 `(0.486, 0.965)`）按住拖动 → 释放时 `POSITION_CHANGED` 且 `/state` transform 按极坐标更新；跟随视线模式下拖动会先切回世界锁定（`PLACEMENT_MODE_CHANGED`）。
   - 完整工具栏展开后按钮组在默认胶囊左侧：设置/跟随视线↔世界坐标/坐标轴；跟随视线切换后 `/state` 对应窗口 `transform_kind=2`（HMD 相对），切回世界 `transform_kind=1`。
   - LOD：`POST /pose {"device":"hmd","z":-0.8}` 靠近后约 120ms 升档（`LOD_CHANGED`、`pixel_width/height` 变大）；移远且持续约 600ms 降档（带 ±15% 回差）。
-- 插件环境变量：`KEEL_XR_RUNTIME=vr|mock`、`KEEL_XR_OVERLAY_MODE=world|hmd`（默认 `world`；`hmd` 为跟随视线）、`KEEL_XR_OPERATE=0|1`（默认 1 操作态；0 为只读启动）、`KEEL_XR_SECOND_WINDOW=0|1`（默认 1 显示 9:16 通知窗口）、`KEEL_XR_THEME=<preset id>`、`KEEL_XR_STEREO=1`（各窗口双目 SBS 平行渲染：纹理宽为单眼两倍并置 `SideBySide_Parallel`）、`KEEL_XR_OVERLAY_WIDTH`、`KEEL_XR_ANCHOR_DISTANCE/LATERAL/HEIGHT`、`KEEL_XR_SHOW_TITLE_READONLY=0|1`、`KEEL_XR_AUTO_EXPAND=0|1`、`KEEL_XR_WHEEL_MODE=external|slots`、`KEEL_XR_AXES=1`、`KEEL_XR_GIZMO_SNAP=0|1`、`KEEL_XR_DUMP_FRAME=<path>`。`/state` 的 overlay `transform_kind`（1=世界固定、2=HMD 相对）、`width_meters`（含外延操作区的整表面物理宽度）、`pixel_width/height`（LOD/DPI 后的单眼纹理像素，SBS 时宽为 2 倍）与 `sbs` 字段可用于自动化断言；预览不按眼显示整张 SBS 贴图，而是按当前视图选半边（单目取左半，双目各取对应半边）。
+- 插件环境变量：`KEEL_XR_RUNTIME=vr|mock`（显式指定 OpenVR 运行时，优先于插件配置 `xrUi.runtime`；`vr`/`steamvr` 只用 SteamVR 不回退 mock，`mock` 只用 ovr-mock，留空/`auto` 优先 mock 再 SteamVR）、`KEEL_XR_DEMO_WHEEL=1`（注册演示轮盘槽位；默认关闭，生产不占扇区）、`KEEL_XR_OVERLAY_MODE=world|hmd`（默认 `world`；`hmd` 为跟随视线）、`KEEL_XR_OPERATE=0|1`（默认 1 操作态；0 为只读启动）、`KEEL_XR_SECOND_WINDOW=0|1`（默认 1 显示 9:16 通知窗口）、`KEEL_XR_THEME=<preset id>`、`KEEL_XR_STEREO=1`（各窗口双目 SBS 平行渲染：纹理宽为单眼两倍并置 `SideBySide_Parallel`）、`KEEL_XR_OVERLAY_WIDTH`、`KEEL_XR_ANCHOR_DISTANCE/LATERAL/HEIGHT`、`KEEL_XR_SHOW_TITLE_READONLY=0|1`、`KEEL_XR_AUTO_EXPAND=0|1`、`KEEL_XR_WHEEL_MODE=external|slots`、`KEEL_XR_AXES=1`、`KEEL_XR_GIZMO_SNAP=0|1`、`KEEL_XR_DUMP_FRAME=<path>`。下游联调时 `vrc-panel` 的 `runtimeMode` 需与 `keel-xr-ui` 的运行时一致（都用 mock：`runtimeMode=desktop` + `KEEL_XR_RUNTIME=mock` 或留 auto；都用 SteamVR：`runtimeMode=vr` + `KEEL_XR_RUNTIME=vr` 或配置 `xrUi.runtime: vr`），单一 OpenVR 初始化者切换完成前不能一个 vr 一个 mock。`/state` 的 overlay `transform_kind`（1=世界固定、2=HMD 相对）、`width_meters`（含外延操作区的整表面物理宽度）、`pixel_width/height`（LOD/DPI 后的单眼纹理像素，SBS 时宽为 2 倍）与 `sbs` 字段可用于自动化断言；预览不按眼显示整张 SBS 贴图，而是按当前视图选半边（单目取左半，双目各取对应半边）。
 - Action 输入：
   ```bash
   curl -s -X POST http://127.0.0.1:17171/input/digital -d '{"action":"/actions/test/in/Trigger","state":true}'
@@ -101,7 +101,7 @@
 ### 3.4 轮盘（P1）与坐标轴 Gizmo / 3D Surface（P2）
 
 - **轮盘**（`keel-xr.system.wheel`，480×480dp/0.62m，跟随头显 0.62m；展开时才注册并显示，收起即注销）：
-  - 默认插件注册示例槽位：左=静音（`demo.toggleMute`）、上=重置视图（`demo.resetView`）、下=禁用麦克风；系统内置右扇区=操作模式（`window.operate.toggle`）。
+  - 生产默认不注册示例槽位（避免占用左/上/下扇区挤掉下游 `vrc-panel`/`vrc-vrcft` 等插件槽位）；系统内置右扇区=操作模式（`window.operate.toggle`）始终可用。演示/联调需显式设置 `KEEL_XR_DEMO_WHEEL=1`，此时注册示例槽位：左=静音（`demo.toggleMute`）、上=「更多」子菜单（重置视图/截图）、下=禁用麦克风。
   - 只读态下展开/悬停/确认：
     ```bash
     KEEL_XR_OPERATE=0 ./gradlew.bat --no-daemon --console=plain :keel-plugin-xr-ui:keelRun "-Pkeel.run.serveMs=120000" "-Pkeel.run.port=off"
@@ -115,7 +115,7 @@
     ```
   - 按住/松开语义也可用 OpenVR Input 动作验证（模拟 R/Alt 或手柄左 X）：`POST /input/digital {"action":"OpenWheel"}`（等价 `/actions/keelxr/in/Wheel`）按住展开、松开时已悬停则触发否则取消；`POST /input/digital {"action":"Confirm","state":true}`（`/actions/keelxr/in/Confirm`）作 X 确认。插件日志应出现「轮盘展开 / 悬停 / 选择 / 收起」与 `窗口事件 OPERATE_MODE_CHANGED`。
   - `KEEL_XR_WHEEL_MODE=external`：系统隐藏默认轮盘 UI（不创建 `keel-xr.system.wheel`），但仍推送 `Opened/Hover/SlotSelected/Closed/OperateToggle` 事件序列（插件日志可见）。
-  - **二级子菜单**：示例 UP 槽位为「更多」（子项：重置视图/截图）。`/wheel open` → `/wheel select {"sector":"up"}` 进入子菜单（日志「轮盘进入子菜单」），再 `/wheel select {"sector":"left"}` 触发 `demo.resetView` 并收起；子菜单内 `/wheel back` 或 `cancel` 返回上一级。
+  - **二级子菜单（需 `KEEL_XR_DEMO_WHEEL=1`）**：示例 UP 槽位为「更多」（子项：重置视图/截图）。`/wheel open` → `/wheel select {"sector":"up"}` 进入子菜单（日志「轮盘进入子菜单」），再 `/wheel select {"sector":"left"}` 触发 `demo.resetView` 并收起；子菜单内 `/wheel back` 或 `cancel` 返回上一级。
   - **设置对话框**：操作态下点击主窗口设置按钮（默认 1280×720 时表面归一化约 `(0.344, 0.970)`；悬浮操作区约 1s 自动展开工具栏）打开；`/key {"type":"esc"}` 或对话框 ×/关闭按钮退出（日志「设置对话框已关闭（Esc）」）。
   - **握持键关吸附**：`/input/digital {"action":"keelxr/in/Modifier","state":true/false}` 切换 `GizmoModifier` 事件（日志「坐标轴握持修饰键 held=… snap=…」）。
 - **坐标轴 Gizmo**（`keel-xr.gizmo.<windowKey>`，360×360dp/0.35m，贴目标窗口中心并沿视线朝眼睛前移 0.055m，每帧按 HMD 位姿 billboard）：

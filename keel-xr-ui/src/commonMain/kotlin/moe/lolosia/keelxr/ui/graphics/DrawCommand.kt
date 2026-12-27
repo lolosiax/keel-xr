@@ -27,6 +27,7 @@ sealed interface DrawCommand {
         val weight: Int = 400,
         val maxWidth: Float = 0f,
         val maxHeight: Float = 0f,
+        val monospace: Boolean = false,
     ) : DrawCommand
 
     data class Line(

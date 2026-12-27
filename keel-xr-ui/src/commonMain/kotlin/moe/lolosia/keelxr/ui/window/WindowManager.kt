@@ -36,6 +36,7 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
     private val entries: MutableList<WindowEntry> = mutableListOf()
     private val pendingEvents: MutableList<WindowEvent> = mutableListOf()
     private val pendingEffects: MutableList<WindowEffect> = mutableListOf()
+    private val closedStates: MutableMap<String, WindowPersistedState> = mutableMapOf()
     private var lastActiveKey: String? = null
     private var sequence: Long = 0L
     private var blankDown: Boolean = false
@@ -46,17 +47,29 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
 
     fun addWindow(
         declaration: WindowDeclaration,
-        initialPose: WindowPose = WindowPose(radiusMeters = declaration.follow.distance.coerceAtLeast(0.5f)),
+        initialPose: WindowPose = defaultPose(declaration),
         initialLocked: Boolean = false,
+        initialOpacity: Float = declaration.opacity,
     ): WindowEntry {
-        val entry = WindowEntry(declaration, initialPose, initialLocked)
+        val entry = WindowEntry(declaration, initialPose, initialLocked, initialOpacity)
         entries.add(entry)
         refreshLodMetrics(entry)
         pendingEffects += geometryEffect(entry)
         pendingEffects += poseEffect(entry)
         pendingEffects += lodEffect(entry)
+        if (entry.opacity != 1f) pendingEffects += WindowEffect.Opacity(entry.key, entry.opacity)
         return entry
     }
+
+    /** 声明默认位姿：优先声明里的初始极坐标/旋转字段，缺省沿用历史默认值。 */
+    private fun defaultPose(declaration: WindowDeclaration): WindowPose = WindowPose(
+        azimuthDeg = declaration.azimuthDeg ?: 0f,
+        radiusMeters = declaration.radiusMeters ?: declaration.follow.distance.coerceAtLeast(0.5f),
+        heightMeters = declaration.heightMeters ?: WindowChromeMetrics.defaultHeightMeters,
+        localYawDeg = declaration.yawDeg,
+        localPitchDeg = declaration.pitchDeg,
+        localRollDeg = declaration.rollDeg,
+    )
 
     fun removeWindow(key: String) {
         val entry = window(key) ?: return
@@ -64,6 +77,9 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
         if (activeKey == key) activeKey = null
         if (lastActiveKey == key) lastActiveKey = null
     }
+
+    /** 最近一次通过窗口边框关闭前的最终状态（含 closed=true）；未关闭过返回 null。 */
+    fun lastClosedState(key: String): WindowPersistedState? = closedStates[key]
 
     /** 设置对话框当前归属窗口（模态，全局唯一）；null 表示未打开。 */
     private fun settingsOwner(): WindowEntry? = entries.firstOrNull { it.settingsOpen }
@@ -440,14 +456,26 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
         return true
     }
 
-    fun setPlacement(key: String, mode: WindowPlacementMode, nowMs: Long, source: WindowEventSource = WindowEventSource.USER): Boolean {
+    fun setPlacement(
+        key: String,
+        mode: WindowPlacementMode,
+        nowMs: Long,
+        source: WindowEventSource = WindowEventSource.USER,
+        force: Boolean = false,
+    ): Boolean {
         val entry = window(key) ?: return false
-        return setPlacementInternal(entry, mode, source)
+        return setPlacementInternal(entry, mode, source, force)
     }
 
-    fun setFollowSettings(key: String, settings: FollowSettings, nowMs: Long, source: WindowEventSource = WindowEventSource.SETTINGS): Boolean {
+    fun setFollowSettings(
+        key: String,
+        settings: FollowSettings,
+        nowMs: Long,
+        source: WindowEventSource = WindowEventSource.SETTINGS,
+        force: Boolean = false,
+    ): Boolean {
         val entry = window(key) ?: return false
-        if (entry.locked) return false
+        if (entry.locked && !force) return false
         if (entry.follow == settings) return false
         entry.follow = settings
         emit(WindowEventType.FOLLOW_SETTINGS_CHANGED, entry, source)
@@ -456,9 +484,15 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
     }
 
     /** 物理宽度（dpi=1 时的卡片宽度，米）；设置对话框精确输入。锁定时禁用。 */
-    fun setWidthMetersAtDpi1(key: String, value: Float, nowMs: Long, source: WindowEventSource = WindowEventSource.SETTINGS): Boolean {
+    fun setWidthMetersAtDpi1(
+        key: String,
+        value: Float,
+        nowMs: Long,
+        source: WindowEventSource = WindowEventSource.SETTINGS,
+        force: Boolean = false,
+    ): Boolean {
         val entry = window(key) ?: return false
-        if (entry.locked) return false
+        if (entry.locked && !force) return false
         val clamped = ((value.coerceIn(0.2f, 3.0f) * 100f).roundToInt() / 100f)
         if (clamped == entry.widthMetersAtDpi1) return false
         entry.widthMetersAtDpi1 = clamped
@@ -483,9 +517,15 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
      * 直接设置窗口位姿（坐标轴 Gizmo 拖拽 / 设置精确输入）。锁定位置时禁用；
      * 位置变化发 [WindowEventType.POSITION_CHANGED]，局部旋转变化额外发 [WindowEventType.ROTATION_CHANGED]。
      */
-    fun setPose(key: String, pose: WindowPose, nowMs: Long, source: WindowEventSource = WindowEventSource.USER): Boolean {
+    fun setPose(
+        key: String,
+        pose: WindowPose,
+        nowMs: Long,
+        source: WindowEventSource = WindowEventSource.USER,
+        force: Boolean = false,
+    ): Boolean {
         val entry = window(key) ?: return false
-        if (entry.locked) return false
+        if (entry.locked && !force) return false
         if (entry.pose == pose) return false
         val rotationChanged = entry.pose.localYawDeg != pose.localYawDeg ||
             entry.pose.localPitchDeg != pose.localPitchDeg ||
@@ -497,15 +537,28 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
         return true
     }
 
-    fun setDpi(key: String, dpi: Float, nowMs: Long, source: WindowEventSource = WindowEventSource.SETTINGS): Boolean {
+    fun setDpi(
+        key: String,
+        dpi: Float,
+        nowMs: Long,
+        source: WindowEventSource = WindowEventSource.SETTINGS,
+        force: Boolean = false,
+    ): Boolean {
         val entry = window(key) ?: return false
-        if (entry.locked || !entry.capabilities.dpiAdjustable) return false
+        if (!force && (entry.locked || !entry.capabilities.dpiAdjustable)) return false
         return applyDpi(entry, dpi, nowMs, emitEvent = true, source = source)
     }
 
-    fun setLogicalSize(key: String, widthDp: Float, heightDp: Float, nowMs: Long, source: WindowEventSource = WindowEventSource.USER): Boolean {
+    fun setLogicalSize(
+        key: String,
+        widthDp: Float,
+        heightDp: Float,
+        nowMs: Long,
+        source: WindowEventSource = WindowEventSource.USER,
+        force: Boolean = false,
+    ): Boolean {
         val entry = window(key) ?: return false
-        if (entry.locked || !entry.capabilities.resizable) return false
+        if (!force && (entry.locked || !entry.capabilities.resizable)) return false
         val layout = entry.layout()
         val maxCardW = WindowChromeMetrics.maxTextureWidth / (entry.dpi * entry.lodScale).coerceAtLeast(0.01f) - WindowChromeMetrics.dpiColumnWidth
         val maxCardH = WindowChromeMetrics.maxTextureHeight / (entry.dpi * entry.lodScale).coerceAtLeast(0.01f) - WindowChromeMetrics.stripHeight
@@ -820,7 +873,7 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
         if (dpiChanged) entry.dpi = decl.dpi
         val lodChanged = entry.forceLodTierOverride != null
         if (lodChanged) entry.forceLodTierOverride = null
-        setOpacity(entry.key, 1.0f)
+        setOpacity(entry.key, decl.opacity)
 
         refreshLodMetrics(entry)
         if (poseChanged) pendingEffects += poseEffect(entry)
@@ -841,9 +894,14 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
         return v - 180f
     }
 
-    private fun setPlacementInternal(entry: WindowEntry, mode: WindowPlacementMode, source: WindowEventSource): Boolean {
+    private fun setPlacementInternal(
+        entry: WindowEntry,
+        mode: WindowPlacementMode,
+        source: WindowEventSource,
+        force: Boolean = false,
+    ): Boolean {
         if (entry.placement == mode) return false
-        if (entry.locked) return false
+        if (entry.locked && !force) return false
         entry.placement = mode
         emit(WindowEventType.PLACEMENT_MODE_CHANGED, entry, source)
         pendingEffects += poseEffect(entry)
@@ -853,6 +911,7 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
     private fun closeWindow(entry: WindowEntry, nowMs: Long) {
         val key = entry.key
         val snapshot = snapshotOf(entry)
+        closedStates[key] = WindowStatePersistence.capture(entry, closed = true)
         sequence += 1
         pendingEvents += WindowEvent(
             type = WindowEventType.CLOSED,
@@ -1072,6 +1131,7 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
             follow = entry.follow,
             capabilities = entry.capabilities,
             visible = entry.visible,
+            opacity = entry.opacity,
         )
     }
 

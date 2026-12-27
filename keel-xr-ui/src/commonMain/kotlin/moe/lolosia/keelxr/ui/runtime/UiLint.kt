@@ -20,10 +20,13 @@ object UiLint {
                     issues += "零尺寸节点：$label"
                 }
             }
-            if (isInteractive(node) && (box.width < minTarget || box.height < minTarget)) {
+            // 行内链接/可点击文本按字面尺寸点击，不强制 32dp 射线目标
+            if (UiInteraction.isInteractive(node) && node !is UiNode.AlertDialog && node !is UiNode.Text &&
+                (box.width < minTarget || box.height < minTarget)
+            ) {
                 issues += "交互目标过小：$label (${box.width.toInt()}x${box.height.toInt()} < $minTarget)"
             }
-            if (node is UiNode.Text && node.text.isNotEmpty() && node.singleLine) {
+            if (node is UiNode.Text && node.text.isNotEmpty() && node.singleLine && node.overflow != TextOverflow.Ellipsis) {
                 val fontSize = node.fontSize ?: theme.style.fontSizeBody
                 val available = box.width - node.modifier.paddingStart - node.modifier.paddingEnd
                 val ideal = UiTextMetrics.measure(node.text, fontSize, node.weight, 0f).width
@@ -36,12 +39,6 @@ object UiLint {
         }
         walk(root, 0)
         return issues.distinct()
-    }
-
-    private fun isInteractive(node: UiNode): Boolean = when (node) {
-        is UiNode.Button, is UiNode.IconButton, is UiNode.TextField, is UiNode.Checkbox,
-        is UiNode.Switch, is UiNode.Slider, is UiNode.Chip, is UiNode.ListItem -> node.key.isNotEmpty()
-        else -> false
     }
 
     private fun describe(node: UiNode): String {
@@ -65,6 +62,14 @@ object UiLint {
             is UiNode.ListItem -> "ListItem"
             is UiNode.Progress -> "Progress"
             is UiNode.Divider -> "Divider"
+            is UiNode.Icon -> "Icon"
+            is UiNode.Tabs -> "Tabs"
+            is UiNode.SegmentedControl -> "SegmentedControl"
+            is UiNode.NavigationRail -> "NavigationRail"
+            is UiNode.Rating -> "Rating"
+            is UiNode.Spinner -> "Spinner"
+            is UiNode.Snackbar -> "Snackbar"
+            is UiNode.AlertDialog -> "AlertDialog"
         }
         val extra = when (node) {
             is UiNode.Text -> ":${node.text.take(16)}"
@@ -73,6 +78,13 @@ object UiLint {
             is UiNode.ListItem -> ":${node.title}"
             is UiNode.TextField -> ":${node.placeholder}"
             is UiNode.Badge -> ":${node.label}"
+            is UiNode.Icon -> ":${node.name}"
+            is UiNode.Tabs -> ":${node.id}"
+            is UiNode.SegmentedControl -> ":${node.id}"
+            is UiNode.NavigationRail -> ":${node.id}"
+            is UiNode.Rating -> ":${node.id}"
+            is UiNode.Snackbar -> ":${node.message.take(16)}"
+            is UiNode.AlertDialog -> ":${node.title}"
             else -> ""
         }
         return kind + (if (node.key.isNotEmpty()) "[${node.key}]" else "") + extra

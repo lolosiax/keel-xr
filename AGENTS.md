@@ -23,13 +23,16 @@
 - `keel-ui/`：从 `keel` 迁入的既有 UI 运行时（协议/RPC/WebView 桥，纯 Kotlin，不依赖 Compose），坐标与包名不变。
 - `keel-ui-ksp/`：从 `keel` 迁入的既有 `@UiApi` KSP 生成器（JVM 工具链 21）。
 - `keel-plugin-webview/`：从 `keel` 迁入的通用 WebView2 壳插件（mingwX64 插件 + `native/` C++ WebView2 外壳）；WebView2 SDK 通过 `tools/thirdparty/manifest.json` 的 `webview2` 条目拉取，不 vendor 头文件/二进制入库。
-- `keel-xr-ui/`：新的声明式 UI 核心（纯 Kotlin commonMain：Theme 预设与种子派生、约束布局、基础控件、交互状态机、`DisplayList` 指令集与 `KXDL` 二进制编码、`UiLint`、示例 `gallery/WidgetGalleryScreen`）。
-- `keel-xr-ui-preview/`：JVM 预览/校验工具（Java2D 执行 DisplayList，导出多尺寸×多主题接触表、交互态图与 lint；不进插件发行包）。
-- `keel-plugin-xr-ui/`：Keel 演示插件（mingwX64）：动态加载 `keel_xr_openvr.dll`、优先 SteamVR/回退 ovr-mock、轮询输入事件驱动画廊页面并按 revision 提交 DisplayList。
+- `keel-xr-ui/`：新的声明式 UI 核心（纯 Kotlin commonMain：Theme 预设与种子派生、约束布局/对齐/Arrangement/weight、基础控件与增强控件 `Icon`/`Tabs`/`SegmentedControl`/`NavigationRail`/`Rating`/`Spinner`/`Snackbar`/`AlertDialog`、`Modifier.clickable`、交互状态机与 `UiNavigator`、`DisplayList` 指令集与 `KXDL` 二进制编码（v1 兼容，op 7 等宽文本）、`UiLint`、`window/` 窗口管理/持久化与 `wheel/`/`gizmo/`、示例 `gallery/WidgetGalleryScreen` 与 `gallery/ComponentGalleryScreen`）。
+- `keel-xr-ui-preview/`：JVM 预览/校验工具（Java2D 执行 DisplayList，导出多尺寸×多主题接触表、交互态图、控件示例与 lint；不进插件发行包）。
+- `keel-xr-openvr/`：OpenVR 适配层与 C ABI（多窗口 Overlay、轮盘/3D Surface、`ui_engine.cpp` D3D11 + Direct2D/DirectWrite 执行 KXDL，含 op 7 等宽文本）。
+- `keel-plugin-xr-ui/`：Keel 宿主插件（mingwX64）：动态加载 `keel_xr_openvr.dll`、显式 `KEEL_XR_RUNTIME=vr|mock`、轮询输入事件驱动页面并按 revision 提交 DisplayList；提供 `@PublicApi` 宿主桥接（外部窗口/轮盘/场景/设置/查询与控制），外部窗口用 `keel-xr-ui/window/` 的 `WindowPersistedState`/`WindowStatePersistence` 恢复与保存。
+- `keel-xr-desktop/`（原生 DLL 位于 `keel-plugin-xr-desktop/native/`）：桌面运行时后端（Win32 + D2D1 `HwndRenderTarget` + DirectWrite 执行 KXDL，C ABI `keel_xr_desktop.h` 含剪贴板/打开链接/文件拖放/基本键盘输入）。
+- `keel-plugin-xr-desktop/`：桌面主面板 Keel 宿主插件（mingwX64，manifest id `keel-xr-desktop`，发布坐标 `moe.lolosia.keel.plugins:keel-plugin-xr-desktop:0.3.0-SNAPSHOT@keel`）：左侧导航 + 内容区裁剪平移合成，插件通过 `DesktopHostProtocol`（`keel-xr/desktop-frame|desktop-input|desktop-page-event`）提交页面帧/接收输入，经 `@PublicApi` 注册/切换页面与调用桌面剪贴板/打开链接；原生 DLL 以资源 `resources/native/keel_xr_desktop.dll` 物化。
+- `keel-xr-api/`：窗口/容器/事件/轮盘/3D Surface/桌面宿主协议（`DesktopPageDeclaration`/`DesktopInputEvent`/`DesktopPageEvent`/`DesktopHostProtocol`）/运行时契约。
 - `keel-xr-ui-designer/`：独立 JVM 设计器（后续；不进插件发行包）。
-- `keel-xr-api/`：窗口/容器/事件/运行时契约。
-- `keel-xr-openvr/`：OpenVR/D3D11/D2D 适配层与 C ABI。
 - 未来后端：`keel-xr-openxr/`、`keel-xr-mock/` 等，只能实现 DisplayList/输入后端接口，不复制 UI 控件/布局逻辑。
+- 下游 `@UiApi` 服务与 `keel-xr-ui` 页面同一插件内可直接作为 ViewModel 调用（同进程、无强制 RPC 桥），页面只负责把 ViewModel 状态映射为节点树/DisplayList。
 
 ## 2. 版本与依赖
 

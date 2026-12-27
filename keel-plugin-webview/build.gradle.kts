@@ -34,6 +34,8 @@ keel {
 
 kotlin {
     mingwX64 {
+        // 关闭 keel.standardTargets 后需显式声明共享库，否则 .keel 包内缺少 lib/mingwX64/keel-plugin-webview.dll
+        binaries.sharedLib { baseName = "keel-plugin-webview" }
         compilations.getByName("main").cinterops {
             create("keelwebview") {
                 definitionFile.set(project.file("src/nativeInterop/cinterop/keel_webview.def"))

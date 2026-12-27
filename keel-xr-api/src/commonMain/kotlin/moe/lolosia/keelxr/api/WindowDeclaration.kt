@@ -23,6 +23,16 @@ data class WindowDeclaration(
     val customRegions: List<ChromeRegion> = emptyList(),
     /** 拥有者插件 manifest id（留空表示宿主插件自己）；事件按该 id 经 Messenger 投递。 */
     val ownerPluginId: String = "",
+    /** 首次注册且无持久化记录时的初始极坐标位姿；null 表示按宿主默认（半径取 follow.distance）。 */
+    val azimuthDeg: Float? = null,
+    val radiusMeters: Float? = null,
+    val heightMeters: Float? = null,
+    /** 首次注册的局部旋转（度，叠加在朝向用户的基础姿态上）。 */
+    val yawDeg: Float = 0f,
+    val pitchDeg: Float = 0f,
+    val rollDeg: Float = 0f,
+    /** 初始 Overlay 不透明度（0.3~1.0，宿主夹取）。 */
+    val opacity: Float = 1f,
 ) {
     companion object {
         /** 生成指定纵横比预设对应的默认逻辑尺寸。 */

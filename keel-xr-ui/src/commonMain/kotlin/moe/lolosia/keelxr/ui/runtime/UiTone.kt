@@ -7,4 +7,5 @@ enum class UiTone {
     Success,
     Warning,
     Danger,
+    Info,
 }

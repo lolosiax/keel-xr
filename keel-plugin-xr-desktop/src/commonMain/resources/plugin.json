@@ -1,0 +1,16 @@
+{
+  "id": "keel-xr-desktop",
+  "name": "Keel XR Desktop",
+  "logTag": "Keel XR Desktop",
+  "color": "#4E7FEA",
+  "version": "0.1.0",
+  "abiVersion": 1,
+  "entry": "keel_plugin_worker_main",
+  "lib": {
+    "mingwX64": "lib/mingwX64/keel_plugin_xr_desktop.dll"
+  },
+  "resources": "resources/",
+  "requires": [],
+  "authors": ["lolosia"],
+  "description": "keel-xr-ui 桌面主面板宿主（Win32 + Direct2D/DirectWrite 执行 DisplayList）"
+}

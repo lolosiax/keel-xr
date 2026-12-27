@@ -402,6 +402,8 @@ public:
                         d2d_ctx_->PopAxisAlignedClip();
                         clip_stack_.pop_back();
                     }
+                } else if (op == 7) {
+                    DrawTextExtended(r);
                 } else {
                     error = "DisplayList 含未知指令";
                     break;
@@ -636,8 +638,29 @@ private:
         const float max_width = r.f32();
         const float max_height = r.f32();
         const std::wstring text = r.wstr();
-        if (!r.ok() || text.empty() || font_size <= 0.0f || !HasColor(color) || !dwrite_) return;
-        IDWriteTextFormat* format = TextFormat(font_size, weight, max_width > 0.0f);
+        if (!r.ok()) return;
+        DrawTextRun(x, y, font_size, weight, color, max_width, max_height, text, false);
+    }
+
+    // 扩展文本指令（opcode 7）：在旧字段后追加 u32 flags（bit0 = 等宽字体）
+    void DrawTextExtended(Reader& r) {
+        const float x = r.f32();
+        const float y = r.f32();
+        const float font_size = r.f32();
+        const int32_t weight = static_cast<int32_t>(r.u32());
+        const uint32_t color = r.u32();
+        const float max_width = r.f32();
+        const float max_height = r.f32();
+        const uint32_t flags = r.u32();
+        const std::wstring text = r.wstr();
+        if (!r.ok()) return;
+        DrawTextRun(x, y, font_size, weight, color, max_width, max_height, text, (flags & 1u) != 0u);
+    }
+
+    void DrawTextRun(float x, float y, float font_size, int32_t weight, uint32_t color, float max_width,
+                     float max_height, const std::wstring& text, bool monospace) {
+        if (text.empty() || font_size <= 0.0f || !HasColor(color) || !dwrite_) return;
+        IDWriteTextFormat* format = TextFormat(font_size, weight, max_width > 0.0f, monospace);
         if (format == nullptr) return;
         ComPtr<IDWriteTextLayout> layout;
         const float layout_width = max_width > 0.0f ? max_width : 100000.0f;
@@ -687,9 +710,10 @@ private:
         if (solid_) solid_->SetColor(ArgbToColor(argb));
     }
 
-    IDWriteTextFormat* TextFormat(float font_size, int32_t weight, bool wrap) {
+    IDWriteTextFormat* TextFormat(float font_size, int32_t weight, bool wrap, bool monospace = false) {
         const int size_key = static_cast<int>(font_size * 10.0f + 0.5f);
-        const int key = (size_key * 1000) + (std::clamp(weight, 100, 999)) + (wrap ? 1000000 : 0);
+        const int key = (size_key * 1000) + (std::clamp(weight, 100, 999)) + (wrap ? 1000000 : 0) +
+                        (monospace ? 5000000 : 0);
         auto it = formats_.find(key);
         if (it != formats_.end()) return it->second.Get();
         DWRITE_FONT_WEIGHT dw_weight = DWRITE_FONT_WEIGHT_NORMAL;
@@ -699,8 +723,19 @@ private:
             dw_weight = DWRITE_FONT_WEIGHT_MEDIUM;
         }
         ComPtr<IDWriteTextFormat> format;
-        HRESULT hr = dwrite_->CreateTextFormat(L"Microsoft YaHei UI", nullptr, dw_weight, DWRITE_FONT_STYLE_NORMAL,
+        HRESULT hr = E_FAIL;
+        if (monospace) {
+            hr = dwrite_->CreateTextFormat(L"Consolas", nullptr, dw_weight, DWRITE_FONT_STYLE_NORMAL,
+                                           DWRITE_FONT_STRETCH_NORMAL, font_size, L"zh-CN", &format);
+            if (FAILED(hr) || !format) {
+                hr = dwrite_->CreateTextFormat(L"Courier New", nullptr, dw_weight, DWRITE_FONT_STYLE_NORMAL,
                                                DWRITE_FONT_STRETCH_NORMAL, font_size, L"zh-CN", &format);
+            }
+        }
+        if (FAILED(hr) || !format) {
+            hr = dwrite_->CreateTextFormat(L"Microsoft YaHei UI", nullptr, dw_weight, DWRITE_FONT_STYLE_NORMAL,
+                                           DWRITE_FONT_STRETCH_NORMAL, font_size, L"zh-CN", &format);
+        }
         if (FAILED(hr) || !format) {
             hr = dwrite_->CreateTextFormat(L"Segoe UI", nullptr, dw_weight, DWRITE_FONT_STYLE_NORMAL,
                                            DWRITE_FONT_STRETCH_NORMAL, font_size, L"en-US", &format);

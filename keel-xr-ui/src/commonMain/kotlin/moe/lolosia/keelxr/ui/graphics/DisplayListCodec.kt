@@ -15,6 +15,7 @@ object DisplayListCodec {
     private const val OP_CIRCLE = 4
     private const val OP_PUSH_CLIP = 5
     private const val OP_POP_CLIP = 6
+    private const val OP_TEXT_EXT = 7
 
     fun encode(list: DisplayList): ByteArray {
         val out = Sink()
@@ -46,7 +47,12 @@ object DisplayListCodec {
                     out.f32(command.shadowOffsetY)
                 }
                 is DrawCommand.Text -> {
-                    out.u8(OP_TEXT)
+                    // 只有带扩展属性的文本才用新 opcode，旧帧保持 OP_TEXT 字节布局不变
+                    if (command.monospace) {
+                        out.u8(OP_TEXT_EXT)
+                    } else {
+                        out.u8(OP_TEXT)
+                    }
                     out.f32(command.x)
                     out.f32(command.y)
                     out.f32(command.fontSize)
@@ -54,6 +60,9 @@ object DisplayListCodec {
                     out.u32(command.color.argb.toLong())
                     out.f32(command.maxWidth)
                     out.f32(command.maxHeight)
+                    if (command.monospace) {
+                        out.u32(1L)
+                    }
                     out.string(command.text)
                 }
                 is DrawCommand.Line -> {
@@ -134,6 +143,28 @@ object DisplayListCodec {
                         weight = weight,
                         maxWidth = maxWidth,
                         maxHeight = maxHeight,
+                    )
+                }
+                OP_TEXT_EXT -> {
+                    val x = src.f32()
+                    val y = src.f32()
+                    val fontSize = src.f32()
+                    val weight = src.u32().toInt()
+                    val color = UiColor(src.u32().toUInt())
+                    val maxWidth = src.f32()
+                    val maxHeight = src.f32()
+                    val flags = src.u32()
+                    val text = src.string() ?: return null
+                    commands += DrawCommand.Text(
+                        x = x,
+                        y = y,
+                        text = text,
+                        fontSize = fontSize,
+                        color = color,
+                        weight = weight,
+                        maxWidth = maxWidth,
+                        maxHeight = maxHeight,
+                        monospace = (flags and 1L) != 0L,
                     )
                 }
                 OP_LINE -> {
