@@ -39,4 +39,7 @@ sealed interface WindowEffect {
 
     /** 显示状态变化。 */
     data class Visibility(val windowKey: String, val visible: Boolean) : WindowEffect
+
+    /** Overlay 不透明度变化（0.3~1.0）。 */
+    data class Opacity(val windowKey: String, val opacity: Float) : WindowEffect
 }

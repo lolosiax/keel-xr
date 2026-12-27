@@ -75,6 +75,10 @@ class KeelXrApi private constructor(private val module: HMODULE) {
         GetProcAddress(module, "keel_xr_scene3d_set_visible")?.reinterpret()
     private val scene3dSetModeFn: CPointer<CFunction<(Int) -> Int>>? =
         GetProcAddress(module, "keel_xr_scene3d_set_mode")?.reinterpret()
+    private val windowSetOpacityFn: CPointer<CFunction<(CPointer<ByteVar>?, Float) -> Int>>? =
+        GetProcAddress(module, "keel_xr_window_set_opacity")?.reinterpret()
+    private val hapticPulseFn: CPointer<CFunction<(Int, Double) -> Int>>? =
+        GetProcAddress(module, "keel_xr_haptic_pulse")?.reinterpret()
 
     private val missing: Boolean =
         sessionStartFn == null || sessionStopFn == null || sessionIsRunningFn == null || sessionLastErrorFn == null ||
@@ -150,6 +154,13 @@ class KeelXrApi private constructor(private val module: HMODULE) {
     fun windowShowKeyboard(key: String, show: Boolean): Int = withCString(key) { keyPtr ->
         windowShowKeyboardFn?.invoke(keyPtr, if (show) 1 else 0) ?: -1
     }
+
+    fun windowSetOpacity(key: String, opacity: Float): Int = withCString(key) { keyPtr ->
+        windowSetOpacityFn?.invoke(keyPtr, opacity) ?: -1
+    }
+
+    /** 控制器触觉脉冲（hand: 0 左 / 1 右；时长由引擎夹到 2~4ms）。 */
+    fun hapticPulse(hand: Int, durationSeconds: Double = 0.03): Int = hapticPulseFn?.invoke(hand, durationSeconds) ?: -1
 
     fun windowMeasure(key: String): Pair<Float, Float>? = memScoped {
         val distance = alloc<FloatVar>()

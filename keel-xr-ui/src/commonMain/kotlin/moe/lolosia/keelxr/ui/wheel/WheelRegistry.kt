@@ -12,7 +12,8 @@ import moe.lolosia.keelxr.api.WheelSlot
  * - 同一扇区先到先得：系统槽位优先，其余插件按 `pluginId` 字典序、槽位按 `order` 再 `id` 排序；
  * - 显式扇区/角度冲突时后到者被拒绝（记录在 [lastRejected]），不会被挤到别的扇区；
  * - 未指定方向时自动分配空扇区，顺序为 LEFT → UP → DOWN → UP_LEFT → DOWN_LEFT → UP_RIGHT → DOWN_RIGHT；
- * - `visible=false` 的槽位不占位；`enabled=false` 的槽位仍占位但不可触发。
+ * - `visible=false` 的槽位不占位；`enabled=false` 的槽位仍占位但不可触发；
+ * - 槽位 `children` 递归解析为二级/多级子菜单，子菜单内部使用独立的一套空扇区分配，不占用根菜单扇区。
  */
 class WheelRegistry {
 
@@ -41,16 +42,50 @@ class WheelRegistry {
     fun lastRejected(): List<String> = rejected
 
     fun resolved(): List<WheelSlot> {
-        val out = ArrayList<WheelSlot>()
+        val rejectedIds = ArrayList<String>()
+        val roots = ArrayList<WheelSlot>()
         val occupiedSectors = mutableSetOf<WheelSector>()
         val occupiedAngles = ArrayList<Float>()
-        val rejectedIds = ArrayList<String>()
         if (systemOperateEnabled) {
             val operate = WheelDefaults.operateSlot()
-            out += operate
+            roots += operate
             occupiedSectors += WheelSector.RIGHT
             occupiedAngles += WheelSector.RIGHT.centerAngleDeg
         }
+        val others = declarations.values
+            .filter { it.pluginId != WheelDefaults.SYSTEM_PLUGIN_ID }
+            .sortedBy { it.pluginId }
+        for (declaration in others) {
+            resolveInto(declaration.slots, declaration.pluginId, occupiedSectors, occupiedAngles, rejectedIds, roots)
+        }
+        val out = roots.map { withResolvedChildren(it, rejectedIds) }
+        rejected = rejectedIds
+        return out
+    }
+
+    private fun withResolvedChildren(slot: WheelSlot, rejectedIds: MutableList<String>): WheelSlot {
+        if (slot.children.isEmpty()) return slot
+        val childOut = ArrayList<WheelSlot>()
+        resolveInto(
+            slot.children,
+            slot.pluginId,
+            mutableSetOf(),
+            ArrayList(),
+            rejectedIds,
+            childOut,
+        )
+        val resolvedChildren = childOut.map { withResolvedChildren(it, rejectedIds) }
+        return slot.copy(children = resolvedChildren)
+    }
+
+    private fun resolveInto(
+        rawSlots: List<WheelSlot>,
+        pluginId: String,
+        occupiedSectors: MutableSet<WheelSector>,
+        occupiedAngles: MutableList<Float>,
+        rejectedIds: MutableList<String>,
+        out: MutableList<WheelSlot>,
+    ) {
         val autoOrder = listOf(
             WheelSector.LEFT,
             WheelSector.UP,
@@ -60,51 +95,44 @@ class WheelRegistry {
             WheelSector.UP_RIGHT,
             WheelSector.DOWN_RIGHT,
         )
-        val others = declarations.values
-            .filter { it.pluginId != WheelDefaults.SYSTEM_PLUGIN_ID }
-            .sortedBy { it.pluginId }
-        for (declaration in others) {
-            val slots = declaration.slots
-                .filter { it.visible }
-                .sortedWith(compareBy({ it.order }, { it.id }))
-            for (raw in slots) {
-                val slot = raw.copy(pluginId = declaration.pluginId)
-                val explicitSector = slot.sector
-                val explicitAngle = slot.angleDeg
-                val chosen: WheelSlot = when {
-                    explicitSector != null -> {
-                        if (explicitSector in occupiedSectors) {
-                            rejectedIds += slot.id
-                            continue
-                        }
-                        occupiedSectors += explicitSector
-                        occupiedAngles += explicitSector.centerAngleDeg
-                        slot
+        val slots = rawSlots
+            .filter { it.visible }
+            .sortedWith(compareBy({ it.order }, { it.id }))
+        for (raw in slots) {
+            val slot = raw.copy(pluginId = pluginId)
+            val explicitSector = slot.sector
+            val explicitAngle = slot.angleDeg
+            val chosen: WheelSlot = when {
+                explicitSector != null -> {
+                    if (explicitSector in occupiedSectors) {
+                        rejectedIds += slot.id
+                        continue
                     }
-                    explicitAngle != null -> {
-                        val angle = WheelSector.normalizeDeg(explicitAngle)
-                        if (occupiedAngles.any { WheelSector.angularDistance(it, angle) < 22f }) {
-                            rejectedIds += slot.id
-                            continue
-                        }
-                        occupiedAngles += angle
-                        slot.copy(angleDeg = angle)
-                    }
-                    else -> {
-                        val free = autoOrder.firstOrNull { it !in occupiedSectors }
-                        if (free == null) {
-                            rejectedIds += slot.id
-                            continue
-                        }
-                        occupiedSectors += free
-                        occupiedAngles += free.centerAngleDeg
-                        slot.copy(sector = free, angleDeg = null)
-                    }
+                    occupiedSectors += explicitSector
+                    occupiedAngles += explicitSector.centerAngleDeg
+                    slot
                 }
-                out += chosen
+                explicitAngle != null -> {
+                    val angle = WheelSector.normalizeDeg(explicitAngle)
+                    if (occupiedAngles.any { WheelSector.angularDistance(it, angle) < 22f }) {
+                        rejectedIds += slot.id
+                        continue
+                    }
+                    occupiedAngles += angle
+                    slot.copy(angleDeg = angle)
+                }
+                else -> {
+                    val free = autoOrder.firstOrNull { it !in occupiedSectors }
+                    if (free == null) {
+                        rejectedIds += slot.id
+                        continue
+                    }
+                    occupiedSectors += free
+                    occupiedAngles += free.centerAngleDeg
+                    slot.copy(sector = free, angleDeg = null)
+                }
             }
+            out += chosen
         }
-        rejected = rejectedIds
-        return out
     }
 }

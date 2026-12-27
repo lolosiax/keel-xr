@@ -1,0 +1,25 @@
+package moe.lolosia.keelxr.plugin
+
+import kotlinx.serialization.Serializable
+
+/** 单个窗口持久化到插件配置的状态（缺省字段表示未保存，不覆盖默认/环境变量）。 */
+@Serializable
+data class XrUiWindowSettings(
+    val azimuthDeg: Float? = null,
+    val radiusMeters: Float? = null,
+    val heightMeters: Float? = null,
+    val yawDeg: Float = 0f,
+    val pitchDeg: Float = 0f,
+    val rollDeg: Float = 0f,
+    val logicalWidthDp: Float? = null,
+    val logicalHeightDp: Float? = null,
+    val dpi: Float? = null,
+    val widthMetersAtDpi1: Float? = null,
+    val opacity: Float = 1f,
+    val placement: String = "",
+    val followDistance: Float? = null,
+    val keepHorizon: Boolean? = null,
+    val curvedSurface: Boolean? = null,
+    val curveRadius: Float? = null,
+    val lodOverride: String = "",
+)

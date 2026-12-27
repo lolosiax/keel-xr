@@ -145,6 +145,45 @@ class GizmoTest {
     }
 
     @Test
+    fun gripModifierDisablesSnapMidDragAndRestoresOnRelease() {
+        val gizmo = controller(snap = true)
+        val projection = gizmo.projection
+        val startWorld = projection.project(0.5f, 0f, 0f)
+        val (nx, ny) = normalized(startWorld.x, startWorld.y)
+        gizmo.onPointerMove(nx, ny)
+        assertTrue(gizmo.onPointerDown(nx, ny, 10))
+        // 吸附拖到 0.8 单位
+        val target = projection.project(0.8f, 0f, 0f)
+        gizmo.onPointerMove(normalized(target.x, target.y).first, normalized(target.x, target.y).second)
+        val snapped = gizmo.drag!!.valueMeters
+        assertEquals(0f, abs(snapped * 100f - (snapped * 100f).roundToInt()), 0.001f)
+
+        // 拖拽中按住握持键 → 临时关闭吸附，当前拖拽立即生效非整厘米值
+        gizmo.updateSnapEnabled(false)
+        assertFalse(gizmo.snapEnabled)
+        assertFalse(gizmo.drag!!.snap)
+        val target2 = projection.project(0.63f, 0f, 0f)
+        gizmo.onPointerMove(normalized(target2.x, target2.y).first, normalized(target2.x, target2.y).second)
+        val raw = gizmo.drag!!.valueMeters
+        assertTrue(abs(raw * 100f - (raw * 100f).roundToInt()) > 0.02f)
+
+        // 松开握持键 → 恢复吸附并立即对齐到 0.01m
+        gizmo.updateSnapEnabled(true)
+        assertTrue(gizmo.snapEnabled)
+        val target3 = projection.project(0.68f, 0f, 0f)
+        gizmo.onPointerMove(normalized(target3.x, target3.y).first, normalized(target3.x, target3.y).second)
+        val resnapped = gizmo.drag!!.valueMeters
+        assertEquals(0f, abs(resnapped * 100f - (resnapped * 100f).roundToInt()), 0.001f)
+        gizmo.onPointerUp(20)
+        // 松手后状态保持，下次按下仍按当前吸附开关
+        val origin = projection.project(0f, 0f, 0f)
+        gizmo.onPointerMove(normalized(origin.x, origin.y).first, normalized(origin.x, origin.y).second)
+        assertTrue(gizmo.onPointerDown(normalized(origin.x, origin.y).first, normalized(origin.x, origin.y).second, 30))
+        assertTrue(gizmo.drag!!.snap)
+        gizmo.onPointerUp(40)
+    }
+
+    @Test
     fun ringDragRotatesSnapsToFiveDegreesAndCommitsRotation() {
         val gizmo = controller()
         val projection = gizmo.projection

@@ -75,6 +75,7 @@ struct MockRuntime {
     std::atomic<int> operate_request{0};  // 0 无；1 toggle；2 enter；3 exit（供 keel_xr_openvr 窗口宿主轮询）
     // 轮盘输入注入：0 无；1 open；2 close；3 toggle；4 confirm(x)；5 cancel；6..13 select RIGHT..UP_RIGHT
     std::atomic<int> wheel_request{0};
+    std::atomic<int> key_esc_request{0};
     std::atomic<bool> wheel_key_down{false};
     std::atomic<bool> texture_dirty{true};
     std::atomic<unsigned long long> haptic_until_ms{0};
@@ -2138,6 +2139,10 @@ public:
             *handle = 3;
             return vr::VRInputError_None;
         }
+        if (strstr(name, "keelxr/in/Modifier") != nullptr) {
+            *handle = 4;
+            return vr::VRInputError_None;
+        }
         auto it = action_handles_.find(name);
         if (it == action_handles_.end()) {
             it = action_handles_.emplace(name, next_action_++).first;
@@ -2225,6 +2230,9 @@ public:
         }
         if (action.find("keelxr/in/Confirm") != std::string::npos || action == "Confirm") {
             return 3;
+        }
+        if (action.find("keelxr/in/Modifier") != std::string::npos || action == "Modifier") {
+            return 4;
         }
         std::lock_guard<std::mutex> lock(injected_mutex_);
         auto it = action_handles_.find(action);
@@ -2795,6 +2803,10 @@ HttpReply HandleHttpCommand(const std::string& path, const std::string& body) {
         const std::string text = JsonString(body, "text", "");
         std::string type = JsonString(body, "type", text.empty() ? "" : "text");
         if (type.empty()) return JsonReply(400, "{\"ok\":false,\"error\":\"text or type required\"}");
+        if (type == "esc") {
+            g_rt.key_esc_request.store(1);
+            return JsonReply(200, "{\"ok\":true,\"type\":\"esc\"}");
+        }
         if (type == "enter") {
             PushOverlayKeyboardEvent(handle, vr::VREvent_KeyboardDone, nullptr);
         } else if (type == "close") {
@@ -2874,7 +2886,7 @@ HttpReply HandleHttpCommand(const std::string& path, const std::string& body) {
         } else if (action == "confirm" || action == "x") {
             request = 4;
             key_down = false;
-        } else if (action == "cancel") {
+        } else if (action == "cancel" || action == "back") {
             request = 5;
             key_down = false;
         } else if (action == "select") {
@@ -2894,7 +2906,7 @@ HttpReply HandleHttpCommand(const std::string& path, const std::string& body) {
             request = 6 + index;
             key_down = false;
         } else {
-            return JsonReply(400, "{\"ok\":false,\"error\":\"action must be open|close|toggle|confirm|x|cancel|select\"}");
+            return JsonReply(400, "{\"ok\":false,\"error\":\"action must be open|close|toggle|confirm|x|cancel|back|select\"}");
         }
         g_rt.wheel_key_down.store(key_down);
         g_rt.wheel_request.store(request);
@@ -2929,6 +2941,7 @@ HttpReply HandleHttpCommand(const std::string& path, const std::string& body) {
         g_input_instance.ResetInjected();
         g_rt.operate_request.store(0);
         g_rt.wheel_request.store(0);
+        g_rt.key_esc_request.store(0);
         g_rt.wheel_key_down.store(false);
         g_rt.texture_dirty.store(true);
         return JsonReply(200, "{\"ok\":true}");
@@ -3199,6 +3212,11 @@ __declspec(dllexport) int32_t keel_xr_mock_take_operate_request(void) {
 /* 供 keel_xr_openvr 轮盘输入泵轮询的轮盘键/X 键/扇区选择注入请求（仅测试引擎提供）。 */
 __declspec(dllexport) int32_t keel_xr_mock_take_wheel_request(void) {
     return g_rt.wheel_request.exchange(0);
+}
+
+/* 供 keel_xr_openvr 轮询 Esc 注入请求（设置对话框关闭；仅测试引擎提供）。 */
+__declspec(dllexport) int32_t keel_xr_mock_take_key_esc_request(void) {
+    return g_rt.key_esc_request.exchange(0);
 }
 
 }  // extern "C"

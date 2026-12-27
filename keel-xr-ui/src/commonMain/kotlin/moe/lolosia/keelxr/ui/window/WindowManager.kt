@@ -70,6 +70,38 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
 
     fun isSettingsModalOpen(): Boolean = settingsOwner() != null
 
+    /** Overlay 不透明度（0.3~1.0）；供设置对话框/持久化恢复/外部控制使用。 */
+    fun setOpacity(key: String, opacity: Float): Boolean {
+        val entry = window(key) ?: return false
+        val clamped = ((opacity.coerceIn(0.3f, 1.0f) * 100f).roundToInt() / 100f)
+        if (clamped == entry.opacity) return false
+        entry.opacity = clamped
+        pendingEffects += WindowEffect.Opacity(key, clamped)
+        return true
+    }
+
+    /** 显示/隐藏窗口（外部插件经宿主 API 控制；会发出 Visibility 效果）。 */
+    fun setVisible(key: String, visible: Boolean): Boolean {
+        val entry = window(key) ?: return false
+        if (entry.visible == visible) return false
+        entry.visible = visible
+        pendingEffects += WindowEffect.Visibility(key, visible)
+        return true
+    }
+
+    /** 关闭设置对话框（Esc/外部请求）；返回是否存在打开的对话框。 */
+    fun closeSettings(nowMs: Long = 0L): Boolean {
+        var closed = false
+        for (entry in entries) {
+            if (entry.settingsOpen) {
+                entry.settingsOpen = false
+                entry.hoveredSettings = null
+                closed = true
+            }
+        }
+        return closed
+    }
+
     fun setTheme(value: VrcTheme) {
         theme = value
     }
@@ -553,6 +585,7 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
             h = h * 31 + (entry.hoveredSettings?.ordinal ?: -1)
             h = h * 31 + (entry.forceLodTierOverride?.ordinal ?: -1)
             h = h * 31 + (entry.widthMetersAtDpi1 * 100f).roundToInt()
+            h = h * 31 + (entry.opacity * 100f).roundToInt()
             h = h * 31 + entry.follow.hashCode()
             h = h * 31 + (entry.pose.azimuthDeg * 100f).roundToInt()
             h = h * 31 + (entry.pose.radiusMeters * 1000f).roundToInt()
@@ -663,6 +696,7 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
         when (id) {
             WindowSettingsId.SHOW_TITLE -> setShowTitleInReadOnly(!showTitleInReadOnly)
             WindowSettingsId.AUTO_EXPAND -> setAutoExpandToolbar(!autoExpandToolbar)
+            WindowSettingsId.OPACITY -> setOpacity(entry.key, entry.opacity + sign * 0.05f)
             WindowSettingsId.PLACEMENT -> setPlacementInternal(
                 entry,
                 if (entry.placement == WindowPlacementMode.WORLD) WindowPlacementMode.FOLLOW_HEAD else WindowPlacementMode.WORLD,
@@ -786,6 +820,7 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
         if (dpiChanged) entry.dpi = decl.dpi
         val lodChanged = entry.forceLodTierOverride != null
         if (lodChanged) entry.forceLodTierOverride = null
+        setOpacity(entry.key, 1.0f)
 
         refreshLodMetrics(entry)
         if (poseChanged) pendingEffects += poseEffect(entry)

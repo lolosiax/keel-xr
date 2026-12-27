@@ -8,18 +8,23 @@ import kotlin.math.sqrt
 import kotlin.time.TimeSource
 import kotlinx.cinterop.*
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import keelxrui.KEEL_XR_UI_ABI_VERSION
+import keelxrui.KEEL_XR_UI_EVENT_GIZMO_MODIFIER
 import keelxrui.KEEL_XR_UI_EVENT_KEY_BACKSPACE
 import keelxrui.KEEL_XR_UI_EVENT_KEY_CHAR
 import keelxrui.KEEL_XR_UI_EVENT_KEY_CLOSE
 import keelxrui.KEEL_XR_UI_EVENT_KEY_ENTER
+import keelxrui.KEEL_XR_UI_EVENT_KEY_ESC
 import keelxrui.KEEL_XR_UI_EVENT_OPERATE
 import keelxrui.KEEL_XR_UI_EVENT_POINTER_DOWN
 import keelxrui.KEEL_XR_UI_EVENT_POINTER_MOVE
@@ -39,6 +44,10 @@ import moe.lolosia.keel.api.Log
 import moe.lolosia.keel.api.Plugin
 import moe.lolosia.keel.api.PluginContext
 import moe.lolosia.keel.api.annotation.KeelPluginMain
+import moe.lolosia.keel.api.annotation.PublicApi
+import moe.lolosia.keel.api.messaging.Message
+import moe.lolosia.keelxr.api.FollowSettings
+import moe.lolosia.keelxr.api.LodTier
 import moe.lolosia.keelxr.api.WheelDeclaration
 import moe.lolosia.keelxr.api.WheelEvent
 import moe.lolosia.keelxr.api.WheelHostMode
@@ -47,14 +56,20 @@ import moe.lolosia.keelxr.api.WheelSlot
 import moe.lolosia.keelxr.api.WindowAspect
 import moe.lolosia.keelxr.api.WindowDeclaration
 import moe.lolosia.keelxr.api.WindowEventSource
+import moe.lolosia.keelxr.api.WindowFramePayload
+import moe.lolosia.keelxr.api.WindowInputEvent
+import moe.lolosia.keelxr.api.WindowInputType
 import moe.lolosia.keelxr.api.WindowPlacementMode
 import moe.lolosia.keelxr.api.WindowSize
+import moe.lolosia.keelxr.api.XrHostProtocol
 import moe.lolosia.keelxr.ui.gallery.NotificationScreen
 import moe.lolosia.keelxr.ui.gizmo.GizmoCompositor
 import moe.lolosia.keelxr.ui.gizmo.GizmoController
 import moe.lolosia.keelxr.ui.gizmo.GizmoMetrics
 import moe.lolosia.keelxr.ui.gallery.WidgetGalleryScreen
+import moe.lolosia.keelxr.ui.graphics.DisplayList
 import moe.lolosia.keelxr.ui.graphics.DisplayListCodec
+import moe.lolosia.keelxr.ui.graphics.UiColor
 import moe.lolosia.keelxr.ui.runtime.UiRuntime
 import moe.lolosia.keelxr.ui.theme.VrcColorSchemePresets
 import moe.lolosia.keelxr.ui.theme.VrcTheme
@@ -84,15 +99,114 @@ class KeelXrUiPlugin : Plugin {
         var keyboardVisible: Boolean = false
     }
 
+    /** 外部插件注册的窗口（内容由拥有者经 window-frame 通道提交 KXDL 帧）。 */
+    private class ExternalWindow(
+        val key: String,
+        val owner: String,
+        var content: DisplayList,
+        var contentRevision: Int,
+    ) {
+        var lastContentRevision: Int = -1
+        var lastChromeEpoch: Int = -1
+        var submittedRevision: Int = -1
+    }
+
+    /** 外部插件 @PublicApi 调用/内容帧提交，统一排进事件循环串行处理。 */
+    private sealed class HostCommand {
+        class UpdateWheel(val declaration: WheelDeclaration, val reply: CompletableDeferred<String>) : HostCommand()
+        class RemoveWheel(val pluginId: String, val reply: CompletableDeferred<String>) : HostCommand()
+        class SetWheelVisible(val visible: Boolean, val reply: CompletableDeferred<String>) : HostCommand()
+        class SetSystemOperate(val enabled: Boolean, val reply: CompletableDeferred<String>) : HostCommand()
+        class RegisterWindow(val declaration: WindowDeclaration, val reply: CompletableDeferred<String>) : HostCommand()
+        class UpdateWindow(val declaration: WindowDeclaration, val reply: CompletableDeferred<String>) : HostCommand()
+        class UnregisterWindow(val key: String, val reply: CompletableDeferred<String>) : HostCommand()
+        class SetWindowVisible(val key: String, val visible: Boolean, val reply: CompletableDeferred<String>) : HostCommand()
+        class SubmitFrame(val source: String, val payload: WindowFramePayload) : HostCommand()
+    }
+
     private var context: PluginContext? = null
     private var api: KeelXrApi? = null
     private var job: Job? = null
     private var manager: WindowManager? = null
     private var wheel: WheelManager? = null
     private val windows: MutableMap<String, PluginWindow> = mutableMapOf()
+    private val externalWindows: MutableMap<String, ExternalWindow> = mutableMapOf()
+    private val commands: Channel<HostCommand> = Channel(Channel.UNLIMITED)
+
+    private companion object {
+        private const val MAIN_KEY = "keel-xr.ui.gallery"
+        private const val NOTES_KEY = "keel-xr.ui.notes"
+        private const val PLUGIN_ID = XrHostProtocol.HOST_PLUGIN_ID
+        private const val SETTINGS_SECTION = "xrUi"
+    }
 
     override fun onLoad(context: PluginContext) {
         this.context = context
+    }
+
+    override fun onMessage(message: Message): ByteArray? {
+        if (message.channel == XrHostProtocol.CHANNEL_WINDOW_FRAME) {
+            val payload = XrHostProtocol.decodeWindowFrame(message.payload)
+            if (payload != null) {
+                commands.trySend(HostCommand.SubmitFrame(message.source, payload))
+                return ByteArray(0)
+            }
+            Log.warn("窗口内容帧解码失败（source=${message.source}）")
+            return null
+        }
+        return null
+    }
+
+    // ---- 宿主桥接 @PublicApi：供外部插件（如 vrc-panel）注册窗口/轮盘槽位并收回事件 ----
+
+    /** 写入/更新调用方插件的轮盘声明（槽位、二级子菜单、模式、显隐）；返回空串表示成功。 */
+    @PublicApi
+    suspend fun updateWheelDeclaration(declaration: WheelDeclaration): String =
+        submitHostCommand { HostCommand.UpdateWheel(declaration, it) }
+
+    /** 移除指定插件 id 的轮盘声明（含其槽位与子菜单）。 */
+    @PublicApi
+    suspend fun removeWheelDeclaration(pluginId: String): String =
+        submitHostCommand { HostCommand.RemoveWheel(pluginId, it) }
+
+    /** 系统轮盘显隐开关。 */
+    @PublicApi
+    suspend fun setWheelVisible(visible: Boolean): String =
+        submitHostCommand { HostCommand.SetWheelVisible(visible, it) }
+
+    /** 系统内置右扇区（进入/退出操作模式）开关；关闭后右扇区可被插件占用。 */
+    @PublicApi
+    suspend fun setSystemOperateSlotEnabled(enabled: Boolean): String =
+        submitHostCommand { HostCommand.SetSystemOperate(enabled, it) }
+
+    /**
+     * 注册外部窗口（key 全局唯一；`ownerPluginId` 决定事件投递目标，留空则会话归宿主自身）。
+     * 窗口边框/操作/捕获/设置/LOD 由宿主管理；内容由拥有者经 Messenger `keel-xr/window-frame` 提交。
+     */
+    @PublicApi
+    suspend fun registerWindow(declaration: WindowDeclaration): String =
+        submitHostCommand { HostCommand.RegisterWindow(declaration, it) }
+
+    /** 更新已注册外部窗口的标题与能力（key/几何请通过窗口事件或在宿主设置中调整）。 */
+    @PublicApi
+    suspend fun updateWindow(declaration: WindowDeclaration): String =
+        submitHostCommand { HostCommand.UpdateWindow(declaration, it) }
+
+    /** 注销外部窗口（销毁 Overlay 与内容缓存）。 */
+    @PublicApi
+    suspend fun unregisterWindow(key: String): String =
+        submitHostCommand { HostCommand.UnregisterWindow(key, it) }
+
+    /** 外部窗口显隐控制。 */
+    @PublicApi
+    suspend fun setWindowVisible(key: String, visible: Boolean): String =
+        submitHostCommand { HostCommand.SetWindowVisible(key, visible, it) }
+
+    private suspend fun submitHostCommand(build: (CompletableDeferred<String>) -> HostCommand): String {
+        if (api == null) return "宿主未启动"
+        val reply = CompletableDeferred<String>()
+        if (!commands.trySend(build(reply)).isSuccess) return "宿主繁忙"
+        return withTimeoutOrNull(3000L) { reply.await() } ?: "宿主无响应"
     }
 
     override fun onEnable() {
@@ -121,8 +235,11 @@ class KeelXrUiPlugin : Plugin {
         }
         val windowManager = buildWindows(loaded)
         val wheelManager = wheel ?: WheelManager(windowManager.theme)
+        val persisted = runCatching { ctx.config.read(XrUiPluginSettings.serializer(), SETTINGS_SECTION) }.getOrNull()
+        if (persisted != null) applyPersistedSettings(windowManager, wheelManager, persisted)
         applyEffects(loaded, windowManager)
-        logEvents(windowManager)
+        logEvents(windowManager, windowManager.window(MAIN_KEY))
+        wheelManager.drainEvents()
         val operate = envFlag("KEEL_XR_OPERATE", default = true)
         windowManager.setOperateMode(operate, 0L)
         if (operate && windowManager.activeKey == null) {
@@ -131,7 +248,7 @@ class KeelXrUiPlugin : Plugin {
         if (operate && envFlag("KEEL_XR_AXES", default = false)) {
             windowManager.window(MAIN_KEY)?.axesEnabled = true
         }
-        logEvents(windowManager)
+        logEvents(windowManager, windowManager.window(MAIN_KEY))
         api = loaded
         manager = windowManager
         wheel = wheelManager
@@ -143,10 +260,35 @@ class KeelXrUiPlugin : Plugin {
         val loaded = api ?: return
         val runningJob = job
         job = null
+        val lastManager = manager
+        val lastWheel = wheel
+        val ctx = context
+        if (lastManager != null && lastWheel != null) {
+            runCatching {
+                val snapshot = buildPersistedSettings(lastManager, lastWheel)
+                ctx?.config?.write(XrUiPluginSettings.serializer(), snapshot, SETTINGS_SECTION)
+                ctx?.config?.save()
+            }.onFailure { Log.warn("保存窗口/轮盘设置失败：${it.message}") }
+        }
         api = null
         manager = null
         wheel = null
         runBlocking { runningJob?.cancelAndJoin() }
+        while (true) {
+            val cmd = commands.tryReceive().getOrNull() ?: break
+            when (cmd) {
+                is HostCommand.UpdateWheel -> cmd.reply.complete("宿主已停止")
+                is HostCommand.RemoveWheel -> cmd.reply.complete("宿主已停止")
+                is HostCommand.SetWheelVisible -> cmd.reply.complete("宿主已停止")
+                is HostCommand.SetSystemOperate -> cmd.reply.complete("宿主已停止")
+                is HostCommand.RegisterWindow -> cmd.reply.complete("宿主已停止")
+                is HostCommand.UpdateWindow -> cmd.reply.complete("宿主已停止")
+                is HostCommand.UnregisterWindow -> cmd.reply.complete("宿主已停止")
+                is HostCommand.SetWindowVisible -> cmd.reply.complete("宿主已停止")
+                is HostCommand.SubmitFrame -> Unit
+            }
+        }
+        externalWindows.clear()
         runCatching { loaded.uiStop() }.onFailure { Log.warn("停止 UI 引擎失败：${it.message}") }
         runCatching { loaded.sessionStop() }.onFailure { Log.warn("停止 OpenVR 会话失败：${it.message}") }
         loaded.close()
@@ -221,13 +363,29 @@ class KeelXrUiPlugin : Plugin {
                         action = "demo.toggleMute",
                     ),
                     WheelSlot(
-                        id = "$PLUGIN_ID.reset",
+                        id = "$PLUGIN_ID.more",
                         pluginId = PLUGIN_ID,
-                        title = "重置视图",
+                        title = "更多",
                         sector = WheelSector.UP,
                         iconId = "reset",
-                        action = "demo.resetView",
                         order = 1,
+                        children = listOf(
+                            WheelSlot(
+                                id = "$PLUGIN_ID.more.reset",
+                                title = "重置视图",
+                                sector = WheelSector.LEFT,
+                                iconId = "reset",
+                                action = "demo.resetView",
+                            ),
+                            WheelSlot(
+                                id = "$PLUGIN_ID.more.shot",
+                                title = "截图",
+                                sector = WheelSector.UP,
+                                iconId = "default",
+                                action = "demo.screenshot",
+                                order = 4,
+                            ),
+                        ),
                     ),
                     WheelSlot(
                         id = "$PLUGIN_ID.mic",
@@ -445,8 +603,26 @@ class KeelXrUiPlugin : Plugin {
                                             KEEL_XR_UI_EVENT_KEY_ENTER -> pw.runtime.onKeyEnter()
                                             KEEL_XR_UI_EVENT_KEY_CLOSE -> pw.runtime.onKeyClose()
                                         }
+                                    } else {
+                                        when (type) {
+                                            KEEL_XR_UI_EVENT_KEY_CHAR -> forwardExternalInput(
+                                                windowManager, wKey, WindowInputType.KEY_CHAR,
+                                                codepoint = event.codepoint.toInt(),
+                                            )
+                                            KEEL_XR_UI_EVENT_KEY_BACKSPACE -> forwardExternalInput(windowManager, wKey, WindowInputType.KEY_BACKSPACE)
+                                            KEEL_XR_UI_EVENT_KEY_ENTER -> forwardExternalInput(windowManager, wKey, WindowInputType.KEY_ENTER)
+                                            KEEL_XR_UI_EVENT_KEY_CLOSE -> forwardExternalInput(windowManager, wKey, WindowInputType.KEY_CLOSE)
+                                        }
                                     }
                                 }
+                            }
+                            KEEL_XR_UI_EVENT_KEY_ESC -> {
+                                if (windowManager.closeSettings(nowMs)) Log.info("设置对话框已关闭（Esc）")
+                            }
+                            KEEL_XR_UI_EVENT_GIZMO_MODIFIER -> {
+                                val held = event.codepoint.toInt() == 0
+                                gizmo?.updateSnapEnabled(!held)
+                                Log.info("坐标轴握持修饰键 held=$held snap=${!held}")
                             }
                             KEEL_XR_UI_EVENT_OPERATE -> {
                                 val mode = event.codepoint.toInt()
@@ -478,7 +654,8 @@ class KeelXrUiPlugin : Plugin {
                     }
                 }
                 val tickNow = now()
-                handleWheelEvents(wheel, windowManager, tickNow)
+                drainHostCommands(api, windowManager, wheel, stereo, tickNow)
+                handleWheelEvents(api, wheel, windowManager, tickNow)
                 windowManager.tick(tickNow)
 
                 // LOD：≤10Hz 读取引擎测量的张角，由 WindowLodEvaluator 做迟滞/驻留判定
@@ -491,7 +668,7 @@ class KeelXrUiPlugin : Plugin {
                 }
 
                 applyEffects(api, windowManager)
-                logEvents(windowManager)
+                logEvents(windowManager, windowManager.window(MAIN_KEY))
 
                 // 视觉状态签名变化 → 触发所有窗口重新合成（仅边框/悬停/锁定时）
                 val signature = windowManager.visualSignature()
@@ -589,7 +766,10 @@ class KeelXrUiPlugin : Plugin {
                         }
                     }
                     val ticks = ctrl.takeHapticTicks()
-                    if (ticks > 0) Log.info("坐标轴触觉 tick ×$ticks handle=${ctrl.activeHandle}")
+                    if (ticks > 0) {
+                        Log.info("坐标轴触觉 tick ×$ticks handle=${ctrl.activeHandle}")
+                        api.hapticPulse(1, 0.03)
+                    }
                 } else if (gizmo != null) {
                     val oldKey = gizmoOverlayKey
                     if (gizmoRegistered && oldKey != null) api.scene3dUnregister(oldKey)
@@ -606,29 +786,50 @@ class KeelXrUiPlugin : Plugin {
                     pointerKey = null
                 }
 
-                // 合成并提交每个窗口的 DisplayList
+                // 合成并提交每个窗口的 DisplayList（宿主窗口走 UiRuntime；外部窗口走拥有者提交的 KXDL 内容帧）
                 for (entry in windowManager.windows()) {
-                    val pw = windows[entry.key] ?: continue
                     val layout = entry.layout()
-                    if (pw.runtime.viewportWidth != layout.content.width ||
-                        pw.runtime.viewportHeight != layout.content.height
-                    ) {
-                        pw.runtime.resize(layout.content.width, layout.content.height)
-                    }
-                    val content = pw.runtime.displayList()
-                    if (pw.lastContentRevision != pw.runtime.revision || pw.lastChromeEpoch != chromeEpoch) {
-                        val composed = WindowCompositor.compose(windowManager, entry, content, tickNow)
-                        val bytes = DisplayListCodec.encode(composed)
-                        pw.submittedRevision += 1
-                        val rc = api.windowSubmit(entry.key, bytes, pw.submittedRevision)
-                        if (rc != 0) Log.warn("提交窗口帧失败（${entry.key}）：$rc（${api.uiLastError()}）")
-                        pw.lastContentRevision = pw.runtime.revision
-                        pw.lastChromeEpoch = chromeEpoch
-                        if (!dumped && dumpPath.isNotBlank()) {
-                            dumped = true
-                            delay(250)
-                            val dumpRc = api.windowSaveFrameBmp(MAIN_KEY, dumpPath)
-                            Log.info("帧导出：$dumpPath（rc=$dumpRc）")
+                    val pw = windows[entry.key]
+                    if (pw != null) {
+                        if (pw.runtime.viewportWidth != layout.content.width ||
+                            pw.runtime.viewportHeight != layout.content.height
+                        ) {
+                            pw.runtime.resize(layout.content.width, layout.content.height)
+                        }
+                        val content = pw.runtime.displayList()
+                        if (pw.lastContentRevision != pw.runtime.revision || pw.lastChromeEpoch != chromeEpoch) {
+                            val composed = WindowCompositor.compose(windowManager, entry, content, tickNow)
+                            val bytes = DisplayListCodec.encode(composed)
+                            pw.submittedRevision += 1
+                            val rc = api.windowSubmit(entry.key, bytes, pw.submittedRevision)
+                            if (rc != 0) Log.warn("提交窗口帧失败（${entry.key}）：$rc（${api.uiLastError()}）")
+                            pw.lastContentRevision = pw.runtime.revision
+                            pw.lastChromeEpoch = chromeEpoch
+                            if (!dumped && dumpPath.isNotBlank()) {
+                                dumped = true
+                                delay(250)
+                                val dumpRc = api.windowSaveFrameBmp(MAIN_KEY, dumpPath)
+                                Log.info("帧导出：$dumpPath（rc=$dumpRc）")
+                            }
+                        }
+                    } else {
+                        val ext = externalWindows[entry.key] ?: continue
+                        val fitted = if (ext.content.width == layout.content.width && ext.content.height == layout.content.height) {
+                            ext.content
+                        } else {
+                            DisplayList(layout.content.width, layout.content.height, ext.content.backgroundColor, ext.content.commands)
+                        }
+                        if (ext.lastContentRevision != ext.contentRevision ||
+                            ext.lastChromeEpoch != chromeEpoch ||
+                            ext.submittedRevision < 0
+                        ) {
+                            val composed = WindowCompositor.compose(windowManager, entry, fitted, tickNow)
+                            val bytes = DisplayListCodec.encode(composed)
+                            ext.submittedRevision += 1
+                            val rc = api.windowSubmit(entry.key, bytes, ext.submittedRevision)
+                            if (rc != 0) Log.warn("提交外部窗口帧失败（${entry.key}）：$rc（${api.uiLastError()}）")
+                            ext.lastContentRevision = ext.contentRevision
+                            ext.lastChromeEpoch = chromeEpoch
                         }
                     }
                 }
@@ -648,6 +849,107 @@ class KeelXrUiPlugin : Plugin {
             throw e
         } catch (t: Throwable) {
             Log.warn("UI 事件循环异常：${t.message}")
+        }
+    }
+
+    /** 处理外部插件经 @PublicApi / Messenger 提交的宿主指令（在事件循环线程串行执行）。 */
+    private fun drainHostCommands(
+        api: KeelXrApi,
+        windowManager: WindowManager,
+        wheel: WheelManager,
+        stereo: Boolean,
+        nowMs: Long,
+    ) {
+        while (true) {
+            val cmd = commands.tryReceive().getOrNull() ?: break
+            when (cmd) {
+                is HostCommand.UpdateWheel -> {
+                    wheel.updateDeclaration(cmd.declaration)
+                    cmd.reply.complete("")
+                }
+                is HostCommand.RemoveWheel -> {
+                    wheel.removePlugin(cmd.pluginId)
+                    cmd.reply.complete("")
+                }
+                is HostCommand.SetWheelVisible -> {
+                    wheel.setVisible(cmd.visible)
+                    cmd.reply.complete("")
+                }
+                is HostCommand.SetSystemOperate -> {
+                    wheel.setSystemOperateEnabled(cmd.enabled)
+                    cmd.reply.complete("")
+                }
+                is HostCommand.RegisterWindow -> {
+                    val decl = cmd.declaration
+                    val owner = decl.ownerPluginId
+                    when {
+                        decl.key.isBlank() -> cmd.reply.complete("窗口 key 不能为空")
+                        owner.isBlank() || owner == XrHostProtocol.HOST_PLUGIN_ID ->
+                            cmd.reply.complete("外部窗口需填写 ownerPluginId（宿主自己的窗口请直接声明）")
+                        windowManager.window(decl.key) != null -> cmd.reply.complete("窗口已存在：${decl.key}")
+                        else -> {
+                            val entry = windowManager.addWindow(decl)
+                            registerNativeWindow(api, entry, stereo)
+                            val layout = entry.layout()
+                            externalWindows[decl.key] = ExternalWindow(
+                                key = decl.key,
+                                owner = owner,
+                                content = DisplayList(layout.content.width, layout.content.height, UiColor.Transparent, emptyList()),
+                                contentRevision = 0,
+                            )
+                            Log.info("外部窗口已注册 key=${decl.key} owner=$owner")
+                            cmd.reply.complete("")
+                        }
+                    }
+                }
+                is HostCommand.UpdateWindow -> {
+                    val entry = windowManager.window(cmd.declaration.key)
+                    if (entry == null) {
+                        cmd.reply.complete("未找到窗口：${cmd.declaration.key}")
+                    } else {
+                        entry.title = cmd.declaration.title
+                        entry.capabilities = cmd.declaration.capabilities
+                        cmd.reply.complete("")
+                    }
+                }
+                is HostCommand.UnregisterWindow -> {
+                    if (windowManager.window(cmd.key) == null) {
+                        cmd.reply.complete("未找到窗口：${cmd.key}")
+                    } else {
+                        windowManager.removeWindow(cmd.key)
+                        api.windowShowKeyboard(cmd.key, false)
+                        api.windowUnregister(cmd.key)
+                        windows.remove(cmd.key)
+                        externalWindows.remove(cmd.key)
+                        Log.info("外部窗口已注销 key=${cmd.key}")
+                        cmd.reply.complete("")
+                    }
+                }
+                is HostCommand.SetWindowVisible -> {
+                    if (windowManager.window(cmd.key) == null) {
+                        cmd.reply.complete("未找到窗口：${cmd.key}")
+                    } else {
+                        windowManager.setVisible(cmd.key, cmd.visible)
+                        cmd.reply.complete("")
+                    }
+                }
+                is HostCommand.SubmitFrame -> {
+                    val payload = cmd.payload
+                    val ext = externalWindows[payload.key]
+                    if (ext == null || ext.owner != cmd.source) {
+                        Log.warn("忽略未授权/未知窗口内容帧 key=${payload.key} source=${cmd.source}")
+                        continue
+                    }
+                    if (payload.revision < ext.contentRevision) continue
+                    val decoded = DisplayListCodec.decode(payload.displayList)
+                    if (decoded == null) {
+                        Log.warn("外部窗口内容帧 KXDL 解码失败 key=${payload.key} bytes=${payload.displayList.size}")
+                        continue
+                    }
+                    ext.content = decoded
+                    ext.contentRevision = payload.revision + 1
+                }
+            }
         }
     }
 
@@ -688,14 +990,107 @@ class KeelXrUiPlugin : Plugin {
                     api.windowShowKeyboard(effect.windowKey, false)
                     api.windowUnregister(effect.windowKey)
                     windows.remove(effect.windowKey)
+                    externalWindows.remove(effect.windowKey)
                 }
                 is WindowEffect.Visibility -> api.windowSetVisible(effect.windowKey, effect.visible)
+                is WindowEffect.Opacity -> api.windowSetOpacity(effect.windowKey, effect.opacity)
             }
         }
     }
 
+    /** 从插件配置恢复全局设置与宿主窗口状态（外部窗口由拥有者自己持久化）。 */
+    private fun applyPersistedSettings(windowManager: WindowManager, wheel: WheelManager, settings: XrUiPluginSettings) {
+        settings.showTitleInReadOnly?.let { windowManager.setShowTitleInReadOnly(it) }
+        settings.autoExpandToolbar?.let { windowManager.setAutoExpandToolbar(it) }
+        settings.wheelVisible?.let { wheel.setVisible(it) }
+        settings.systemOperateSlot?.let { wheel.setSystemOperateEnabled(it) }
+        for ((key, ws) in settings.windows) {
+            val entry = windowManager.window(key) ?: continue
+            var pose = entry.pose
+            if (ws.azimuthDeg != null) pose = pose.copy(azimuthDeg = ws.azimuthDeg)
+            if (ws.radiusMeters != null) pose = pose.copy(radiusMeters = ws.radiusMeters)
+            if (ws.heightMeters != null) pose = pose.copy(heightMeters = ws.heightMeters)
+            if (ws.yawDeg != 0f || ws.pitchDeg != 0f || ws.rollDeg != 0f) {
+                pose = pose.copy(
+                    localYawDeg = ws.yawDeg,
+                    localPitchDeg = ws.pitchDeg,
+                    localRollDeg = ws.rollDeg,
+                )
+            }
+            if (pose != entry.pose) windowManager.setPose(key, pose, 0L, WindowEventSource.SETTINGS)
+            if (ws.logicalWidthDp != null || ws.logicalHeightDp != null) {
+                windowManager.setLogicalSize(
+                    key,
+                    ws.logicalWidthDp ?: entry.logicalWidthDp,
+                    ws.logicalHeightDp ?: entry.logicalHeightDp,
+                    0L,
+                    WindowEventSource.SETTINGS,
+                )
+            }
+            ws.dpi?.let { windowManager.setDpi(key, it, 0L, WindowEventSource.SETTINGS) }
+            ws.widthMetersAtDpi1?.let { windowManager.setWidthMetersAtDpi1(key, it, 0L, WindowEventSource.SETTINGS) }
+            if (ws.opacity != 1f) windowManager.setOpacity(key, ws.opacity)
+            when (ws.placement) {
+                "FOLLOW_HEAD" -> windowManager.setPlacement(key, WindowPlacementMode.FOLLOW_HEAD, 0L, WindowEventSource.SETTINGS)
+                "WORLD" -> windowManager.setPlacement(key, WindowPlacementMode.WORLD, 0L, WindowEventSource.SETTINGS)
+            }
+            val current = windowManager.window(key) ?: continue
+            var follow: FollowSettings = current.follow
+            var followChanged = false
+            ws.followDistance?.let { follow = follow.copy(distance = it); followChanged = true }
+            ws.keepHorizon?.let { follow = follow.copy(keepHorizon = it); followChanged = true }
+            ws.curvedSurface?.let { follow = follow.copy(curvedSurface = it); followChanged = true }
+            ws.curveRadius?.let { follow = follow.copy(curveRadius = it); followChanged = true }
+            if (followChanged) windowManager.setFollowSettings(key, follow, 0L, WindowEventSource.SETTINGS)
+            if (ws.lodOverride.isNotEmpty()) {
+                val tier = when (ws.lodOverride.uppercase()) {
+                    "LOW" -> LodTier.LOW
+                    "MEDIUM" -> LodTier.MEDIUM
+                    "HIGH" -> LodTier.HIGH
+                    else -> null
+                }
+                windowManager.setLodOverride(key, tier, 0L, WindowEventSource.SETTINGS)
+            }
+        }
+    }
+
+    private fun buildPersistedSettings(windowManager: WindowManager, wheel: WheelManager): XrUiPluginSettings {
+        val windowsMap = linkedMapOf<String, XrUiWindowSettings>()
+        for (entry in windowManager.windows()) {
+            val owner = entry.declaration.ownerPluginId
+            if (owner.isNotEmpty() && owner != XrHostProtocol.HOST_PLUGIN_ID) continue
+            windowsMap[entry.key] = XrUiWindowSettings(
+                azimuthDeg = entry.pose.azimuthDeg,
+                radiusMeters = entry.pose.radiusMeters,
+                heightMeters = entry.pose.heightMeters,
+                yawDeg = entry.pose.localYawDeg,
+                pitchDeg = entry.pose.localPitchDeg,
+                rollDeg = entry.pose.localRollDeg,
+                logicalWidthDp = entry.logicalWidthDp,
+                logicalHeightDp = entry.logicalHeightDp,
+                dpi = entry.dpi,
+                widthMetersAtDpi1 = entry.widthMetersAtDpi1,
+                opacity = entry.opacity,
+                placement = entry.placement.name,
+                followDistance = entry.follow.distance,
+                keepHorizon = entry.follow.keepHorizon,
+                curvedSurface = entry.follow.curvedSurface,
+                curveRadius = entry.follow.curveRadius,
+                lodOverride = entry.forceLodTierOverride?.name.orEmpty(),
+            )
+        }
+        return XrUiPluginSettings(
+            showTitleInReadOnly = windowManager.showTitleInReadOnly,
+            autoExpandToolbar = windowManager.autoExpandToolbar,
+            wheelVisible = wheel.wheelVisible,
+            systemOperateSlot = wheel.isSystemOperateEnabled(),
+            windows = windowsMap,
+        )
+    }
+
     /** 注册坐标轴的 3D Surface（billboard 贴窗锚点，收指针；先隐藏，首帧提交后再显示）。 */
     private fun registerGizmoSurface(api: KeelXrApi, overlayKey: String, anchorWindow: String, stereo: Boolean) = memScoped {
+        val offset = envFloat("KEEL_XR_GIZMO_OFFSET", GizmoMetrics.ANCHOR_OFFSET_METERS)
         val config = alloc<keel_xr_scene3d_config>()
         config.abi_version = KEEL_XR_SCENE3D_ABI_VERSION.toUInt()
         config.surface_width_dp = GizmoMetrics.SURFACE_SIZE_DP.toUInt()
@@ -705,7 +1100,7 @@ class KeelXrUiPlugin : Plugin {
         config.anchor_x = 0f
         config.anchor_y = 1.15f
         config.anchor_z = -1.6f
-        config.anchor_offset_meters = GizmoMetrics.ANCHOR_OFFSET_METERS
+        config.anchor_offset_meters = offset
         config.receives_pointer = 1u
         config.stereo = if (stereo) 1u else 0u
         config.visible = 0u
@@ -714,18 +1109,34 @@ class KeelXrUiPlugin : Plugin {
         writeText(config.title, 128, "坐标轴")
         val rc = api.scene3dRegister(config.ptr)
         if (rc != 0) Log.warn("注册 3D Surface 失败（$overlayKey）：$rc（${api.uiLastError()}）")
+        // 运行时锚点接口：注册后立即走一次 set_anchor，后续支持动态换锚点/偏移
+        api.scene3dSetAnchor(
+            overlayKey,
+            KEEL_XR_SCENE3D_BILLBOARD_EYE.toInt(),
+            0f,
+            1.15f,
+            -1.6f,
+            anchorWindow,
+            offset,
+        )
     }
 
-    /** 消费轮盘事件：记录日志；系统右扇区（window.operate.toggle）进入/退出操作模式，示例槽位打日志。 */
-    private fun handleWheelEvents(wheel: WheelManager, windowManager: WindowManager, nowMs: Long) {
+    /** 消费轮盘事件：记录日志；系统右扇区（window.operate.toggle）进入/退出操作模式，示例槽位打日志；外部事件经 Messenger 投递。 */
+    private fun handleWheelEvents(api: KeelXrApi, wheel: WheelManager, windowManager: WindowManager, nowMs: Long) {
         val ticks = wheel.takeHapticTicks()
-        if (ticks > 0) Log.info("轮盘触觉 tick ×$ticks")
+        if (ticks > 0) {
+            Log.info("轮盘触觉 tick ×$ticks")
+            api.hapticPulse(0, 0.03)
+        }
         for (event in wheel.drainEvents()) {
+            forwardWheelEvent(event)
             when (event) {
                 is WheelEvent.Opened -> Log.info("轮盘展开（${event.pluginId}）")
                 is WheelEvent.Closed -> Log.info("轮盘收起（reason=${event.reason}）")
                 is WheelEvent.Hover -> Log.info("轮盘悬停 slot=${event.slotId ?: "-"} plugin=${event.pluginId}")
                 is WheelEvent.Cancel -> Log.info("轮盘取消（${event.pluginId}）")
+                is WheelEvent.SubmenuEntered -> Log.info("轮盘进入子菜单 ${event.slotId} path=${event.path.joinToString("/")}")
+                is WheelEvent.SubmenuExited -> Log.info("轮盘返回子菜单 path=${event.path.joinToString("/").ifEmpty { "根" }}")
                 is WheelEvent.DeclarationUpdated -> Log.info("轮盘声明更新（${event.pluginId}）")
                 is WheelEvent.OperateToggle -> {
                     Log.info("轮盘操作模式切换请求 enter=${event.enter}（${event.pluginId}）")
@@ -751,7 +1162,7 @@ class KeelXrUiPlugin : Plugin {
         }
     }
 
-    private fun logEvents(windowManager: WindowManager) {
+    private fun logEvents(windowManager: WindowManager, fallbackEntry: WindowEntry?) {
         for (event in windowManager.drainEvents()) {
             val s = event.state
             Log.info(
@@ -760,7 +1171,61 @@ class KeelXrUiPlugin : Plugin {
                     "size=${s.logicalSize.widthDp.toInt()}x${s.logicalSize.heightDp.toInt()} dpi=${s.dpi} " +
                     "lod=${s.lod.tier}@${s.lod.angularDeg.toInt()}° tex=${s.lod.texWidth}x${s.lod.texHeight}",
             )
+            val entry = if (event.key.isNotEmpty()) windowManager.window(event.key) else fallbackEntry
+            val owner = entry?.declaration?.ownerPluginId.orEmpty()
+            if (owner.isNotEmpty() && owner != XrHostProtocol.HOST_PLUGIN_ID) {
+                postToPlugin(owner, XrHostProtocol.CHANNEL_WINDOW_EVENT, XrHostProtocol.encodeWindowEvent(event))
+            }
         }
+    }
+
+    private fun forwardWheelEvent(event: WheelEvent) {
+        val target = when (event) {
+            is WheelEvent.Opened -> event.pluginId
+            is WheelEvent.Closed -> event.pluginId
+            is WheelEvent.Hover -> event.pluginId
+            is WheelEvent.Cancel -> event.pluginId
+            is WheelEvent.SlotSelected -> event.pluginId
+            is WheelEvent.OperateToggle -> event.pluginId
+            is WheelEvent.DeclarationUpdated -> event.pluginId
+            is WheelEvent.SubmenuEntered -> event.pluginId
+            is WheelEvent.SubmenuExited -> event.pluginId
+        }
+        if (target.isEmpty() || target == XrHostProtocol.HOST_PLUGIN_ID || target == WheelDefaults.SYSTEM_PLUGIN_ID) return
+        postToPlugin(target, XrHostProtocol.CHANNEL_WHEEL_EVENT, XrHostProtocol.encodeWheelEvent(event))
+    }
+
+    private fun postToPlugin(target: String, channel: String, payload: ByteArray) {
+        val messenger = context?.server?.messenger ?: return
+        runCatching { messenger.post(Message(target = target, channel = channel, payload = payload)) }
+            .onFailure { Log.warn("投递 $channel 到 $target 失败：${it.message}") }
+    }
+
+    /** 外部窗口内容区输入经 Messenger 投递给拥有者；宿主自己的窗口返回 false 由调用方走 UiRuntime。 */
+    private fun forwardExternalInput(
+        windowManager: WindowManager,
+        key: String,
+        type: WindowInputType,
+        nx: Float = 0f,
+        ny: Float = 0f,
+        button: Int = 0,
+        codepoint: Int = 0,
+        wheelDelta: Float = 0f,
+    ): Boolean {
+        val owner = windowManager.window(key)?.declaration?.ownerPluginId.orEmpty()
+        if (owner.isEmpty() || owner == XrHostProtocol.HOST_PLUGIN_ID) return false
+        val event = WindowInputEvent(
+            type = type,
+            key = key,
+            seq = 0L,
+            x = nx,
+            y = ny,
+            button = button,
+            codepoint = codepoint,
+            wheelDelta = wheelDelta,
+        )
+        postToPlugin(owner, XrHostProtocol.CHANNEL_WINDOW_INPUT, XrHostProtocol.encodeWindowInputEvent(event))
+        return true
     }
 
     /** 归一化窗口表面坐标 → 内容区局部 dp 坐标。 */
@@ -771,7 +1236,11 @@ class KeelXrUiPlugin : Plugin {
 
     private fun forwardPointerMove(windowManager: WindowManager, key: String, nx: Float, ny: Float) {
         val entry = windowManager.window(key) ?: return
-        val pw = windows[key] ?: return
+        val pw = windows[key]
+        if (pw == null) {
+            forwardExternalInput(windowManager, key, WindowInputType.POINTER_MOVE, nx, ny)
+            return
+        }
         val layout = entry.layout()
         if (pw.runtime.viewportWidth != layout.content.width || pw.runtime.viewportHeight != layout.content.height) {
             pw.runtime.resize(layout.content.width, layout.content.height)
@@ -782,7 +1251,11 @@ class KeelXrUiPlugin : Plugin {
 
     private fun forwardPointerDown(windowManager: WindowManager, key: String, nx: Float, ny: Float, button: Int) {
         val entry = windowManager.window(key) ?: return
-        val pw = windows[key] ?: return
+        val pw = windows[key]
+        if (pw == null) {
+            forwardExternalInput(windowManager, key, WindowInputType.POINTER_DOWN, nx, ny, button)
+            return
+        }
         val layout = entry.layout()
         if (pw.runtime.viewportWidth != layout.content.width || pw.runtime.viewportHeight != layout.content.height) {
             pw.runtime.resize(layout.content.width, layout.content.height)
@@ -793,14 +1266,29 @@ class KeelXrUiPlugin : Plugin {
 
     private fun forwardPointerUp(windowManager: WindowManager, key: String, nx: Float, ny: Float, button: Int) {
         val entry = windowManager.window(key) ?: return
-        val pw = windows[key] ?: return
+        val pw = windows[key]
+        if (pw == null) {
+            forwardExternalInput(windowManager, key, WindowInputType.POINTER_UP, nx, ny, button)
+            return
+        }
         val (cx, cy) = contentPoint(entry, nx, ny)
         pw.runtime.onPointerUp(cx, cy, button)
     }
 
     private fun forwardPointerWheel(windowManager: WindowManager, key: String, nx: Float, ny: Float, delta: Float) {
         val entry = windowManager.window(key) ?: return
-        val pw = windows[key] ?: return
+        val pw = windows[key]
+        if (pw == null) {
+            forwardExternalInput(
+                windowManager,
+                key,
+                WindowInputType.WHEEL,
+                nx,
+                ny,
+                wheelDelta = delta,
+            )
+            return
+        }
         val (cx, cy) = contentPoint(entry, nx, ny)
         pw.runtime.onWheel(cx, cy, delta)
     }
@@ -840,9 +1328,4 @@ class KeelXrUiPlugin : Plugin {
         target[length] = 0
     }
 
-    companion object {
-        private const val MAIN_KEY = "keel-xr.ui.gallery"
-        private const val NOTES_KEY = "keel-xr.ui.notes"
-        private const val PLUGIN_ID = "keel-plugin-xr-ui"
-    }
 }

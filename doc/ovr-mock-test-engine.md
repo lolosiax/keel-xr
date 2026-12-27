@@ -23,15 +23,15 @@
 | `GET /state` | 当前相机、触觉计数、预览视图模式（`view.stereo`）、所有 Overlay（handle/key/visible/dashboard/flags/transform/尺寸/alpha/sbs/backdrop_blur/transparent）、虚拟键盘状态（open/overlay/text）、轮盘状态（`wheel.visible/key_down/request`）、已注册与注入的 Action | 无 body |
 | `GET /screenshot` | 返回最近一帧预览 PNG（场景 + 合成后的 Overlay） | `curl -s -o shot.png http://127.0.0.1:17171/screenshot` |
 | `POST /mouse` | 注入 Overlay 鼠标事件（归一化坐标 0..1，左上原点） | `{"type":"click","x":0.5,"y":0.4}`；`type`: `move/down/up/click/scroll`；可选 `overlay`（key 或 handle，默认选中可见普通 Overlay，否则 Dashboard）、`button`（left/right/middle）、`delta`（scroll） |
-| `POST /key` | 注入系统虚拟键盘事件（经 `PollNextOverlayEvent` 的 `KeyboardCharInput/KeyboardDone/KeyboardClosed` 送达） | `{"text":"你好VR"}`；或 `{"type":"backspace"}` / `{"type":"enter"}` / `{"type":"close"}`；可选 `overlay`（默认当前打开键盘的 Overlay）。`text` 按 UTF-8 码点切分，模拟 SteamVR 每段 ≤7 字节的输入片段；模拟键盘的 `GetKeyboardText` 同步累积文本 |
+| `POST /key` | 注入系统虚拟键盘事件（经 `PollNextOverlayEvent` 的 `KeyboardCharInput/KeyboardDone/KeyboardClosed` 送达）；`type=esc` 另行经 mock 导出 `keel_xr_mock_take_key_esc_request` 触发 `KEY_ESC` | `{"text":"你好VR"}`；或 `{"type":"backspace"}` / `{"type":"enter"}` / `{"type":"close"}` / `{"type":"esc"}`；可选 `overlay`（默认当前打开键盘的 Overlay）。`text` 按 UTF-8 码点切分，模拟 SteamVR 每段 ≤7 字节的输入片段；模拟键盘的 `GetKeyboardText` 同步累积文本 |
 | `POST /overlay` | 调整 Overlay | `{"key":"keel-xr.ui.gallery","visible":true,"alpha":0.8,"width":1.2,"sort_order":10,"input":"mouse","transform_kind":"hmd","x":0,"y":1.6,"z":-1.2,"yaw":0,"pitch":0,"roll":0,"premultiplied":true,"backdrop_blur":16}`（字段都可选） |
 | `POST /view` | 切换预览渲染模式（单目 ↔ 双目 SBS 调试视图），窗口快捷键 `B` 等价 | `{"stereo":true}` 或 `{"toggle":true}` |
 | `POST /camera` | 移动/旋转 HMD 相机 | `{"x":0,"y":1.6,"z":0,"yaw":15,"pitch":-5}`（yaw/pitch 单位为度，pitch 正向上） |
 | `POST /pose` | 注入手柄绝对位姿（覆盖默认虚拟手柄）或 HMD 相机 | `{"device":"right","x":0.3,"y":1.2,"z":-0.5,"yaw":20,"pitch":0,"roll":0}`；`device`: `left/right/hmd`；`{"device":"right","reset":true}` 清除覆盖 |
-| `POST /input/digital` | 注入 OpenVR 数字 Action 状态（供测试 `IVRInput::GetDigitalActionData`） | `{"action":"/actions/test/in/Trigger","state":true}`；`action` 可为路径或数值 handle |
+| `POST /input/digital` | 注入 OpenVR 数字 Action 状态（供测试 `IVRInput::GetDigitalActionData`）；固定句柄：`keelxr/in/Wheel`→2、`keelxr/in/Confirm`→3、`keelxr/in/Modifier`→4（右手 grip，按住临时关闭坐标轴吸附） | `{"action":"/actions/test/in/Trigger","state":true}`；`action` 可为路径或数值 handle；`{"action":"keelxr/in/Modifier","state":true}` |
 | `POST /input/analog` | 注入 OpenVR 模拟 Action（`GetAnalogActionData`） | `{"action":"/actions/test/in/Stick","x":0.25,"y":-0.5}` |
 | `POST /operate` | 向窗口宿主注入操作模式切换请求（mock 导出 `keel_xr_mock_take_operate_request`，引擎轮询后发 `KEEL_XR_UI_EVENT_OPERATE`） | `{"mode":"toggle"}`（默认）/ `enter` / `exit` |
-| `POST /wheel` | 轮盘输入注入（mock 导出 `keel_xr_mock_take_wheel_request`，引擎轮询后发 `WHEEL_KEY`/`WHEEL_X`/`WHEEL_CANCEL`/`WHEEL_SELECT`）；`open/close/toggle` 模拟按住轮盘键，`confirm`/`x` 模拟 X 确认，`cancel` 取消，`select` 按 `sector` 直接触发槽位 | `{"action":"open"}` / `close` / `toggle` / `confirm` / `x` / `cancel`；`{"action":"select","sector":"right"}`（`right/down_right/down/down_left/left/up_left/up/up_right`） |
+| `POST /wheel` | 轮盘输入注入（mock 导出 `keel_xr_mock_take_wheel_request`，引擎轮询后发 `WHEEL_KEY`/`WHEEL_X`/`WHEEL_CANCEL`/`WHEEL_SELECT`）；`open/close/toggle` 模拟按住轮盘键，`confirm`/`x` 模拟 X 确认，`cancel` 取消，`select` 按 `sector` 直接触发槽位 | `{"action":"open"}` / `close` / `toggle` / `confirm` / `x` / `cancel` / `back`（`cancel`/`back` 在子菜单内先返回上一级，根菜单才取消）；`{"action":"select","sector":"right"}`（`right/down_right/down/down_left/left/up_left/up/up_right`）；选择含 `children` 的槽位进入二级子菜单（轮盘保持展开，可继续 `select` 子项） |
 | `POST /reset` | 复位相机、预览视图（回单目）、手柄覆盖、注入的 Action、待处理操作模式请求与轮盘请求/按键状态 | 无 body |
 
 ## 3. 典型验证流程
@@ -115,6 +115,9 @@
     ```
   - 按住/松开语义也可用 OpenVR Input 动作验证（模拟 R/Alt 或手柄左 X）：`POST /input/digital {"action":"OpenWheel"}`（等价 `/actions/keelxr/in/Wheel`）按住展开、松开时已悬停则触发否则取消；`POST /input/digital {"action":"Confirm","state":true}`（`/actions/keelxr/in/Confirm`）作 X 确认。插件日志应出现「轮盘展开 / 悬停 / 选择 / 收起」与 `窗口事件 OPERATE_MODE_CHANGED`。
   - `KEEL_XR_WHEEL_MODE=external`：系统隐藏默认轮盘 UI（不创建 `keel-xr.system.wheel`），但仍推送 `Opened/Hover/SlotSelected/Closed/OperateToggle` 事件序列（插件日志可见）。
+  - **二级子菜单**：示例 UP 槽位为「更多」（子项：重置视图/截图）。`/wheel open` → `/wheel select {"sector":"up"}` 进入子菜单（日志「轮盘进入子菜单」），再 `/wheel select {"sector":"left"}` 触发 `demo.resetView` 并收起；子菜单内 `/wheel back` 或 `cancel` 返回上一级。
+  - **设置对话框**：操作态下点击主窗口设置按钮（默认 1280×720 时表面归一化约 `(0.344, 0.970)`；悬浮操作区约 1s 自动展开工具栏）打开；`/key {"type":"esc"}` 或对话框 ×/关闭按钮退出（日志「设置对话框已关闭（Esc）」）。
+  - **握持键关吸附**：`/input/digital {"action":"keelxr/in/Modifier","state":true/false}` 切换 `GizmoModifier` 事件（日志「坐标轴握持修饰键 held=… snap=…」）。
 - **坐标轴 Gizmo**（`keel-xr.gizmo.<windowKey>`，360×360dp/0.35m，贴目标窗口中心并沿视线朝眼睛前移 0.055m，每帧按 HMD 位姿 billboard）：
   - 启动时即开启坐标轴：`KEEL_XR_AXES=1`（默认操作态；也可在操作态展开扩展工具栏点击坐标轴按钮）；锁定位置、退出操作模式或关闭坐标轴会注销 Gizmo Overlay（`/state` 不再出现 `keel-xr.gizmo.*`）。`KEEL_XR_GIZMO_SNAP=0` 可关闭吸附。
   - `/mouse` 对 `keel-xr.gizmo.keel-xr.ui.gallery` 注入：X 轴中点归一化约 `(0.635, 0.532)`（可先截图或按投影计算），拖向 `(0.76, 0.57)` → 窗口 `POSITION_CHANGED` 且 `/state` 的 `keel-xr.ui.gallery` 与 gizmo transform 的 x 同步平移（实测 0→0.09），日志出现「坐标轴触觉 tick」；Y 旋转环（XZ 平面 225° 处约 `(0.458, 0.431)`）拖到 `(0.498, 0.419)` → `ROTATION_CHANGED` + `POSITION_CHANGED`，`WindowStateSnapshot.worldTransform.yawDeg` 变化。

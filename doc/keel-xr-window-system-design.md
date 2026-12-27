@@ -1,6 +1,6 @@
 # keel-xr 可操作窗口系统设计（OpenVR Window System）
 
-> 状态：P0 基准实现、P1 轮盘与 X 键接线/设置对话框、P2 系统级 3D Surface 与坐标轴 Gizmo 已落地（2026-12-27，布局以 `doc/mockups/window-chrome-mockup.html` 最终确认稿为准）；弧面贴合、自定义边框、设置持久化等留待后续。
+> 状态：P0 基准实现、P1 轮盘与 X 键接线/二级子菜单/设置对话框/宿主桥接、P2 系统级 3D Surface 与坐标轴 Gizmo 收尾已落地（2026-12-27，布局以 `doc/mockups/window-chrome-mockup.html` 最终确认稿为准）；弧面贴合渲染、自定义边框、D3D 物体网格等留待后续。
 > 关联：[keel-xr-ui-design.md](keel-xr-ui-design.md)（视觉、双目/背景采样、响应式）、[ovr-mock-test-engine.md](ovr-mock-test-engine.md)（测试引擎）、[路线图与待办.md](路线图与待办.md)。
 > 适用模块：`keel-xr-api`（契约）、`keel-xr-ui`（窗口状态机、基准边框绘制与交互）、`keel-xr-openvr`（多 Overlay 宿主、位姿、射线与键盘路由）、`ovr-mock-plugin`（调试与自动化验证）、`keel-plugin-xr-ui`（示例与回归）。
 
@@ -351,6 +351,13 @@ data class WindowEvent(
 - 插件可回推 `updateWindowDeclaration(key, ...)` 修改标题/内容/能力；运行时权威字段（几何/DPI/锁定/模式/激活）以运行时为准，插件声明变更回显时 `source=PLUGIN`，不触发重复事件风暴；
 - `Closed`：运行时先发 `Closed` 事件，插件在约定超时内可返回拒绝（如存在未保存输入）；默认同意则销毁 Overlay 并广播 `ActiveChanged`（若关闭的是激活窗口）。
 
+**已落地的跨插件宿主桥接（2026-12-27，C ABI 4）**
+
+- `keel-xr-api` 新增 `ownerPluginId`（`WindowDeclaration`）、`WindowInputType`/`WindowInputEvent`、`WindowFramePayload` 与 `XrHostProtocol`（协议常量 + CBOR 编解码 + 窗口帧二进制头），并单测 `XrHostProtocolTest`；
+- `keel-plugin-xr-ui` 通过 `@PublicApi` 暴露宿主单例 `KeelXrUiPlugin`（生成的契约工件 `moe.lolosia.keel:keel-plugin-xr-ui-api:0.3.0-SNAPSHOT`，访问器 `ctx.keelXrUiPluginOrNull`）：`updateWheelDeclaration` / `removeWheelDeclaration` / `setWheelVisible` / `setSystemOperateSlotEnabled` / `registerWindow` / `updateWindow` / `unregisterWindow` / `setWindowVisible`，调用排队到事件循环线程串行执行，3s 超时；
+- 外部窗口由宿主管理基准边框/操作/捕获/设置/LOD，拥有者经 Messenger `keel-xr/window-frame` 提交原始 KXDL（`u8 version | u8 flags | u32 revision LE | u16 keyLen LE | key UTF-8 | KXDL`，大字节不进 CBOR）；宿主以 `DisplayListCodec.decode` 解码并合成；
+- 事件经 Messenger 投递：`keel-xr/window-event`（CBOR `WindowEvent`，按 `ownerPluginId`）、`keel-xr/window-input`（CBOR `WindowInputEvent`：POINTER_MOVE/DOWN/UP、WHEEL、KEY_CHAR/BACKSPACE/ENTER/CLOSE）、`keel-xr/wheel-event`（CBOR `WheelEvent`，按插件/外部 id）；宿主自身窗口与 `keel-xr.system` 不回投。
+
 ## 8. 分层与模块职责
 
 | 模块 | 职责 |
@@ -427,6 +434,7 @@ data class WheelSlot(
     val enabled: Boolean = true,
     val action: String = "",     // 如 "toggleMute" / "window.operate.toggle"
     val payload: String = "",    // CBOR/二进制或短字符串
+    val children: List<WheelSlot> = emptyList(), // 二级及更深子菜单；非空时选中进入子菜单而非触发 action
 )
 
 @Serializable
@@ -438,7 +446,8 @@ data class WheelDeclaration(
 )
 ```
 
-- `WheelEvent` 为密封接口：`Opened`, `Closed`, `Hover(slotId)`, `SlotSelected(slotId, action, payload)`, `Cancel`, `OperateToggle`, `DeclarationUpdated` 等；带 `seq` 与 `pluginId`，CBOR 热路径传输。
+- `WheelEvent` 为密封接口：`Opened`, `Closed`, `Hover(slotId)`, `SlotSelected(slotId, action, payload)`, `Cancel`, `OperateToggle`, `DeclarationUpdated`, `SubmenuEntered(slotId, path)`, `SubmenuExited(path)` 等；带 `seq` 与 `pluginId`，CBOR 热路径传输。
+- **二级/多级子菜单（已落地）**：子菜单用 `WheelSlot.children` 递归声明，每个父槽位内部独立分配空扇区（不占根菜单扇区）；选中含子项槽位进入子菜单（卡片右上角显示 `›` 标记，中心显示父标题与“子菜单 · X 返回”，底部提示返回上一级）；子菜单内空区/无悬停按 X 或松开轮盘键 → 返回上一级（`cancel` 先 `back`，根菜单再次取消才关闭）；悬停子项确认/松开 → 触发子项 `SlotSelected` 并收起；`WheelManager.currentSlots()/submenuPath()/parentTitle()/back()` 暴露层级状态，`visualSignature` 含路径；注册声明更新/移除时自动校验并退回根菜单。
 - 主题：默认轮盘使用全局系统主题（浅色云母，取 `VrcColorScheme` token）；插件不可硬编码颜色，只能选择语义 token 或自定义图标数据。
 - 显隐控制：插件可随时推送 `updateWheelSlots` 局部更新（如切换页面时隐藏好友按钮），系统合并并按扇区/`order` 排布，隐藏槽位不占位（或按策略保留空位，默认不占位）。
 
@@ -475,7 +484,13 @@ data class WheelDeclaration(
   - `keel-xr-openvr`：C ABI 新增 `keel_xr_scene3d_register/unregister/submit/set_anchor/set_visible/set_mode` 与 `keel_xr_window_set_rotation`；`ui_engine.cpp` 新增系统级 3D Surface 宿主（AUTO 默认：无声明不创建；每帧按 HMD 位姿更新 billboard 变换，锚定窗口中心并沿视线前移；强制 HIGH LOD；不接收指针的 Surface 不参与拾取；窗口局部旋转作用于朝向用户的基础姿态）；
   - `keel-plugin-xr-ui`：坐标轴按钮开启时注册 `keel-xr.gizmo.<windowKey>` Scene3dSurface（窗口中心前移 0.055m、0.35m/360dp），拖拽实时提交位姿/旋转，关闭坐标轴/锁定/退出操作模式/窗口关闭即注销；`KEEL_XR_AXES=1` 启动即开启坐标轴，`KEEL_XR_GIZMO_SNAP=0` 关闭吸附；
   - mock 3D 场景按世界位姿与 billboard 朝向合成坐标轴 Overlay（`/state` 可见 `keel-xr.gizmo.*` 世界位姿）；已端到端验证 X 轴拖拽（窗口 x 0→0.09、`POSITION_CHANGED`）、Y 环拖拽（`ROTATION_CHANGED`）与退出操作模式注销；
-  - 剩余 P2 项：极坐标移动增强（握持切高度）、弧面贴合渲染、`WindowBackground.TRANSPARENT` 与毛玻璃联动、轮盘 EXTERNAL 的插件自绘渲染回调边界、D3D 物体写入 3D Surface。
+  - 剩余 P2 项：极坐标移动增强（握持切高度）、弧面贴合渲染、`WindowBackground.TRANSPARENT` 与毛玻璃联动、轮盘 EXTERNAL 的插件自绘渲染回调边界、D3D 物体写入 3D Surface（网格/轮廓拾取）。
+- **2026-12-27 第二批收尾（已落地）**：
+  - **宿主桥接**：见 §7.3；发布 `moe.lolosia.keel.xr:keel-xr-api:0.3.0-SNAPSHOT`、`keel-xr-ui`、`moe.lolosia.keel:keel-plugin-xr-ui-api:0.3.0-SNAPSHOT` 到 Maven Local；`keel-plugin-xr-ui` 新增持久化配置（`ctx.config` 节 `xrUi`：全局开关 + 宿主窗口位姿/旋转/尺寸/DPI/物理宽/不透明度/放置/跟随/LOD 覆盖，停用时保存、启用时恢复；外部窗口由拥有者自行持久化）；
+  - **轮盘**：二级/多级子菜单、`wheelVisible` 与 `systemOperateEnabled` 运行期开关（均经宿主 API/配置持久化），示例 UP 槽位改为「更多」子菜单（重置视图/截图）；
+  - **Gizmo/3D 收尾**：C ABI 4 新增 `KEEL_XR_UI_EVENT_GIZMO_MODIFIER(15)`（`/actions/keelxr/in/Modifier` 绑定右手 grip，按住临时关吸附，拖拽中实时切换）、`KEEL_XR_UI_EVENT_KEY_ESC(16)`；轮盘/坐标轴触觉 tick 调用 `keel_xr_haptic_pulse`；`scene3d_set_mode(NEVER)` 立即销毁已有 3D Surface；插件注册后调用 `scene3d_set_anchor`（支持 `KEEL_XR_GIZMO_OFFSET`）；
+  - **设置补齐**：设置对话框新增「不透明度」步进器与 `WindowEffect.Opacity`/`keel_xr_window_set_opacity`；`WindowManager.setOpacity/setVisible/closeSettings`；Esc 关闭设置模态；`DisplayListCodec.decode`；预览新增 `wheel-submenu.png`；
+  - mock 端到端验证：`/wheel select up → select left` 进入「更多」子菜单并触发 `demo.resetView`；`/input/digital keelxr/in/Modifier` 切换握持关吸附；点击设置按钮打开对话框、`/key {"type":"esc"}` 关闭并记录日志；`/state.haptic_count` 增长；宿主加载日志注册 `KeelXrUiPlugin` 单例。
 - **P3**：`WindowFrame.NONE/CUSTOM` 自绘边框声明与命中解析、多窗口 z 序与重叠处理、vrc-panel 按新 API 迁移轮盘/表面；真机长时间稳定性与 `openvr.log` 检查。
 
 ## 12. 验证方案

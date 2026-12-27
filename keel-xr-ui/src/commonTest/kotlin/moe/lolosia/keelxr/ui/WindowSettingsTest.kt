@@ -115,7 +115,7 @@ class WindowSettingsTest {
         val card = f.main.layout().card
         assertTrue(layout.dialog.x >= card.x && layout.dialog.y >= card.y)
         assertTrue(layout.dialog.right <= card.right && layout.dialog.bottom <= card.bottom)
-        assertEquals(20, layout.items.size)
+        assertEquals(21, layout.items.size)
         assertTrue(layout.items.any { it.id == WindowSettingsId.DPI && it.value == "1.00" })
         assertTrue(layout.items.any { it.id == WindowSettingsId.LOD_TIER && it.value.startsWith("自动") })
         assertTrue(layout.sections.map { it.label }.containsAll(listOf("显示", "跟随", "变换", "尺寸与密度", "分辨率分档")))
@@ -219,6 +219,12 @@ class WindowSettingsTest {
         f.clickItem(f.main, WindowSettingsId.PLACEMENT)
         assertEquals(WindowPlacementMode.WORLD, f.main.placement)
 
+        // 不透明度步进与效果（0.30~1.00）
+        f.manager.drainEffects()
+        f.clickItem(f.main, WindowSettingsId.OPACITY, 1)
+        assertEquals(0.95f, f.main.opacity, 0.001f)
+        assertTrue(f.manager.drainEffects().any { it is moe.lolosia.keelxr.ui.window.WindowEffect.Opacity && it.opacity == 0.95f })
+
         // 分辨率分档循环：自动 → 低 → 中 → 高 → 自动
         f.clickItem(f.main, WindowSettingsId.LOD_TIER)
         assertEquals(LodTier.LOW, f.main.lodTier)
@@ -245,6 +251,7 @@ class WindowSettingsTest {
         assertEquals(720f, f.main.logicalHeightDp, 0.01f)
         assertEquals(1.0f, f.main.dpi, 0.001f)
         assertEquals(0.9f, f.main.widthMetersAtDpi1, 0.001f)
+        assertEquals(1.0f, f.main.opacity, 0.001f)
         assertNull(f.main.forceLodTierOverride)
 
         // 关闭按钮恢复内容路由
@@ -277,6 +284,7 @@ class WindowSettingsTest {
         }
         assertTrue(layout.item(WindowSettingsId.SHOW_TITLE)!!.enabled)
         assertTrue(layout.item(WindowSettingsId.AUTO_EXPAND)!!.enabled)
+        assertTrue(layout.item(WindowSettingsId.OPACITY)!!.enabled)
         assertTrue(layout.item(WindowSettingsId.LOD_TIER)!!.enabled)
         assertTrue(layout.item(WindowSettingsId.CLOSE)!!.enabled)
 

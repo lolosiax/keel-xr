@@ -63,6 +63,23 @@ sealed interface WheelEvent {
         val enter: Boolean = true,
     ) : WheelEvent
 
+    /** 进入二级（或更深）子菜单；[path] 为自根菜单起的槽位 id 路径（含 [slotId]）。 */
+    @Serializable
+    data class SubmenuEntered(
+        override val seq: Long = 0L,
+        override val pluginId: String = "",
+        val slotId: String = "",
+        val path: List<String> = emptyList(),
+    ) : WheelEvent
+
+    /** 从子菜单返回上一级；[path] 为返回后的路径（空 = 回到根菜单）。 */
+    @Serializable
+    data class SubmenuExited(
+        override val seq: Long = 0L,
+        override val pluginId: String = "",
+        val path: List<String> = emptyList(),
+    ) : WheelEvent
+
     /** 插件声明/槽位/显隐更新。 */
     @Serializable
     data class DeclarationUpdated(

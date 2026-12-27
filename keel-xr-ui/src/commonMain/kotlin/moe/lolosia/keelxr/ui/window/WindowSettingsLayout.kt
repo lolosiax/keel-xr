@@ -50,7 +50,7 @@ data class WindowSettingsLayout(
         fun compute(entry: WindowEntry, manager: WindowManager): WindowSettingsLayout {
             val card = entry.layout().card
             val dialogW = 380f.coerceAtMost((card.width - 24f).coerceAtLeast(320f))
-            val rowCounts = listOf(1, 3, 3, 2, 1)
+            val rowCounts = listOf(2, 3, 3, 2, 1)
             var total = TITLE_HEIGHT + 4f
             for (rows in rowCounts) {
                 total += HEADER_HEIGHT + rows * ROW_HEIGHT + (rows - 1) * ROW_GAP + SECTION_GAP
@@ -163,6 +163,12 @@ data class WindowSettingsLayout(
                 rightId = WindowSettingsId.AUTO_EXPAND,
                 rightLabel = "自动展开工具栏",
                 rightActive = manager.autoExpandToolbar,
+            )
+            stepperRow(
+                WindowSettingsId.OPACITY,
+                "不透明度",
+                fixed(entry.opacity, 2),
+                leftEnabled = true,
             )
 
             // 跟随

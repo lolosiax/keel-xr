@@ -51,3 +51,6 @@ include(":ovr-mock-plugin:keel-plugin-ovr-mock")
 
 // Keel XR UI 演示插件（基础控件库画廊 + DisplayList 渲染到 OpenVR Overlay）
 include(":keel-plugin-xr-ui")
+// 宿主 @PublicApi 契约工件（由 keel-plugin-xr-ui 的 KSP 生成并同步；外部插件经 Maven Local 消费）
+include(":keel-plugin-xr-ui-api")
+project(":keel-plugin-xr-ui-api").projectDir = file("keel-plugin-xr-ui/api")

@@ -15,7 +15,7 @@ data class GizmoDrag(
     val startPointerX: Float,
     val startPointerY: Float,
     val startRingAngleDeg: Float,
-    val snap: Boolean,
+    var snap: Boolean,
 ) {
     var valueMeters: Float = 0f
     var valueMetersX: Float = 0f

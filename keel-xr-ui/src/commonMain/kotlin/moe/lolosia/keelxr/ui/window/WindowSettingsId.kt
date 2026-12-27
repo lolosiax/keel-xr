@@ -4,6 +4,7 @@ package moe.lolosia.keelxr.ui.window
 enum class WindowSettingsId {
     SHOW_TITLE,
     AUTO_EXPAND,
+    OPACITY,
     PLACEMENT,
     KEEP_HORIZON,
     CURVED,

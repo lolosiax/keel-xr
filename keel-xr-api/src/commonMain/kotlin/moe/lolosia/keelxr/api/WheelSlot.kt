@@ -20,4 +20,6 @@ data class WheelSlot(
     val enabled: Boolean = true,
     val action: String = "",
     val payload: String = "",
+    /** 二级及更深子菜单：非空时选中该槽位进入子菜单，而不是直接触发 [action]。 */
+    val children: List<WheelSlot> = emptyList(),
 )

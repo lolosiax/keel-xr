@@ -21,6 +21,8 @@ data class WindowDeclaration(
     val follow: FollowSettings = FollowSettings(),
     val capabilities: WindowCapabilities = WindowCapabilities(),
     val customRegions: List<ChromeRegion> = emptyList(),
+    /** 拥有者插件 manifest id（留空表示宿主插件自己）；事件按该 id 经 Messenger 投递。 */
+    val ownerPluginId: String = "",
 ) {
     companion object {
         /** 生成指定纵横比预设对应的默认逻辑尺寸。 */

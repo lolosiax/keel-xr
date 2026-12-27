@@ -32,6 +32,7 @@ class WindowEntry(
     var pose: WindowPose = initialPose
     val initialPose: WindowPose = initialPose
     var widthMetersAtDpi1: Float = declaration.widthMetersAtDpi1
+    var opacity: Float = 1.0f
     var axesEnabled: Boolean = false
     var settingsOpen: Boolean = false
     var hoveredSettings: WindowSettingsId? = null

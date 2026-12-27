@@ -25,7 +25,7 @@
 extern "C" {
 #endif
 
-#define KEEL_XR_UI_ABI_VERSION 3
+#define KEEL_XR_UI_ABI_VERSION 4
 
 #define KEEL_XR_UI_EVENT_POINTER_MOVE 1
 #define KEEL_XR_UI_EVENT_POINTER_DOWN 2
@@ -47,6 +47,10 @@ extern "C" {
 #define KEEL_XR_UI_EVENT_WHEEL_CANCEL 13
 /* 按方向扇区直接选择（mock /wheel select 注入；codepoint 为 WheelSector 序号 0=RIGHT…7=UP_RIGHT） */
 #define KEEL_XR_UI_EVENT_WHEEL_SELECT 14
+/* 坐标轴握持修饰键（按住临时关闭吸附；codepoint 0=按下，1=松开；mock /input/digital keelxr/in/Modifier） */
+#define KEEL_XR_UI_EVENT_GIZMO_MODIFIER 15
+/* Esc 键（设置对话框关闭；mock /key {"type":"esc"} 注入） */
+#define KEEL_XR_UI_EVENT_KEY_ESC 16
 
 typedef struct keel_xr_window_config {
     uint32_t abi_version;
@@ -101,6 +105,8 @@ KEEL_XR_UI_API int32_t keel_xr_window_set_placement(const char* key, uint32_t fo
 KEEL_XR_UI_API int32_t keel_xr_window_set_visible(const char* key, int32_t visible);
 /* 显示/隐藏指定窗口对应的系统虚拟键盘；键盘事件经 keel_xr_ui_poll_event 返回并带窗口 key。 */
 KEEL_XR_UI_API int32_t keel_xr_window_show_keyboard(const char* key, int32_t show);
+/* 设置窗口 Overlay 不透明度（0.3~1.0，与设置对话框“不透明度”字段一致）。 */
+KEEL_XR_UI_API int32_t keel_xr_window_set_opacity(const char* key, float opacity);
 /* 读取引擎最近测得窗口对眼睛距离（米）与张角（度）；返回 0 表示有效。 */
 KEEL_XR_UI_API int32_t keel_xr_window_measure(const char* key, float* out_distance_m, float* out_angular_deg);
 /* 把指定窗口当前纹理导出为 32 位 BMP（用于 mock/无头验证）。 */

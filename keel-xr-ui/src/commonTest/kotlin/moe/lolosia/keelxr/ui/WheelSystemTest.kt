@@ -33,6 +33,7 @@ class WheelSystemTest {
         visible: Boolean = true,
         enabled: Boolean = true,
         angleDeg: Float? = null,
+        children: List<WheelSlot> = emptyList(),
     ) = WheelSlot(
         id = id,
         pluginId = "keel-plugin-xr-ui",
@@ -45,6 +46,7 @@ class WheelSystemTest {
         enabled = enabled,
         action = action,
         payload = payload,
+        children = children,
     )
 
     private fun managerWithDemoSlots(): WheelManager {
@@ -296,5 +298,118 @@ class WheelSystemTest {
         assertTrue(manager.resolvedSlots().none { it.id == "keel-plugin-xr-ui.mute" })
         // 声明更新事件写入事件流
         assertTrue(manager.drainEvents().any { it is WheelEvent.DeclarationUpdated })
+    }
+
+    @Test
+    fun submenuSlotsResolveChildrenAndEnterSelectBackFlow() {
+        val manager = WheelManager(theme)
+        val children = listOf(
+            demoSlot("keel-plugin-xr-ui.more.shot", title = "截图", action = "demo.screenshot", order = 0),
+            demoSlot("keel-plugin-xr-ui.more.deep", title = "更深", order = 1, children = listOf(
+                demoSlot("keel-plugin-xr-ui.more.deep.a", title = "末级", action = "demo.leaf"),
+            )),
+        )
+        manager.updateDeclaration(
+            WheelDeclaration(
+                pluginId = "keel-plugin-xr-ui",
+                slots = listOf(
+                    demoSlot("keel-plugin-xr-ui.mute", sector = WheelSector.LEFT),
+                    demoSlot("keel-plugin-xr-ui.more", title = "更多", sector = WheelSector.UP, children = children, order = 1),
+                ),
+            ),
+        )
+        manager.drainEvents()
+        val rootMore = manager.resolvedSlots().first { it.id == "keel-plugin-xr-ui.more" }
+        assertEquals(2, rootMore.children.size)
+        // 子菜单内部独立分配空扇区：LEFT → UP
+        assertEquals(WheelSector.LEFT, rootMore.children[0].sector)
+        assertEquals("keel-plugin-xr-ui.more.shot", rootMore.children[0].id)
+        assertEquals(WheelSector.UP, rootMore.children[1].sector)
+        assertEquals(1, rootMore.children[1].children.size)
+
+        manager.open(0)
+        val (mx, my) = pointerAt(rootMore)
+        manager.onPointerMove(mx, my, 10)
+        // 选中含子项的槽位进入子菜单而不是触发
+        assertNull(manager.confirm(20))
+        assertTrue(manager.opened)
+        assertEquals(listOf("keel-plugin-xr-ui.more"), manager.submenuPath())
+        assertEquals("更多", manager.parentTitle())
+        assertNull(manager.hoveredSlotId)
+        val entered = manager.drainEvents().filterIsInstance<WheelEvent.SubmenuEntered>().single()
+        assertEquals("keel-plugin-xr-ui.more", entered.slotId)
+        assertEquals(listOf("keel-plugin-xr-ui.more"), entered.path)
+        val list = manager.renderList(25)
+        assertNotNull(list)
+        assertTrue(list.commands.any { it is DrawCommand.Text && it.text == "截图" })
+        assertTrue(list.commands.any { it is DrawCommand.Text && it.text == "更多" && it.fontSize == WheelDefaults.HUB_TITLE_FONT })
+        assertTrue(list.commands.any { it is DrawCommand.Text && it.text.contains("返回上一级") })
+
+        // 子菜单内空区按 X → 返回上一级（不关闭轮盘）
+        manager.onXKey(30)
+        assertTrue(manager.opened)
+        assertTrue(manager.submenuPath().isEmpty())
+        val exited = manager.drainEvents().filterIsInstance<WheelEvent.SubmenuExited>().single()
+        assertTrue(exited.path.isEmpty())
+
+        // 再次进入，悬停子项并确认 → 触发子项 action 并收起
+        manager.onPointerMove(mx, my, 40)
+        manager.confirm(50)
+        val shot = manager.currentSlots().first { it.id == "keel-plugin-xr-ui.more.shot" }
+        val (sx, sy) = pointerAt(shot)
+        manager.onPointerMove(sx, sy, 60)
+        assertEquals("keel-plugin-xr-ui.more.shot", manager.hoveredSlotId)
+        assertEquals("keel-plugin-xr-ui.more.shot", manager.confirm(70))
+        assertFalse(manager.opened)
+        val selected = manager.drainEvents().filterIsInstance<WheelEvent.SlotSelected>().single()
+        assertEquals("demo.screenshot", selected.action)
+
+        // 按住轮盘键展开进入子菜单后，松开且无悬停 → 返回上一级；再取消才关闭根菜单
+        manager.onWheelKey(true, 100)
+        manager.onPointerMove(mx, my, 110)
+        manager.confirm(120)
+        assertEquals(listOf("keel-plugin-xr-ui.more"), manager.submenuPath())
+        manager.onWheelKey(false, 140)
+        assertTrue(manager.opened)
+        assertTrue(manager.submenuPath().isEmpty())
+        manager.cancel(150)
+        assertFalse(manager.opened)
+
+        // 三级子菜单可用按扇区注入继续进入并选择末级
+        // 第一次 selectSector(UP) 选中「更多」进入子菜单
+        manager.selectSector(WheelSector.UP, 160)
+        assertTrue(manager.opened)
+        assertEquals(listOf("keel-plugin-xr-ui.more"), manager.submenuPath())
+        // 子菜单中 UP 对应「更深」（自身还有子项 → 再进一级）
+        assertNull(manager.selectSector(WheelSector.UP, 170))
+        assertEquals(listOf("keel-plugin-xr-ui.more", "keel-plugin-xr-ui.more.deep"), manager.submenuPath())
+        assertEquals("keel-plugin-xr-ui.more.deep.a", manager.selectSector(WheelSector.LEFT, 180))
+        assertFalse(manager.opened)
+        assertEquals("keel-plugin-xr-ui.more.deep.a", manager.lastSelectedSlotId)
+    }
+
+    @Test
+    fun wheelVisibilityAndSystemOperateToggleAreSettingsControlled() {
+        val manager = managerWithDemoSlots()
+        manager.setVisible(false)
+        assertFalse(manager.open(0))
+        manager.setVisible(true)
+        assertTrue(manager.open(10))
+        assertNotNull(manager.renderList(10))
+        manager.setVisible(false)
+        assertFalse(manager.opened)
+        assertNull(manager.renderList(20))
+
+        // 关闭系统内置右扇区后，右扇区可被插件注册占用
+        manager.setSystemOperateEnabled(false)
+        manager.updateDeclaration(
+            WheelDeclaration(
+                pluginId = "vrc-panel",
+                slots = listOf(demoSlot("vrcp.mute", title = "静音", sector = WheelSector.RIGHT, action = "toggleMute")),
+            ),
+        )
+        val right = manager.resolvedSlots().firstOrNull { it.id == "vrcp.mute" }
+        assertNotNull(right)
+        assertEquals(WheelSector.RIGHT, right.sector)
     }
 }

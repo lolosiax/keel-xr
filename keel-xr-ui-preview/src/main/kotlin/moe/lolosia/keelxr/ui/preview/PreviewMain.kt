@@ -145,6 +145,7 @@ private fun renderWheelPreview(outDir: File) {
         theme: VrcColorScheme,
         hoverSector: moe.lolosia.keelxr.api.WheelSector? = null,
         hoverPluginSlot: Boolean = false,
+        submenuChildSector: moe.lolosia.keelxr.api.WheelSector? = null,
     ): Pair<Tile, BufferedImage> {
         val manager = moe.lolosia.keelxr.ui.wheel.WheelManager(VrcTheme(theme))
         manager.updateDeclaration(
@@ -160,12 +161,27 @@ private fun renderWheelPreview(outDir: File) {
                         action = "demo.toggleMute",
                     ),
                     moe.lolosia.keelxr.api.WheelSlot(
-                        id = "keel-plugin-xr-ui.reset",
+                        id = "keel-plugin-xr-ui.more",
                         pluginId = "keel-plugin-xr-ui",
-                        title = "重置视图",
+                        title = "更多",
                         sector = moe.lolosia.keelxr.api.WheelSector.UP,
                         iconId = "reset",
-                        action = "demo.resetView",
+                        children = listOf(
+                            moe.lolosia.keelxr.api.WheelSlot(
+                                id = "keel-plugin-xr-ui.more.reset",
+                                title = "重置视图",
+                                sector = moe.lolosia.keelxr.api.WheelSector.LEFT,
+                                iconId = "reset",
+                                action = "demo.resetView",
+                            ),
+                            moe.lolosia.keelxr.api.WheelSlot(
+                                id = "keel-plugin-xr-ui.more.shot",
+                                title = "截图",
+                                sector = moe.lolosia.keelxr.api.WheelSector.UP,
+                                iconId = "default",
+                                action = "demo.screenshot",
+                            ),
+                        ),
                     ),
                     moe.lolosia.keelxr.api.WheelSlot(
                         id = "keel-plugin-xr-ui.mic",
@@ -180,7 +196,19 @@ private fun renderWheelPreview(outDir: File) {
             ),
         )
         manager.open(0L)
-        if (hoverSector != null) {
+        fun moveTo(slot: moe.lolosia.keelxr.api.WheelSlot, time: Long) {
+            val nx = moe.lolosia.keelxr.ui.wheel.WheelGeometry.slotCenterX(slot) /
+                moe.lolosia.keelxr.ui.wheel.WheelDefaults.SURFACE_WIDTH_DP
+            val ny = moe.lolosia.keelxr.ui.wheel.WheelGeometry.slotCenterY(slot) /
+                moe.lolosia.keelxr.ui.wheel.WheelDefaults.SURFACE_HEIGHT_DP
+            manager.onPointerMove(nx, ny, time)
+        }
+        if (submenuChildSector != null) {
+            val parent = manager.resolvedSlots().first { it.children.isNotEmpty() }
+            moveTo(parent, 5L)
+            manager.confirm(6L)
+            manager.currentSlots().firstOrNull { it.sector == submenuChildSector }?.let { moveTo(it, 12L) }
+        } else if (hoverSector != null) {
             val slots = manager.resolvedSlots()
             val target = slots.firstOrNull {
                 (hoverPluginSlot && it.pluginId != moe.lolosia.keelxr.ui.wheel.WheelDefaults.SYSTEM_PLUGIN_ID) ||
@@ -225,9 +253,15 @@ private fun renderWheelPreview(outDir: File) {
             hoverSector = moe.lolosia.keelxr.api.WheelSector.UP,
             hoverPluginSlot = true,
         ),
+        renderWheel(
+            "轮盘 · 二级子菜单",
+            VrcColorSchemePresets.BlueWhite,
+            submenuChildSector = moe.lolosia.keelxr.api.WheelSector.LEFT,
+        ),
     )
     writeSheet(File(outDir, "wheel-states.png"), wheelTiles, maxRowWidth = 2200)
     ImageIO.write(wheelTiles[1].second, "png", File(outDir, "wheel-open.png"))
+    ImageIO.write(wheelTiles[4].second, "png", File(outDir, "wheel-submenu.png"))
 }
 
 private fun renderWindowPreview(outDir: File) {

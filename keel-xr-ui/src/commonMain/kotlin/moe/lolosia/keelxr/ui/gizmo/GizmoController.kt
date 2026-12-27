@@ -58,6 +58,7 @@ class GizmoController(
     /** 关闭吸附（按住握持键临时关闭），保留当前拖拽。 */
     fun updateSnapEnabled(enabled: Boolean) {
         snapEnabled = enabled
+        drag?.snap = enabled
     }
 
     fun takeHapticTicks(): Int {

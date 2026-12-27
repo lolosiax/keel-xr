@@ -20,8 +20,9 @@ object WheelCompositor {
         val cy = WheelDefaults.CENTER
         val white = UiColor.opaque(0xFFFFFF)
 
-        val slots = manager.resolvedSlots()
+        val slots = manager.currentSlots()
         val hovered = slots.firstOrNull { it.id == manager.hoveredSlotId && it.enabled }
+        val parentTitle = manager.parentTitle()
 
         // 1) 玻璃圆盘底盘（云母半透明 + 细描边 + 投影）
         val diskFillTop = if (dark) colors.surface.withAlpha(0.90f) else white.withAlpha(0.86f)
@@ -95,7 +96,7 @@ object WheelCompositor {
             border = hubBorder,
             borderWidth = if (hovered != null) 2f else 1.4f,
         )
-        val primary = hovered?.title?.ifBlank { null } ?: "轮盘"
+        val primary = hovered?.title?.ifBlank { null } ?: parentTitle?.ifBlank { null } ?: "轮盘"
         val primaryMeasure = UiTextMetrics.measure(primary, WheelDefaults.HUB_TITLE_FONT, 600, 0f)
         out += DrawCommand.Text(
             x = cx - primaryMeasure.width / 2f,
@@ -108,8 +109,10 @@ object WheelCompositor {
             maxHeight = 0f,
         )
         val hint = when {
+            hovered == null && parentTitle != null -> "子菜单 · X 返回"
             hovered == null -> "瞄准方向"
             !hovered.enabled -> "不可用"
+            hovered.children.isNotEmpty() -> "松开 / X 进入子菜单"
             else -> "松开 / X 确认"
         }
         val hintMeasure = UiTextMetrics.measure(hint, WheelDefaults.HINT_FONT, 500, 0f)
@@ -140,7 +143,11 @@ object WheelCompositor {
         }
 
         // 6) 底部提示
-        val footer = "按住轮盘键展开 · 指向扇区后松开或按 X"
+        val footer = if (parentTitle != null) {
+            "X 或在空白处取消返回上一级 · 指向子项后松开或按 X"
+        } else {
+            "按住轮盘键展开 · 指向扇区后松开或按 X"
+        }
         val footerMeasure = UiTextMetrics.measure(footer, WheelDefaults.HINT_FONT, 500, 0f)
         out += DrawCommand.Text(
             x = cx - footerMeasure.width / 2f,
@@ -204,6 +211,14 @@ object WheelCompositor {
             else -> colors.accent
         }
         WheelIcons.draw(out, slot.iconId, centerX, centerY - 12f, iconColor, 24f)
+        // 含子项的槽位在卡片右上角显示小折角标记（›）
+        if (slot.children.isNotEmpty()) {
+            val markerColor = if (hovered) colors.onAccent.withAlpha(0.9f) else colors.accent.withAlpha(0.85f)
+            val mx = centerX + width / 2f - 12f
+            val my = centerY - height / 2f + 8f
+            out += DrawCommand.Line(mx - 2f, my - 2.5f, mx + 1.5f, my, markerColor, 1.4f)
+            out += DrawCommand.Line(mx + 1.5f, my, mx - 2f, my + 2.5f, markerColor, 1.4f)
+        }
 
         val title = fitSingleLine(slot.title.ifBlank { slot.action.ifBlank { slot.id } }, WheelDefaults.SLOT_TITLE_FONT, 600, width - 12f)
         val measured = UiTextMetrics.measure(title, WheelDefaults.SLOT_TITLE_FONT, 600, 0f)
