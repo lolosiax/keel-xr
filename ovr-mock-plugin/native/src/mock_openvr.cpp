@@ -1,5 +1,9 @@
 // ovr-mock-plugin 内嵌的最小 OpenVR 运行时（mock openvr_api.dll 子集）。
-// 提供 IVRSystem / IVROverlay / IVRInput 的最小实现 + 桌面预览窗口 + FPS 风格键鼠虚拟手柄。
+// 提供 IVRSystem / IVROverlay / IVRInput 的最小实现 + 桌面预览窗口 + FPS 风格键鼠虚拟手柄
+// + 本地 HTTP 调试接口（场景截图 / 鼠标注入 / Overlay 调整 / 手柄位姿与 Action 注入）。
+#include <winsock2.h>
+#include <ws2tcpip.h>
+
 #define VR_API_EXPORT
 #include "mock_defaults.h"
 
@@ -8,10 +12,13 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <map>
@@ -47,6 +54,7 @@ struct MockOverlay {
     float mouse_scale_y = 0.0f;
     vr::HmdMatrix34_t transform = {};
     int transform_kind = 0;       // 0=未设置（Dashboard 隐式摆放），1=绝对空间，2=相对 HMD
+    std::map<int, bool> flags;    // VROverlayFlags -> enabled（IsPremultiplied 等参与合成）
     std::vector<uint8_t> pixels;  // RGBA，top-down
     int pixel_width = 0;
     int pixel_height = 0;
@@ -70,6 +78,17 @@ struct MockRuntime {
     std::atomic<float> cam_z{0.0f};
     std::atomic<float> cam_yaw{0.0f};
     std::atomic<float> cam_pitch{0.0f};
+    struct HandPoseOverride {
+        bool enabled = false;
+        float x = 0.0f;
+        float y = 0.0f;
+        float z = 0.0f;
+        float yaw = 0.0f;   // 弧度
+        float pitch = 0.0f;
+        float roll = 0.0f;
+    };
+    HandPoseOverride hand_left_override;
+    HandPoseOverride hand_right_override;
     bool vr_started = false;
     HWND hwnd = nullptr;
     std::thread window_thread;
@@ -78,6 +97,60 @@ struct MockRuntime {
 };
 
 MockRuntime g_rt;
+
+// 预览窗口最近一帧（BGRA，top-down），供 HTTP /screenshot 导出
+std::mutex g_frame_mutex;
+std::vector<uint8_t> g_last_frame_bgra;
+int g_last_frame_width = 0;
+int g_last_frame_height = 0;
+
+std::string EscapeJson(const std::string& text) {
+    std::string out;
+    out.reserve(text.size() + 8);
+    for (char c : text) {
+        switch (c) {
+            case '"': out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            default: out.push_back(c); break;
+        }
+    }
+    return out;
+}
+
+bool HasOverlayFlag(const MockOverlay& overlay, vr::VROverlayFlags flag) {
+    const auto it = overlay.flags.find(static_cast<int>(flag));
+    return it != overlay.flags.end() && it->second;
+}
+
+// 与预览相机一致的朝向约定：yaw 绕 Y、pitch 正向上、roll 绕视线轴；angles 为角度。
+vr::HmdMatrix34_t MatrixFromEulerDegrees(float x, float y, float z, float yaw_deg, float pitch_deg, float roll_deg) {
+    const float yaw = yaw_deg * kPi / 180.0f;
+    const float pitch = pitch_deg * kPi / 180.0f;
+    const float roll = roll_deg * kPi / 180.0f;
+    const float cy = std::cos(yaw);
+    const float sy = -std::sin(yaw);
+    const float cp = std::cos(pitch);
+    const float sp = std::sin(pitch);
+    const float cr = std::cos(roll);
+    const float sr = std::sin(roll);
+    vr::HmdMatrix34_t m = {};
+    m.m[0][0] = cy * cr + sy * sp * sr;
+    m.m[0][1] = -cy * sr + sy * sp * cr;
+    m.m[0][2] = sy * cp;
+    m.m[1][0] = cp * sr;
+    m.m[1][1] = cp * cr;
+    m.m[1][2] = -sp;
+    m.m[2][0] = -sy * cr + cy * sp * sr;
+    m.m[2][1] = sy * sr + cy * sp * cr;
+    m.m[2][2] = cy * cp;
+    m.m[0][3] = x;
+    m.m[1][3] = y;
+    m.m[2][3] = z;
+    return m;
+}
 vr::MockSystemBase* g_system = nullptr;
 vr::MockOverlayBase* g_overlay = nullptr;
 vr::MockInputBase* g_input = nullptr;
@@ -103,6 +176,8 @@ void CopyTextureToOverlay(MockOverlay& overlay, const vr::Texture_t* texture) {
         return;
     }
     D3D11_TEXTURE2D_DESC staging_desc = desc;
+    staging_desc.MipLevels = 1;
+    staging_desc.ArraySize = 1;
     staging_desc.Usage = D3D11_USAGE_STAGING;
     staging_desc.BindFlags = 0;
     staging_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
@@ -113,7 +188,7 @@ void CopyTextureToOverlay(MockOverlay& overlay, const vr::Texture_t* texture) {
         device->Release();
         return;
     }
-    device_context->CopyResource(staging, source);
+    device_context->CopySubresourceRegion(staging, 0, 0, 0, 0, source, 0, nullptr);
     D3D11_MAPPED_SUBRESOURCE mapped = {};
     if (SUCCEEDED(device_context->Map(staging, 0, D3D11_MAP_READ, 0, &mapped))) {
         const int width = static_cast<int>(desc.Width);
@@ -630,9 +705,23 @@ void DrawTexturedTriangle(uint8_t* target, int target_w, int target_h, const std
             if (alpha <= 0.002f) continue;
             uint8_t* dst = &target[(static_cast<size_t>(y) * target_w + x) * 4];
             const float inv_alpha = 1.0f - alpha;
-            dst[0] = ClampByte(src_b * alpha + dst[0] * inv_alpha);
-            dst[1] = ClampByte(src_g * alpha + dst[1] * inv_alpha);
-            dst[2] = ClampByte(src_r * alpha + dst[2] * inv_alpha);
+            // 遵守 VROverlayFlags_IsPremultiplied：D2D 输出为预乘 alpha，不能再次乘 src_a
+            const bool premultiplied = HasOverlayFlag(overlay, vr::VROverlayFlags_IsPremultiplied);
+            float out_r = src_r;
+            float out_g = src_g;
+            float out_b = src_b;
+            if (premultiplied) {
+                out_r *= alpha_mult;
+                out_g *= alpha_mult;
+                out_b *= alpha_mult;
+            } else {
+                out_r *= alpha;
+                out_g *= alpha;
+                out_b *= alpha;
+            }
+            dst[0] = ClampByte(out_b + dst[0] * inv_alpha);
+            dst[1] = ClampByte(out_g + dst[1] * inv_alpha);
+            dst[2] = ClampByte(out_r + dst[2] * inv_alpha);
             dst[3] = 255;
         }
     }
@@ -1189,6 +1278,14 @@ LRESULT CALLBACK PreviewWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM l
                     GdiFlush();
                     // 悬浮窗按客户端分辨率原样合成，保证文字清晰
                     CompositeOverlaysToBuffer(state->back_bits, g_output_width, g_output_height, state->scene_depth);
+                    {
+                        std::lock_guard<std::mutex> frame_lock(g_frame_mutex);
+                        g_last_frame_width = g_output_width;
+                        g_last_frame_height = g_output_height;
+                        g_last_frame_bgra.assign(
+                            state->back_bits,
+                            state->back_bits + static_cast<size_t>(g_output_width) * g_output_height * 4);
+                    }
 
                     SetBkMode(state->back_dc, TRANSPARENT);
                     SetTextColor(state->back_dc, RGB(196, 216, 232));
@@ -1349,6 +1446,18 @@ public:
         const Vec3 right = eye + yaw_right * (-0.12f - dx) + Vec3{0.0f, -0.35f, 0.0f} + yaw_forward * 0.32f + hand_up;
         set_matrix_pose(1, left, hmd);
         set_matrix_pose(2, right, hmd);
+        // 测试用：HTTP /pose 注入的手柄绝对位姿覆盖默认计算值
+        {
+            std::lock_guard<std::mutex> lock(g_rt.mutex);
+            if (g_rt.hand_left_override.enabled) {
+                const auto& o = g_rt.hand_left_override;
+                set_matrix_pose(1, {o.x, o.y, o.z}, MatrixFromEulerDegrees(o.x, o.y, o.z, o.yaw, o.pitch, o.roll));
+            }
+            if (g_rt.hand_right_override.enabled) {
+                const auto& o = g_rt.hand_right_override;
+                set_matrix_pose(2, {o.x, o.y, o.z}, MatrixFromEulerDegrees(o.x, o.y, o.z, o.yaw, o.pitch, o.roll));
+            }
+        }
     }
 
     vr::TrackedDeviceIndex_t GetTrackedDeviceIndexForControllerRole(vr::ETrackedControllerRole role) override {
@@ -1464,9 +1573,22 @@ public:
         return vr::VROverlayError_None;
     }
 
-    vr::EVROverlayError SetOverlayFlag(vr::VROverlayHandle_t handle, vr::VROverlayFlags, bool) override {
+    vr::EVROverlayError SetOverlayFlag(vr::VROverlayHandle_t handle, vr::VROverlayFlags flag, bool enabled) override {
         std::lock_guard<std::mutex> lock(g_rt.mutex);
-        return FindOverlayLocked(handle) != nullptr ? vr::VROverlayError_None : vr::VROverlayError_InvalidHandle;
+        MockOverlay* overlay = FindOverlayLocked(handle);
+        if (overlay == nullptr) return vr::VROverlayError_InvalidHandle;
+        overlay->flags[static_cast<int>(flag)] = enabled;
+        g_rt.texture_dirty.store(true);
+        return vr::VROverlayError_None;
+    }
+
+    vr::EVROverlayError GetOverlayFlag(vr::VROverlayHandle_t handle, vr::VROverlayFlags flag, bool* enabled) override {
+        if (enabled == nullptr) return vr::VROverlayError_InvalidParameter;
+        std::lock_guard<std::mutex> lock(g_rt.mutex);
+        MockOverlay* overlay = FindOverlayLocked(handle);
+        if (overlay == nullptr) return vr::VROverlayError_InvalidHandle;
+        *enabled = HasOverlayFlag(*overlay, flag);
+        return vr::VROverlayError_None;
     }
 
     vr::EVROverlayError SetOverlayAlpha(vr::VROverlayHandle_t handle, float alpha) override {
@@ -1638,18 +1760,61 @@ public:
 
     vr::EVRInputError GetActionSetHandle(const char* name, vr::VRActionSetHandle_t* handle) override {
         if (handle == nullptr) return vr::VRInputError_InvalidParam;
-        *handle = (name != nullptr && strstr(name, "/actions/vrcp") != nullptr) ? 1 : vr::k_ulInvalidActionSetHandle;
+        if (name == nullptr || name[0] == '\0') {
+            *handle = vr::k_ulInvalidActionSetHandle;
+            return vr::VRInputError_None;
+        }
+        // 兼容既有 vrc-panel 绑定：/actions/vrcp 固定为句柄 1。
+        if (strstr(name, "/actions/vrcp") != nullptr) {
+            *handle = 1;
+            return vr::VRInputError_None;
+        }
+        auto it = action_set_handles_.find(name);
+        if (it == action_set_handles_.end()) {
+            it = action_set_handles_.emplace(name, next_action_set_++).first;
+        }
+        *handle = it->second;
         return vr::VRInputError_None;
     }
 
     vr::EVRInputError GetActionHandle(const char* name, vr::VRActionHandle_t* handle) override {
         if (handle == nullptr) return vr::VRInputError_InvalidParam;
-        *handle = (name != nullptr && strstr(name, "OpenWheel") != nullptr) ? 2 : vr::k_ulInvalidActionHandle;
+        if (name == nullptr || name[0] == '\0') {
+            *handle = vr::k_ulInvalidActionHandle;
+            return vr::VRInputError_None;
+        }
+        // 兼容既有 vrc-panel 轮盘动作：OpenWheel（含 OpenWheelTouch）固定为句柄 2。
+        if (strstr(name, "OpenWheel") != nullptr) {
+            *handle = 2;
+            return vr::VRInputError_None;
+        }
+        auto it = action_handles_.find(name);
+        if (it == action_handles_.end()) {
+            it = action_handles_.emplace(name, next_action_++).first;
+        }
+        *handle = it->second;
         return vr::VRInputError_None;
     }
 
-    vr::EVRInputError GetInputSourceHandle(const char*, vr::VRInputValueHandle_t* handle) override {
-        if (handle != nullptr) *handle = 0;
+    vr::EVRInputError GetInputSourceHandle(const char* name, vr::VRInputValueHandle_t* handle) override {
+        if (handle == nullptr) return vr::VRInputError_InvalidParam;
+        if (name == nullptr || name[0] == '\0') {
+            *handle = vr::k_ulInvalidInputValueHandle;
+            return vr::VRInputError_None;
+        }
+        if (strstr(name, "/user/hand/left") != nullptr) {
+            *handle = 100;
+            return vr::VRInputError_None;
+        }
+        if (strstr(name, "/user/hand/right") != nullptr) {
+            *handle = 101;
+            return vr::VRInputError_None;
+        }
+        auto it = source_handles_.find(name);
+        if (it == source_handles_.end()) {
+            it = source_handles_.emplace(name, next_source_++).first;
+        }
+        *handle = it->second;
         return vr::VRInputError_None;
     }
 
@@ -1659,20 +1824,132 @@ public:
 
     vr::EVRInputError GetDigitalActionData(vr::VRActionHandle_t action, vr::InputDigitalActionData_t* data, uint32_t size,
                                            vr::VRInputValueHandle_t) override {
-        if (data == nullptr || action != 2) return vr::VRInputError_InvalidHandle;
+        if (data == nullptr || action == vr::k_ulInvalidActionHandle) return vr::VRInputError_InvalidHandle;
         memset(data, 0, std::min<uint32_t>(size, sizeof(*data)));
+        {
+            std::lock_guard<std::mutex> lock(injected_mutex_);
+            auto it = digital_injected_.find(action);
+            if (it != digital_injected_.end()) {
+                const uint32_t count = std::min<uint32_t>(size, sizeof(*data));
+                memcpy(data, &it->second, count);
+                it->second.bChanged = false;
+                return vr::VRInputError_None;
+            }
+        }
+        if (action == 2) {
+            data->bActive = true;
+            data->bState = g_rt.action_state.load();
+            data->bChanged = data->bState != last_state_;
+            last_state_ = data->bState;
+            data->fUpdateTime = 0.0f;
+            return vr::VRInputError_None;
+        }
         data->bActive = true;
-        data->bState = g_rt.action_state.load();
-        data->bChanged = data->bState != last_state_;
-        last_state_ = data->bState;
+        data->bState = false;
+        data->bChanged = false;
         data->fUpdateTime = 0.0f;
         return vr::VRInputError_None;
     }
 
-    vr::EVRInputError GetAnalogActionData(vr::VRActionHandle_t, vr::InputAnalogActionData_t* data, uint32_t size,
+    vr::EVRInputError GetAnalogActionData(vr::VRActionHandle_t action, vr::InputAnalogActionData_t* data, uint32_t size,
                                           vr::VRInputValueHandle_t) override {
-        if (data != nullptr) memset(data, 0, std::min<uint32_t>(size, sizeof(*data)));
+        if (data == nullptr) return vr::VRInputError_None;
+        memset(data, 0, std::min<uint32_t>(size, sizeof(*data)));
+        std::lock_guard<std::mutex> lock(injected_mutex_);
+        const auto it = analog_injected_.find(action);
+        if (it != analog_injected_.end()) {
+            const uint32_t count = std::min<uint32_t>(size, sizeof(*data));
+            memcpy(data, &it->second, count);
+        }
         return vr::VRInputError_None;
+    }
+
+    // ---- HTTP 测试接口使用的注入助手 ----
+    vr::VRActionHandle_t EnsureActionHandle(const std::string& action) {
+        if (action.empty()) return vr::k_ulInvalidActionHandle;
+        if (action[0] >= '0' && action[0] <= '9') {
+            return static_cast<vr::VRActionHandle_t>(std::strtoul(action.c_str(), nullptr, 10));
+        }
+        std::lock_guard<std::mutex> lock(injected_mutex_);
+        auto it = action_handles_.find(action);
+        if (it == action_handles_.end()) it = action_handles_.emplace(action, next_action_++).first;
+        return it->second;
+    }
+
+    void SetDigitalAction(const std::string& action, bool state) {
+        const vr::VRActionHandle_t handle = EnsureActionHandle(action);
+        if (handle == vr::k_ulInvalidActionHandle) return;
+        std::lock_guard<std::mutex> lock(injected_mutex_);
+        vr::InputDigitalActionData_t data = {};
+        data.bActive = true;
+        data.bState = state;
+        data.bChanged = true;
+        data.fUpdateTime = 0.0f;
+        digital_injected_[handle] = data;
+    }
+
+    void SetAnalogAction(const std::string& action, float x, float y) {
+        const vr::VRActionHandle_t handle = EnsureActionHandle(action);
+        if (handle == vr::k_ulInvalidActionHandle) return;
+        std::lock_guard<std::mutex> lock(injected_mutex_);
+        vr::InputAnalogActionData_t data = {};
+        data.bActive = true;
+        data.x = x;
+        data.y = y;
+        data.fUpdateTime = 0.0f;
+        analog_injected_[handle] = data;
+    }
+
+    void ResetInjected() {
+        std::lock_guard<std::mutex> lock(injected_mutex_);
+        digital_injected_.clear();
+        analog_injected_.clear();
+    }
+
+    std::string DescribeJson() {
+        std::lock_guard<std::mutex> lock(injected_mutex_);
+        std::string out = "{";
+        out += "\"action_sets\":[";
+        bool first = true;
+        for (const auto& item : action_set_handles_) {
+            if (!first) out += ",";
+            first = false;
+            out += "{\"path\":\"" + EscapeJson(item.first) + "\",\"handle\":" + std::to_string(item.second) + "}";
+        }
+        out += "],\"actions\":[";
+        first = true;
+        for (const auto& item : action_handles_) {
+            if (!first) out += ",";
+            first = false;
+            out += "{\"path\":\"" + EscapeJson(item.first) + "\",\"handle\":" + std::to_string(item.second) + "}";
+        }
+        out += "],\"sources\":[";
+        first = true;
+        for (const auto& item : source_handles_) {
+            if (!first) out += ",";
+            first = false;
+            out += "{\"path\":\"" + EscapeJson(item.first) + "\",\"handle\":" + std::to_string(item.second) + "}";
+        }
+        out += "],\"injected_digital\":[";
+        first = true;
+        for (const auto& item : digital_injected_) {
+            if (!first) out += ",";
+            first = false;
+            out += "{\"handle\":" + std::to_string(item.first) + ",\"state\":" +
+                   (item.second.bState ? "true" : "false") + "}";
+        }
+        out += "],\"injected_analog\":[";
+        first = true;
+        for (const auto& item : analog_injected_) {
+            if (!first) out += ",";
+            first = false;
+            char buffer[96] = {};
+            snprintf(buffer, sizeof(buffer), "{\"handle\":%u,\"x\":%.4f,\"y\":%.4f}",
+                     static_cast<unsigned>(item.first), item.second.x, item.second.y);
+            out += buffer;
+        }
+        out += "]}";
+        return out;
     }
 
     vr::EVRInputError TriggerHapticVibrationAction(vr::VRActionHandle_t, float, float, float, float,
@@ -1685,12 +1962,672 @@ public:
 
 private:
     std::string manifest_path_;
+    std::map<std::string, vr::VRActionSetHandle_t> action_set_handles_;
+    std::map<std::string, vr::VRActionHandle_t> action_handles_;
+    std::map<std::string, vr::VRInputValueHandle_t> source_handles_;
+    std::map<vr::VRActionHandle_t, vr::InputDigitalActionData_t> digital_injected_;
+    std::map<vr::VRActionHandle_t, vr::InputAnalogActionData_t> analog_injected_;
+    vr::VRActionSetHandle_t next_action_set_ = 10;
+    vr::VRActionHandle_t next_action_ = 20;
+    vr::VRInputValueHandle_t next_source_ = 102;
     bool last_state_ = false;
+    std::mutex injected_mutex_;
 };
 
 MockSystem g_system_instance;
 MockOverlayImpl g_overlay_instance;
 MockInput g_input_instance;
+
+// ===========================================================================
+// 本地 HTTP 调试/测试接口（默认 127.0.0.1:17171，可用 OVR_MOCK_HTTP_PORT 覆盖，0 关闭）
+// Agent 可：读场景状态 / 导出预览 PNG / 注入 Overlay 鼠标事件 / 调相机与 Overlay /
+// 注入手柄位姿与 OpenVR Action（测试输入系统）。
+// ===========================================================================
+bool JsonFindRaw(const std::string& body, const char* key, std::string& raw) {
+    const std::string pattern = std::string("\"") + key + "\"";
+    size_t pos = body.find(pattern);
+    if (pos == std::string::npos) return false;
+    pos = body.find(':', pos + pattern.size());
+    if (pos == std::string::npos) return false;
+    ++pos;
+    while (pos < body.size() && (body[pos] == ' ' || body[pos] == '\t' || body[pos] == '\n' || body[pos] == '\r')) ++pos;
+    if (pos >= body.size()) return false;
+    if (body[pos] == '"') {
+        ++pos;
+        std::string out;
+        while (pos < body.size()) {
+            const char c = body[pos];
+            if (c == '\\' && pos + 1 < body.size()) {
+                const char next = body[pos + 1];
+                if (next == 'n') out.push_back('\n');
+                else if (next == 't') out.push_back('\t');
+                else out.push_back(next);
+                pos += 2;
+                continue;
+            }
+            if (c == '"') break;
+            out.push_back(c);
+            ++pos;
+        }
+        raw = out;
+        return true;
+    }
+    const size_t start = pos;
+    while (pos < body.size() && body[pos] != ',' && body[pos] != '}' && body[pos] != ']' && body[pos] != ' ' &&
+           body[pos] != '\t' && body[pos] != '\n' && body[pos] != '\r') {
+        ++pos;
+    }
+    raw = body.substr(start, pos - start);
+    return !raw.empty();
+}
+
+std::string JsonString(const std::string& body, const char* key, const std::string& fallback = "") {
+    std::string raw;
+    return JsonFindRaw(body, key, raw) ? raw : fallback;
+}
+
+bool JsonHas(const std::string& body, const char* key) {
+    std::string raw;
+    return JsonFindRaw(body, key, raw);
+}
+
+double JsonNumber(const std::string& body, const char* key, double fallback, bool* found = nullptr) {
+    std::string raw;
+    if (!JsonFindRaw(body, key, raw)) {
+        if (found != nullptr) *found = false;
+        return fallback;
+    }
+    if (found != nullptr) *found = true;
+    return std::strtod(raw.c_str(), nullptr);
+}
+
+bool JsonBool(const std::string& body, const char* key, bool fallback, bool* found = nullptr) {
+    std::string raw;
+    if (!JsonFindRaw(body, key, raw)) {
+        if (found != nullptr) *found = false;
+        return fallback;
+    }
+    if (found != nullptr) *found = true;
+    return raw == "true" || raw == "1";
+}
+
+bool ResolveOverlayHandle(const std::string& spec, uint32_t& handle_out) {
+    std::lock_guard<std::mutex> lock(g_rt.mutex);
+    if (!spec.empty()) {
+        if (spec[0] >= '0' && spec[0] <= '9') {
+            const uint32_t handle = static_cast<uint32_t>(std::strtoul(spec.c_str(), nullptr, 10));
+            if (FindOverlayLocked(handle) != nullptr) {
+                handle_out = handle;
+                return true;
+            }
+            return false;
+        }
+        for (const auto& item : g_rt.overlays) {
+            if (item.second.key == spec) {
+                handle_out = item.second.handle;
+                return true;
+            }
+        }
+        return false;
+    }
+    const MockOverlay* regular = nullptr;
+    const MockOverlay* dashboard = nullptr;
+    for (const auto& item : g_rt.overlays) {
+        const MockOverlay& overlay = item.second;
+        if (!overlay.visible || overlay.is_thumbnail || overlay.pixels.empty()) continue;
+        if (overlay.is_dashboard) {
+            if (dashboard == nullptr) dashboard = &overlay;
+        } else if (regular == nullptr || overlay.sort_order >= regular->sort_order) {
+            regular = &overlay;
+        }
+    }
+    const MockOverlay* chosen = regular != nullptr ? regular : dashboard;
+    if (chosen == nullptr) return false;
+    handle_out = chosen->handle;
+    return true;
+}
+
+std::string BuildStateJson() {
+    std::lock_guard<std::mutex> lock(g_rt.mutex);
+    std::string out = "{\"camera\":{";
+    char buffer[512] = {};
+    snprintf(buffer, sizeof(buffer),
+             "\"x\":%.3f,\"y\":%.3f,\"z\":%.3f,\"yaw\":%.2f,\"pitch\":%.2f},\"haptic_count\":%d,\"overlays\":[",
+             g_rt.cam_x.load(), g_rt.cam_y.load(), g_rt.cam_z.load(), g_rt.cam_yaw.load() * 180.0f / kPi,
+             g_rt.cam_pitch.load() * 180.0f / kPi, g_rt.haptic_count.load());
+    out += buffer;
+    bool first = true;
+    for (const auto& item : g_rt.overlays) {
+        const MockOverlay& overlay = item.second;
+        if (!first) out += ",";
+        first = false;
+        snprintf(buffer, sizeof(buffer),
+                 "{\"handle\":%u,\"key\":\"%s\",\"name\":\"%s\",\"visible\":%s,\"dashboard\":%s,\"thumbnail\":%s,"
+                 "\"input_method\":%d,\"width_meters\":%.3f,\"alpha\":%.3f,\"sort_order\":%u,"
+                 "\"pixel_width\":%d,\"pixel_height\":%d,\"transform_kind\":%d,"
+                 "\"transform\":{\"x\":%.3f,\"y\":%.3f,\"z\":%.3f},\"premultiplied\":%s}",
+                 static_cast<unsigned>(overlay.handle), EscapeJson(overlay.key).c_str(),
+                 EscapeJson(overlay.name).c_str(), overlay.visible ? "true" : "false",
+                 overlay.is_dashboard ? "true" : "false", overlay.is_thumbnail ? "true" : "false",
+                 static_cast<int>(overlay.input_method), overlay.width_meters, overlay.alpha, overlay.sort_order,
+                 overlay.pixel_width, overlay.pixel_height, overlay.transform_kind, overlay.transform.m[0][3],
+                 overlay.transform.m[1][3], overlay.transform.m[2][3],
+                 HasOverlayFlag(overlay, vr::VROverlayFlags_IsPremultiplied) ? "true" : "false");
+        out += buffer;
+    }
+    out += "],\"input\":";
+    // DescribeJson 需要 action 映射：放在 g_input_instance 上
+    out += g_input_instance.DescribeJson();
+    out += "}";
+    return out;
+}
+
+void PushOverlayScrollEvent(uint32_t handle, float x, float y, float xdelta, float ydelta) {
+    vr::VREvent_t event = {};
+    event.eventType = vr::VREvent_ScrollDiscrete;
+    (void)x;
+    (void)y;
+    event.data.scroll.xdelta = xdelta;
+    event.data.scroll.ydelta = ydelta;
+    std::lock_guard<std::mutex> lock(g_rt.mutex);
+    MockOverlay* target = FindOverlayLocked(handle);
+    if (target != nullptr) target->events.push_back(event);
+}
+
+uint32_t Crc32Update(uint32_t crc, const uint8_t* data, size_t length) {
+    static uint32_t table[256];
+    static std::once_flag once;
+    std::call_once(once, [] {
+        for (uint32_t i = 0; i < 256; ++i) {
+            uint32_t c = i;
+            for (int k = 0; k < 8; ++k) c = (c & 1u) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
+            table[i] = c;
+        }
+    });
+    uint32_t c = crc;
+    for (size_t i = 0; i < length; ++i) c = table[(c ^ data[i]) & 0xFFu] ^ (c >> 8);
+    return c;
+}
+
+void AppendBe32(std::string& out, uint32_t value) {
+    out.push_back(static_cast<char>((value >> 24) & 0xFF));
+    out.push_back(static_cast<char>((value >> 16) & 0xFF));
+    out.push_back(static_cast<char>((value >> 8) & 0xFF));
+    out.push_back(static_cast<char>(value & 0xFF));
+}
+
+void AppendPngChunk(std::string& png, const char* type, const std::string& data) {
+    AppendBe32(png, static_cast<uint32_t>(data.size()));
+    const size_t type_start = png.size();
+    png.append(type, 4);
+    png += data;
+    const uint32_t crc = Crc32Update(0xFFFFFFFFu, reinterpret_cast<const uint8_t*>(png.data() + type_start),
+                                     png.size() - type_start) ^ 0xFFFFFFFFu;
+    AppendBe32(png, crc);
+}
+
+std::string EncodePngFromBgra(const std::vector<uint8_t>& bgra, int width, int height) {
+    std::vector<uint8_t> raw;
+    raw.reserve(static_cast<size_t>(width * 4 + 1) * height);
+    for (int y = 0; y < height; ++y) {
+        raw.push_back(0);
+        const uint8_t* row = bgra.data() + static_cast<size_t>(y) * width * 4;
+        for (int x = 0; x < width; ++x) {
+            raw.push_back(row[x * 4 + 2]);  // R
+            raw.push_back(row[x * 4 + 1]);  // G
+            raw.push_back(row[x * 4 + 0]);  // B
+            raw.push_back(255);             // 预览帧不透明（DIB 的 alpha 通道无意义）
+        }
+    }
+    std::string zlib;
+    zlib.push_back(static_cast<char>(0x78));
+    zlib.push_back(static_cast<char>(0x01));
+    size_t pos = 0;
+    while (pos < raw.size()) {
+        const size_t chunk = std::min<size_t>(65535, raw.size() - pos);
+        const bool final_block = pos + chunk >= raw.size();
+        zlib.push_back(static_cast<char>(final_block ? 1 : 0));
+        zlib.push_back(static_cast<char>(chunk & 0xFF));
+        zlib.push_back(static_cast<char>((chunk >> 8) & 0xFF));
+        const uint16_t nlen = static_cast<uint16_t>(~chunk);
+        zlib.push_back(static_cast<char>(nlen & 0xFF));
+        zlib.push_back(static_cast<char>((nlen >> 8) & 0xFF));
+        zlib.append(reinterpret_cast<const char*>(raw.data() + pos), chunk);
+        pos += chunk;
+    }
+    uint32_t a = 1;
+    uint32_t b = 0;
+    for (uint8_t byte : raw) {
+        a = (a + byte) % 65521u;
+        b = (b + a) % 65521u;
+    }
+    AppendBe32(zlib, (b << 16) | a);
+
+    std::string ihdr;
+    AppendBe32(ihdr, static_cast<uint32_t>(width));
+    AppendBe32(ihdr, static_cast<uint32_t>(height));
+    ihdr.push_back(8);
+    ihdr.push_back(6);
+    ihdr.push_back(0);
+    ihdr.push_back(0);
+    ihdr.push_back(0);
+
+    std::string png;
+    const unsigned char signature[8] = {137, 80, 78, 71, 13, 10, 26, 10};
+    png.append(reinterpret_cast<const char*>(signature), 8);
+    AppendPngChunk(png, "IHDR", ihdr);
+    AppendPngChunk(png, "IDAT", zlib);
+    AppendPngChunk(png, "IEND", "");
+    return png;
+}
+
+struct HttpReply {
+    int status = 200;
+    std::string content_type = "application/json";
+    std::string body;
+};
+
+HttpReply JsonReply(int status, const std::string& json) {
+    HttpReply reply;
+    reply.status = status;
+    reply.body = json;
+    return reply;
+}
+
+HttpReply HandleHttpCommand(const std::string& path, const std::string& body) {
+    if (path == "/mouse") {
+        uint32_t handle = 0;
+        if (!ResolveOverlayHandle(JsonString(body, "overlay"), handle)) {
+            return JsonReply(404, "{\"ok\":false,\"error\":\"no visible overlay\"}");
+        }
+        int width = 0;
+        int height = 0;
+        {
+            std::lock_guard<std::mutex> lock(g_rt.mutex);
+            MockOverlay* overlay = FindOverlayLocked(handle);
+            if (overlay == nullptr || overlay->pixel_width <= 0 || overlay->pixel_height <= 0) {
+                return JsonReply(409, "{\"ok\":false,\"error\":\"overlay has no texture yet\"}");
+            }
+            width = overlay->pixel_width;
+            height = overlay->pixel_height;
+        }
+        const double nx = JsonNumber(body, "x", 0.5);
+        const double ny = JsonNumber(body, "y", 0.5);
+        const int px = std::clamp(static_cast<int>(nx * width), 0, width - 1);
+        const int py = std::clamp(static_cast<int>(ny * height), 0, height - 1);
+        const std::string type = JsonString(body, "type", "move");
+        const std::string button_name = JsonString(body, "button", "left");
+        uint32_t button = vr::VRMouseButton_Left;
+        if (button_name == "right") button = vr::VRMouseButton_Right;
+        else if (button_name == "middle") button = vr::VRMouseButton_Middle;
+        if (type == "move") {
+            PushOverlayMouseEvent(handle, vr::VREvent_MouseMove, px, py, 0, height);
+        } else if (type == "down") {
+            PushOverlayMouseEvent(handle, vr::VREvent_MouseButtonDown, px, py, button, height);
+        } else if (type == "up") {
+            PushOverlayMouseEvent(handle, vr::VREvent_MouseButtonUp, px, py, button, height);
+        } else if (type == "click") {
+            PushOverlayMouseEvent(handle, vr::VREvent_MouseMove, px, py, 0, height);
+            PushOverlayMouseEvent(handle, vr::VREvent_MouseButtonDown, px, py, button, height);
+            PushOverlayMouseEvent(handle, vr::VREvent_MouseButtonUp, px, py, button, height);
+        } else if (type == "scroll") {
+            const double delta = JsonNumber(body, "delta", -1.0);
+            PushOverlayMouseEvent(handle, vr::VREvent_MouseMove, px, py, 0, height);
+            PushOverlayScrollEvent(handle, static_cast<float>(px), static_cast<float>(height - 1 - py), 0.0f,
+                                   static_cast<float>(delta));
+        } else {
+            return JsonReply(400, "{\"ok\":false,\"error\":\"type must be move|down|up|click|scroll\"}");
+        }
+        char response[160] = {};
+        snprintf(response, sizeof(response), "{\"ok\":true,\"overlay\":%u,\"px\":%d,\"py\":%d,\"type\":\"%s\"}",
+                 static_cast<unsigned>(handle), px, py, type.c_str());
+        return JsonReply(200, response);
+    }
+    if (path == "/overlay") {
+        const std::string spec = JsonString(body, "key", JsonString(body, "overlay"));
+        uint32_t handle = 0;
+        if (!ResolveOverlayHandle(spec, handle)) {
+            return JsonReply(404, "{\"ok\":false,\"error\":\"overlay not found\"}");
+        }
+        std::lock_guard<std::mutex> lock(g_rt.mutex);
+        MockOverlay* overlay = FindOverlayLocked(handle);
+        if (overlay == nullptr) return JsonReply(404, "{\"ok\":false,\"error\":\"overlay not found\"}");
+        bool visible_changed = false;
+        bool visible = overlay->visible;
+        if (JsonBool(body, "visible", visible, &visible_changed)) {
+            overlay->visible = visible;
+        }
+        if (JsonHas(body, "show")) overlay->visible = JsonBool(body, "show", true);
+        bool found = false;
+        const double alpha = JsonNumber(body, "alpha", overlay->alpha, &found);
+        if (found) overlay->alpha = static_cast<float>(std::clamp(alpha, 0.0, 1.0));
+        const double width = JsonNumber(body, "width", overlay->width_meters, &found);
+        if (found) overlay->width_meters = static_cast<float>(std::max(0.05, width));
+        const double sort_order = JsonNumber(body, "sort_order", overlay->sort_order, &found);
+        if (found) overlay->sort_order = static_cast<uint32_t>(std::max(0.0, sort_order));
+        const std::string input = JsonString(body, "input", "");
+        if (!input.empty()) {
+            overlay->input_method = input == "mouse" ? vr::VROverlayInputMethod_Mouse : vr::VROverlayInputMethod_None;
+        }
+        const std::string kind = JsonString(body, "transform_kind", "");
+        if (!kind.empty()) overlay->transform_kind = kind == "hmd" ? 2 : 1;
+        const std::string premultiplied = JsonString(body, "premultiplied", "");
+        if (!premultiplied.empty()) {
+            overlay->flags[static_cast<int>(vr::VROverlayFlags_IsPremultiplied)] =
+                premultiplied == "true" || premultiplied == "1";
+        }
+        bool has_transform = false;
+        const double x = JsonNumber(body, "x", 0.0, &has_transform);
+        const double y = JsonNumber(body, "y", 0.0, &found);
+        has_transform = has_transform || found;
+        const double z = JsonNumber(body, "z", 0.0, &found);
+        has_transform = has_transform || found;
+        const double yaw = JsonNumber(body, "yaw", 0.0, &found);
+        has_transform = has_transform || found;
+        const double pitch = JsonNumber(body, "pitch", 0.0, &found);
+        has_transform = has_transform || found;
+        const double roll = JsonNumber(body, "roll", 0.0, &found);
+        has_transform = has_transform || found;
+        if (has_transform) {
+            if (overlay->transform_kind == 0) overlay->transform_kind = 1;
+            overlay->transform = MatrixFromEulerDegrees(static_cast<float>(x), static_cast<float>(y),
+                                                        static_cast<float>(z), static_cast<float>(yaw),
+                                                        static_cast<float>(pitch), static_cast<float>(roll));
+        }
+        g_rt.texture_dirty.store(true);
+        char response[96] = {};
+        snprintf(response, sizeof(response), "{\"ok\":true,\"overlay\":%u}", static_cast<unsigned>(handle));
+        return JsonReply(200, response);
+    }
+    if (path == "/camera") {
+        bool found = false;
+        const double x = JsonNumber(body, "x", 0.0, &found);
+        if (found) g_rt.cam_x.store(static_cast<float>(std::clamp(x, -14.0, 14.0)));
+        const double y = JsonNumber(body, "y", 0.0, &found);
+        if (found) g_rt.cam_y.store(static_cast<float>(std::clamp(y, 0.4, 4.0)));
+        const double z = JsonNumber(body, "z", 0.0, &found);
+        if (found) g_rt.cam_z.store(static_cast<float>(std::clamp(z, -14.0, 14.0)));
+        const double yaw = JsonNumber(body, "yaw", 0.0, &found);
+        if (found) g_rt.cam_yaw.store(static_cast<float>(yaw * kPi / 180.0));
+        const double pitch = JsonNumber(body, "pitch", 0.0, &found);
+        if (found) {
+            g_rt.cam_pitch.store(static_cast<float>(std::clamp(pitch, -80.0, 80.0) * kPi / 180.0));
+        }
+        g_rt.texture_dirty.store(true);
+        return JsonReply(200, "{\"ok\":true}");
+    }
+    if (path == "/pose") {
+        const std::string device = JsonString(body, "device", "right");
+        const bool reset = JsonBool(body, "reset", false);
+        if (device == "hmd") {
+            if (reset) {
+                g_rt.cam_x.store(0.0f);
+                g_rt.cam_y.store(1.6f);
+                g_rt.cam_z.store(0.0f);
+                g_rt.cam_yaw.store(0.0f);
+                g_rt.cam_pitch.store(0.0f);
+            } else {
+                bool found = false;
+                const double x = JsonNumber(body, "x", 0.0, &found);
+                if (found) g_rt.cam_x.store(static_cast<float>(x));
+                const double y = JsonNumber(body, "y", 0.0, &found);
+                if (found) g_rt.cam_y.store(static_cast<float>(y));
+                const double z = JsonNumber(body, "z", 0.0, &found);
+                if (found) g_rt.cam_z.store(static_cast<float>(z));
+                const double yaw = JsonNumber(body, "yaw", 0.0, &found);
+                if (found) g_rt.cam_yaw.store(static_cast<float>(yaw * kPi / 180.0));
+                const double pitch = JsonNumber(body, "pitch", 0.0, &found);
+                if (found) g_rt.cam_pitch.store(static_cast<float>(pitch * kPi / 180.0));
+            }
+            g_rt.texture_dirty.store(true);
+            return JsonReply(200, "{\"ok\":true,\"device\":\"hmd\"}");
+        }
+        if (device != "left" && device != "right") {
+            return JsonReply(400, "{\"ok\":false,\"error\":\"device must be left|right|hmd\"}");
+        }
+        std::lock_guard<std::mutex> lock(g_rt.mutex);
+        auto& target = device == "left" ? g_rt.hand_left_override : g_rt.hand_right_override;
+        if (reset) {
+            target.enabled = false;
+            return JsonReply(200, "{\"ok\":true,\"reset\":true}");
+        }
+        target.enabled = true;
+        target.x = static_cast<float>(JsonNumber(body, "x", 0.0));
+        target.y = static_cast<float>(JsonNumber(body, "y", 0.0));
+        target.z = static_cast<float>(JsonNumber(body, "z", 0.0));
+        target.yaw = static_cast<float>(JsonNumber(body, "yaw", 0.0));
+        target.pitch = static_cast<float>(JsonNumber(body, "pitch", 0.0));
+        target.roll = static_cast<float>(JsonNumber(body, "roll", 0.0));
+        return JsonReply(200, "{\"ok\":true}");
+    }
+    if (path == "/input/digital") {
+        const std::string action = JsonString(body, "action", "");
+        if (action.empty()) return JsonReply(400, "{\"ok\":false,\"error\":\"action required\"}");
+        const bool state = JsonBool(body, "state", true);
+        g_input_instance.SetDigitalAction(action, state);
+        return JsonReply(200, "{\"ok\":true}");
+    }
+    if (path == "/input/analog") {
+        const std::string action = JsonString(body, "action", "");
+        if (action.empty()) return JsonReply(400, "{\"ok\":false,\"error\":\"action required\"}");
+        g_input_instance.SetAnalogAction(action, static_cast<float>(JsonNumber(body, "x", 0.0)),
+                                         static_cast<float>(JsonNumber(body, "y", 0.0)));
+        return JsonReply(200, "{\"ok\":true}");
+    }
+    if (path == "/reset") {
+        g_rt.cam_x.store(0.0f);
+        g_rt.cam_y.store(1.6f);
+        g_rt.cam_z.store(0.0f);
+        g_rt.cam_yaw.store(0.0f);
+        g_rt.cam_pitch.store(0.0f);
+        {
+            std::lock_guard<std::mutex> lock(g_rt.mutex);
+            g_rt.hand_left_override.enabled = false;
+            g_rt.hand_right_override.enabled = false;
+        }
+        g_input_instance.ResetInjected();
+        g_rt.texture_dirty.store(true);
+        return JsonReply(200, "{\"ok\":true}");
+    }
+    return JsonReply(404, "{\"ok\":false,\"error\":\"unknown endpoint\"}");
+}
+
+std::string ResponseStatusText(int status) {
+    switch (status) {
+        case 200: return "OK";
+        case 400: return "Bad Request";
+        case 404: return "Not Found";
+        case 409: return "Conflict";
+        default: return "OK";
+    }
+}
+
+bool SendAll(SOCKET socket, const char* data, size_t length) {
+    size_t sent = 0;
+    while (sent < length) {
+        const int n = send(socket, data + sent, static_cast<int>(std::min<size_t>(length - sent, 1 << 20)), 0);
+        if (n <= 0) return false;
+        sent += static_cast<size_t>(n);
+    }
+    return true;
+}
+
+void SendHttpReply(SOCKET client, const HttpReply& reply) {
+    std::string head = "HTTP/1.1 " + std::to_string(reply.status) + " " + ResponseStatusText(reply.status) + "\r\n";
+    head += "Content-Type: " + reply.content_type + "\r\n";
+    head += "Content-Length: " + std::to_string(reply.body.size()) + "\r\n";
+    head += "Connection: close\r\n";
+    head += "Access-Control-Allow-Origin: *\r\n\r\n";
+    SendAll(client, head.data(), head.size());
+    if (!reply.body.empty()) SendAll(client, reply.body.data(), reply.body.size());
+}
+
+void HandleHttpClient(SOCKET client) {
+    DWORD timeout_ms = 1500;
+    setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout_ms), sizeof(timeout_ms));
+    setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&timeout_ms), sizeof(timeout_ms));
+    std::string request;
+    char chunk[4096];
+    size_t header_end = std::string::npos;
+    while (request.size() < (1u << 20)) {
+        const int n = recv(client, chunk, sizeof(chunk), 0);
+        if (n <= 0) break;
+        request.append(chunk, static_cast<size_t>(n));
+        header_end = request.find("\r\n\r\n");
+        if (header_end != std::string::npos) break;
+    }
+    if (header_end == std::string::npos) return;
+    const size_t line_end = request.find("\r\n");
+    if (line_end == std::string::npos) return;
+    const std::string request_line = request.substr(0, line_end);
+    const size_t first_space = request_line.find(' ');
+    const size_t second_space = request_line.find(' ', first_space == std::string::npos ? 0 : first_space + 1);
+    if (first_space == std::string::npos || second_space == std::string::npos) return;
+    const std::string method = request_line.substr(0, first_space);
+    std::string path = request_line.substr(first_space + 1, second_space - first_space - 1);
+    const size_t query = path.find('?');
+    if (query != std::string::npos) path = path.substr(0, query);
+
+    size_t content_length = 0;
+    const std::string headers = request.substr(0, header_end);
+    const std::string length_key = "content-length:";
+    size_t search = 0;
+    while (true) {
+        const size_t pos = headers.find('\n', search);
+        if (pos == std::string::npos) break;
+        std::string line = headers.substr(search, pos - search);
+        search = pos + 1;
+        std::transform(line.begin(), line.end(), line.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (line.rfind(length_key, 0) == 0) {
+            content_length = static_cast<size_t>(std::strtoul(line.c_str() + length_key.size(), nullptr, 10));
+            break;
+        }
+    }
+    std::string body = request.substr(header_end + 4);
+    while (body.size() < content_length && body.size() < (1u << 20)) {
+        const int n = recv(client, chunk, sizeof(chunk), 0);
+        if (n <= 0) break;
+        body.append(chunk, static_cast<size_t>(n));
+    }
+
+    HttpReply reply;
+    if (method == "GET" && path == "/state") {
+        reply = JsonReply(200, BuildStateJson());
+    } else if (method == "GET" && path == "/screenshot") {
+        std::vector<uint8_t> frame;
+        int width = 0;
+        int height = 0;
+        {
+            std::lock_guard<std::mutex> lock(g_frame_mutex);
+            frame = g_last_frame_bgra;
+            width = g_last_frame_width;
+            height = g_last_frame_height;
+        }
+        if (frame.empty() || width <= 0 || height <= 0) {
+            reply = JsonReply(404, "{\"ok\":false,\"error\":\"no frame rendered yet\"}");
+        } else {
+            reply.status = 200;
+            reply.content_type = "image/png";
+            reply.body = EncodePngFromBgra(frame, width, height);
+        }
+    } else if (method == "POST") {
+        reply = HandleHttpCommand(path, body);
+    } else if (method == "GET" && path == "/") {
+        reply = JsonReply(
+            200,
+            "{\"service\":\"keel-xr ovr-mock\",\"endpoints\":[\"GET /state\",\"GET /screenshot\","
+            "\"POST /mouse\",\"POST /overlay\",\"POST /camera\",\"POST /pose\","
+            "\"POST /input/digital\",\"POST /input/analog\",\"POST /reset\"]}");
+    } else {
+        reply = JsonReply(404, "{\"ok\":false,\"error\":\"not found\"}");
+    }
+    SendHttpReply(client, reply);
+}
+
+std::atomic<bool> g_http_running{false};
+std::thread g_http_thread;
+SOCKET g_http_listen = INVALID_SOCKET;
+int g_http_port = 0;
+
+void WriteHttpPortFile(int port) {
+    wchar_t temp[MAX_PATH] = {};
+    GetTempPathW(MAX_PATH, temp);
+    const std::wstring file_path = std::wstring(temp) + L"keel-xr-ovr-mock-http.txt";
+    FILE* file = nullptr;
+    if (_wfopen_s(&file, file_path.c_str(), L"wb") == 0 && file != nullptr) {
+        std::fprintf(file, "http://127.0.0.1:%d\n", port);
+        std::fclose(file);
+    }
+}
+
+void DeleteHttpPortFile() {
+    wchar_t temp[MAX_PATH] = {};
+    GetTempPathW(MAX_PATH, temp);
+    const std::wstring file_path = std::wstring(temp) + L"keel-xr-ovr-mock-http.txt";
+    DeleteFileW(file_path.c_str());
+}
+
+void HttpServerThreadMain() {
+    WSADATA wsa = {};
+    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return;
+    while (g_http_running.load()) {
+        fd_set read_set;
+        FD_ZERO(&read_set);
+        FD_SET(g_http_listen, &read_set);
+        timeval tv = {0, 200000};
+        if (select(0, &read_set, nullptr, nullptr, &tv) <= 0) continue;
+        const SOCKET client = accept(g_http_listen, nullptr, nullptr);
+        if (client == INVALID_SOCKET) continue;
+        HandleHttpClient(client);
+        closesocket(client);
+    }
+    if (g_http_listen != INVALID_SOCKET) closesocket(g_http_listen);
+    g_http_listen = INVALID_SOCKET;
+    WSACleanup();
+}
+
+void StartHttpServer() {
+    if (g_http_thread.joinable()) return;
+    int port = 17171;
+    if (const char* env = std::getenv("OVR_MOCK_HTTP_PORT")) {
+        const int parsed = std::atoi(env);
+        if (parsed == 0) return;
+        if (parsed > 0) port = parsed;
+    }
+    WSADATA wsa = {};
+    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return;
+    SOCKET listen_socket = INVALID_SOCKET;
+    int bound_port = 0;
+    for (int attempt = 0; attempt < 10; ++attempt) {
+        const int candidate = port + attempt;
+        SOCKET sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        if (sock == INVALID_SOCKET) continue;
+        sockaddr_in addr = {};
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        addr.sin_port = htons(static_cast<u_short>(candidate));
+        if (bind(sock, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0 && listen(sock, 8) == 0) {
+            listen_socket = sock;
+            bound_port = candidate;
+            break;
+        }
+        closesocket(sock);
+    }
+    if (listen_socket == INVALID_SOCKET) return;
+    g_http_listen = listen_socket;
+    g_http_port = bound_port;
+    g_http_running.store(true);
+    WriteHttpPortFile(bound_port);
+    g_http_thread = std::thread(HttpServerThreadMain);
+}
+
+void StopHttpServer() {
+    if (!g_http_thread.joinable()) return;
+    g_http_running.store(false);
+    g_http_thread.join();
+    DeleteHttpPortFile();
+}
 
 }  // namespace
 
@@ -1714,6 +2651,7 @@ VR_INTERFACE uint32_t VR_CALLTYPE VR_InitInternal2(vr::EVRInitError* error, vr::
     if (!g_rt.vr_started) {
         g_rt.vr_started = true;
         StartPreviewWindow();
+        StartHttpServer();
     }
     return 1;
 }
@@ -1723,6 +2661,7 @@ VR_INTERFACE uint32_t VR_CALLTYPE VR_GetInitToken() { return g_rt.vr_started ? 1
 VR_INTERFACE void VR_CALLTYPE VR_ShutdownInternal() {
     if (g_rt.vr_started) {
         g_rt.vr_started = false;
+        StopHttpServer();
         StopPreviewWindow();
     }
 }

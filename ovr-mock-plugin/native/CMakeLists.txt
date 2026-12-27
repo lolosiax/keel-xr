@@ -40,6 +40,7 @@ target_link_libraries(openvr_api PRIVATE
     dxgi
     user32
     gdi32
+    ws2_32
 )
 
 set_target_properties(openvr_api PROPERTIES OUTPUT_NAME "openvr_api")

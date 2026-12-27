@@ -17,10 +17,14 @@
 
 ## 1. 模块与命名
 
-- `ovr-mock-plugin/`：开发调试用 OpenVR 运行时模拟器（mock `openvr_api.dll` + 键鼠虚拟手柄），仅开发启动加载，不进入发行产物；`native/` 为 MSVC C++17 mock DLL，`keel-plugin-ovr-mock/` 为 Keel 调试插件。
+- `keel-xr-api/`：公共悬浮窗口/变换/输入模式/事件/参考物契约（KMP commonMain，纯 Kotlin，不依赖 OpenVR/Compose/Keel）；由 vrc-panel 通用 surface 描述与事件抽象而来，`wireName`/`cValue` 保持兼容；后续含双目渲染策略（Mono/Stereo）与背景采样 Provider 契约（`BackdropCapabilities`/`BackdropFrame`/状态事件）。
+- `keel-xr-openvr/`：OpenVR 底层适配基础（C++17 + C ABI）：动态加载 `openvr_api.dll`、Overlay 会话/原生上下文、`ShowDashboard`、触觉、按手受限 Action Set 优先级（`action_priority.h`）；不包含 RmlUi/业务面板/控件逻辑，渲染器与输入泵后续在此之上铺设（渲染须从第一版预留双目 SBS 与背景采样适配，默认单目关闭）。
+- `ovr-mock-plugin/`：开发调试用 OpenVR 运行时模拟器与测试引擎（mock `openvr_api.dll` + 3D 代理场景预览 + 键鼠虚拟手柄 + 本地 HTTP 调试接口），仅开发启动加载，不进入发行产物；`native/` 为 MSVC C++17 mock DLL，`keel-plugin-ovr-mock/` 为 Keel 调试插件；HTTP 接口支持截图、Overlay 鼠标注入、相机/Overlay/手柄位姿、Action 注入，详见 [doc/ovr-mock-test-engine.md](doc/ovr-mock-test-engine.md)。
 - `keel-ui/`：从 `keel` 迁入的既有 UI 运行时，坐标与包名不变。
 - `keel-ui-ksp/`：从 `keel` 迁入的既有 `@UiApi` KSP。
-- `keel-xr-ui/`：新的声明式 UI 核心（Runtime/Layout/Widgets/Theme/Input/DisplayList/XML+MVVM IR/环境槽位）。
+- `keel-xr-ui/`：新的声明式 UI 核心（纯 Kotlin commonMain：Theme 预设与种子派生、约束布局、基础控件、交互状态机、`DisplayList` 指令集与 `KXDL` 二进制编码、`UiLint`、示例 `gallery/WidgetGalleryScreen`）。
+- `keel-xr-ui-preview/`：JVM 预览/校验工具（Java2D 执行 DisplayList，导出多尺寸×多主题接触表、交互态图与 lint；不进插件发行包）。
+- `keel-plugin-xr-ui/`：Keel 演示插件（mingwX64）：动态加载 `keel_xr_openvr.dll`、优先 SteamVR/回退 ovr-mock、轮询输入事件驱动画廊页面并按 revision 提交 DisplayList。
 - `keel-xr-ui-designer/`：独立 JVM 设计器（后续；不进插件发行包）。
 - `keel-xr-api/`：窗口/容器/事件/运行时契约。
 - `keel-xr-openvr/`：OpenVR/D3D11/D2D 适配层与 C ABI。
@@ -45,5 +49,6 @@
 
 ## 4. 文档
 
-- 设计文档放 `doc/`，当前 UI 设计见 [doc/keel-xr-ui-design.md](doc/keel-xr-ui-design.md)。
+- 设计文档放 `doc/`，当前 UI 设计见 [doc/keel-xr-ui-design.md](doc/keel-xr-ui-design.md)（视觉语言“浅色云母”与体量预算见第 3 节，双目与背景采样见第 4 节，设计 Skill/JVM 预览/响应式见第 5 节），vrc-panel 能力盘点与预铺设记录见 [doc/vrc-panel-foundations.md](doc/vrc-panel-foundations.md)，路线图与交接待办见 [doc/路线图与待办.md](doc/路线图与待办.md)。
+- 新页面/控件先过 JVM 接触表与 lint，再进 K/N 与真机；设计配方（`doc/keel-xr-ui-cookbook.md`）先于控件编写并持续更新。
 - 项目记忆与已知坑后续建 `doc/项目记忆.md`；设计/实现变更同步更新。

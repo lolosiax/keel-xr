@@ -35,6 +35,19 @@ dependencyResolutionManagement {
 
 rootProject.name = "keel-xr"
 
+// 公共 UI / XR 契约（纯 Kotlin，可被插件与 UI/运行时模块共同依赖）
+include(":keel-xr-api")
+
+// OpenVR 底层适配基础（动态加载 / 会话 / 按手 action 优先级）
+include(":keel-xr-openvr")
+
+// 声明式 UI 核心（纯 Kotlin commonMain）与 JVM 预览/接触表导出
+include(":keel-xr-ui")
+include(":keel-xr-ui-preview")
+
 // 开发调试用 OpenVR 运行时模拟器（mock openvr_api.dll + 键鼠虚拟手柄）
 include(":ovr-mock-plugin:native")
 include(":ovr-mock-plugin:keel-plugin-ovr-mock")
+
+// Keel XR UI 演示插件（基础控件库画廊 + DisplayList 渲染到 OpenVR Overlay）
+include(":keel-plugin-xr-ui")

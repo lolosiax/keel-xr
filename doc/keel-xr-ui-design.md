@@ -229,3 +229,176 @@ vrc-panel/native（C++，仅底层适配，保持小体量）
 4. 是否保留「把 EasyVRUI 安装为可选外部工具」作为过渡体验（不进入构建/核心依赖）？建议不作为默认依赖。
 5. XML 前端首版边界：只支持内置控件 + 单向/双向绑定 + 命令，还是要同时支持自定义 Kotlin 组件与模板/样式继承？设计器是否作为独立 JVM 桌面工具（推荐，复用 `keel-xr-ui` commonMain + Skiko/Compose Desktop 预览）还是嵌入现有 WebView 管理页？
 6. PICO Spatial UI 参考的实现深度：首版只借主题/状态/手势语义，还是把 `Subwindow/Augment/ExpandableView` 这类空间窗口层也纳入 Stage B？建议至少把 `SideNavigation/TitleBar/ToolBar/Snack/ExpandableView/Subwindow` 放进 Stage B 清单。
+
+---
+
+## 3. 视觉设计系统与实现预算（2026-12-27 确认）
+
+### 3.1 渲染载体结论
+
+| 方案 | 结论 | 原因 |
+| --- | --- | --- |
+| HTML / WebView | 不进 VR 运行时 | 每个 surface 一个浏览器内核，内存/启动/纹理回读成本高；仅保留桌面配置面板与设计期参考 |
+| Compose + wasm | 不进运行时 | Compose Multiplatform 无 mingwX64 目标；wasmJs 渲染依赖浏览器 DOM/Canvas/WebGL，脱离 WebView 无法在进程内运行；且引入 Skiko/Compose 大依赖。只借声明式写法（DSL/Modifier/State/插槽），Compose Desktop 可用于未来 JVM 设计器/预览工具 |
+| Kotlin 核心 + DisplayList | 采用（沿用现有方向） | 每个 surface 只提交一张纹理；Kotlin 负责布局/命中/焦点/滚动/IME/动画，native 只执行扁平指令 |
+
+- 每个 surface 只有一张纹理，不启额外引擎；OpenVR Overlay 拿不到游戏画面做真背景模糊，玻璃/云母质感用半透明填充 + 内高光描边 + 表面内模糊模拟。
+- 视觉反馈闭环：JVM 侧提供 `DisplayList → SVG/PNG` 导出（预览与 golden 测试），可在浏览器查看导出结果快速迭代视觉，运行时不使用 HTML。
+
+### 3.2 视觉语言：浅色云母（Cloud Mica）
+
+视觉语言（材质配方/几何/排印/动效/布局）与配色分离：形态不变量由 `MicaStyle` 定义，颜色由可切换的 `VrcColorScheme` 预设提供，用户可在设置中换主题或用种子色自定义；页面只用语义 token、不写死色值，换主题只替换配色，不改控件与页面。首版内置浅色预设（蓝白云母为通用默认、紫白云母为个人角色主题，另有橙/红/黑白）并预留深色预设（VRC 蓝黑/绿黑）。
+
+1. 底色分层：浅色基底（如默认蓝白云母 `canvas #F3F7FF`、`surface #FFFFFF`；底色随主题变化），靠 1–3 级明度差与柔和阴影分层，不用重边框网格；内容区可叠极浅渐变/光斑建立空间感。
+2. 材质三级（对齐 PICO MaterialRegular/Thick/Thickest）：
+   - Regular：内联卡片/列表容器，白 72–80% 不透明 + 1px 内高光描边 + 轻阴影；
+   - Thick：Dialog/Sheet/弹出层，白 86–90% + 表面内模糊（D2D GaussianBlur）+ 更深阴影；
+   - Thickest：ToolBar/选区条/悬浮操作，白 92%+ + 边界更清晰；
+   - 可混入焦点色 6–10% 的 tint，但同一 surface 只允许一个焦点色。
+3. 配色与主题（可替换，详见 3.3）：强调色、墨色、玻璃 tint、描边与阴影色都来自 `VrcColorScheme`；白玻璃 74–88% + 2px 高光描边 + 同色系弥散阴影 + 内发光；语义色（成功 `#0D8A7F` / 警示 `#FFA64D` / 错误 `#E05D5D`）跨主题固定，仅按明暗微调。紫色只是个人角色形象主题，不是系统固定色。
+4. 几何与排印：8dp 网格；圆角窗口 24 / 卡片 16 / 控件 12 / 胶囊全圆；留白充足；字号 4 级（Display 28/36、Title 18/26、Body 14/20、Caption 12/16），DirectWrite 字体 Segoe UI Variable + 微软雅黑 UI 回退，数字等宽对齐；射线目标 ≥ 32dp、Poke 目标 ≥ 44dp。
+5. 动效与光感：弹簧缓动替代线性；hover 提亮 + 上浮 2dp + 阴影加深；press 缩到 0.97；进入淡入 + 上浮 8dp；列表错峰 24ms；窗口切换 280ms；射线焦点用强调色光环 + 轻触觉，不用鼠标手型。
+6. 图标：自绘约 24dp 线性图标子集（1.75 描边，放 Kotlin 常量），不引第三方图标库/字体。
+7. 反面清单：工控机风（灰底、1px 边框网格、小字、无动效）；MD3 Demo 风（默认紫、满屏卡片、满屏 tonal 胶囊、FAB）。
+
+### 3.3 主题结构：风格不变量 + 可切换配色（默认蓝白云母）
+
+```kotlin
+// 视觉语言不变量：圆角、间距、字体层级、动效曲线、交互态透明度、材质层级语义（所有主题共享）
+object MicaStyle { /* ... */ }
+
+// 配色整套可替换（内置预设 / 用户种子色派生）；页面只消费语义字段，不写死色值
+data class VrcColorScheme(
+    val mode: ThemeMode,            // Light / Dark
+    val canvas: Color,
+    val surface: Color,
+    val glassRegular: Color,
+    val glassThick: Color,
+    val glassThickest: Color,
+    val inkStrong: Color,
+    val textPrimary: Color,
+    val textSecondary: Color,
+    val accent: Color,
+    val accentSecondary: Color,
+    val accentSoft: Color,
+    val outline: Color,
+    val shadow: Color,
+    val success: Color,
+    val warning: Color,
+    val danger: Color,
+)
+```
+
+| 预设 | 模式 | 主色 / 辅助色 | 文字与轮廓 | 说明 |
+| --- | --- | --- | --- | --- |
+| 蓝白云母（默认） | 浅色 | `#4E7FEA` / `#6FA8FF` | 墨色 `#173B5E`、文字 `#2F3A55`，蓝色弥散阴影 | 通用默认，白玻璃 + 淡蓝底 `#F3F7FF` |
+| 紫白云母（个人） | 浅色 | `#9B7BFF` / `#6FA8FF`、`#FF8FC7` | 墨色 `#342668`、文字 `#2F215F`，紫色弥散阴影 | 个人角色形象主题，白玻璃 + 淡紫底 `#F4F0FF` |
+| 橙白云母 / 红白云母 | 浅色 | `#F2763D` / `#FFB547`；`#E5484D` / `#FF8A8A` | 同结构深墨色 | 用户可选暖色主题 |
+| 黑白云母 | 浅色 | `#1C1C1E` / 灰阶 | `#111113` | 无彩色方案，靠对比、描边与留白 |
+| VRC 蓝黑 | 深色 | `#4A9EFF` / `#22314D` | 底 `#0B1220`、面 `#141C2E`、文字 `#E8EEF9` | 深色玻璃，贴 VRChat 环境 |
+| VRC 绿黑 | 深色 | `#4ADE80` / `#163526` | 底 `#0A1410`、面 `#12201A`、文字 `#E6F5EC` | 深色玻璃，贴 VRChat 环境 |
+
+- **自定义主题**：用户选一个种子色 + 明暗模式，由 `VrcColorScheme.derive(seed, mode)` 派生 accent/accentSoft/outline/阴影 tint 与玻璃 tint；语义色（成功/警示/错误）不跟随种子色，只按明暗微调，避免状态语义失真。预设是派生结果上的手工调校覆盖。
+- **切换方式**：主题持久化在用户配置中，运行时可切换；只替换 `VrcColorScheme`，不重建节点树、不丢滚动/焦点状态；预览接触表需覆盖默认蓝白、一个自定义种子与深色预设，验证页面无写死色值。
+
+### 3.4 体量预算（防膨胀）
+
+- native 指令集固定：约 8 类绘制指令（圆角矩形/渐变与描边、文本 run、图片、路径、裁剪、图层（透明度 + blur/shadow）、变换、线/弧）+ 2 个效果（blur/shadow）；C++ 适配层控制在 2–3k 行，不随控件数增长。
+- 控件 = 组合 + token 样式：共享 `Surface` / `Text` / `Icon` / `InteractionState` 四个基础件，一个控件只写布局与交互（80–150 行），不做逐控件自绘。
+- 按真实三屏驱动：翻译字幕、设置表单、RadialMenu 先跑通，首版约 12–15 个控件，不提前铺 PICO 全清单。
+- 效果参数化进 DisplayList（玻璃/云母 = Fill + Border + Shadow + LayerBlur），不为单一控件新增专用指令。
+- 样式值全部进 Theme token / Modifier，页面不写魔法数字。
+
+### 3.5 首版验收
+
+1. `keel-xr-ui` MVP：`VrcTheme`（`MicaStyle` 形态不变量 + 可切换 `VrcColorScheme` 预设：默认蓝白云母、紫白个人、橙/红/黑白与暗色 VRC 蓝黑/绿黑；Hover/Pressed/Focused/Disabled 交互状态）、`DisplayList`、基础布局、`Text/Button/TextField/LazyColumn`、`DisplayList → SVG/PNG` 导出与 golden。
+2. 翻译字幕 surface 依次在 JVM 预览、`ovr-mock-plugin`、SteamVR 真机验收：中文输入、射线点击、交互状态与窗口动效。
+
+---
+
+## 4. 双目渲染与背景采样（Backdrop，2026-12-27 确认）
+
+### 4.1 OpenVR 事实与决定
+
+- `VROverlayFlags_SideBySide_Parallel` / `SideBySide_Crossed`：同一张 overlay 纹理左右各半分别给左右眼（SBS packed）；可与 `VROverlayFlags_IsPremultiplied` / `IgnoreTextureAlpha` 组合。`IVROverlay::SetOverlayTransformProjection`（HMD-only 投影叠加）存在但首版不用，仅作后续选项。
+- `IVRCompositor::GetMirrorTextureD3D11(eEye, device, &srv)`：可分别取左右眼的 `undistorted composited image` 共享 D3D11 纹理（`ReleaseMirrorTextureD3D11` 释放）；当前 session 只暴露 system/overlay/input，需补 `vr_compositor` 指针。
+- **决定**：底层从第一版就支持双目输入与按眼渲染（不是后补），默认 `Mono`，由 surface 策略 `Auto` 按需开启——真实磨砂背景、按眼折射/视差等效果才切 `Stereo`；纯色/无背景界面保持单目零额外开销。UI 模型与 DisplayList 保持眼无关。
+
+### 4.2 为什么必须双目
+
+1. SteamVR 只把 overlay 纹理按 alpha 叠到场景上，不会把场景交给 overlay。要“磨砂玻璃透出真实背景”，必须自己在 surface 内采样背后画面，左右眼位置不同 → 每眼看到不同的背景，必须分别采样与模糊。
+2. 单目纹理两眼看同一份画面，背景视差错误，近处/倾斜面板会明显错位甚至眩晕；只有每眼各自投影采样才成立。
+3. 附带收益：每眼高光/折射、可选的 `floatingZ` 分层轻微视差、未来 AR 透视场景。
+
+### 4.3 分层与接口
+
+- **UI 层（`keel-xr-ui`）**：DisplayList 不出现眼、投影矩阵、纹理句柄；新增 `BackdropBlur(region, radius, saturation, tint)` 效果（或 `Modifier.backdrop`）。Theme 材质提供两档：`FrostedSampled`（采样真实背景）与 `FrostedFallback`（纯 tint/渐变/内高光，不依赖背景）；由 `MaterialResolver` 按后端能力与策略选档，页面不写 `if`。
+- **契约层（`keel-xr-api`，纯 Kotlin，不暴露 D3D 类型）**：
+  - `EyeRenderMode { Mono, Stereo }`；
+  - `RenderPolicy { stereo, backdrop: Off|Auto|Force, blurScale, maxBackdropFps }`；
+  - `BackdropSourceKind { CompositorMirror, DesktopDuplication, SharedTexture, Internal }`；
+  - `BackdropCapabilities { perEye, maxWidth/Height, format, mayIncludeOwnOverlay, recommendedFps }` + `generation`/state；
+  - `BackdropFrame` 只含不透明句柄与 metadata（eye、timestamp、generation、可选 dirtyRect），实际资源由 native 持有；
+  - 事件 `BackdropLost` / `BackdropRestored`（分辨率切换、SteamVR 重启、外部共享纹理关闭）→ 自动回退 `FrostedFallback`。
+- **适配层（`keel-xr-openvr` C ABI + 薄 C++）**：
+  - `EyeTarget` 抽象：Mono = 单张 W×H 纹理；Stereo = 单张 2W×H 纹理（左右各半视口）并置 `SideBySide_Parallel`（默认平行，Crossed 可配置），关闭时清 flag；
+  - 渲染入口接收 `EyeContext { eye, projection, eyeToHead, backdropSampler }`：无背景效果时两半可共用同一份光栅化结果；有背景效果时每眼走“按眼投影把背景采样到面板区域 → 高斯模糊（可半分辨率）→ tint/饱和 → 合成”，采样必须按面板世界点投影到该眼画面，不能把背景直接拉伸铺满面板；
+  - 帧调度：仅当 surface 含背景依赖节点且 provider 可用 + 策略允许时进入 live 模式（按背景更新/节流 `maxBackdropFps` 重绘）；无背景节点时保持现有“只有 revision 变化才重绘”；静止磨砂窗口可缓存纹理，背景更新再刷；
+  - **反馈环路风险**：`GetMirrorTextureD3D11` 是 composited 图像，可能包含我们自己的 overlay（磨砂里出现自己/拖影）。缓解：provider 标 `mayIncludeOwnOverlay=true`，真机验证；必要时按面板世界矩形投影到眼纹理做遮罩排除自身，或优先用外部干净场景纹理；外部引擎/桌面源无此问题。
+
+### 4.4 背景源 Provider（统一 acquire/release 接口，可插拔）
+
+| Provider | 每眼 | 来源 | 用途与注意 |
+| --- | --- | --- | --- |
+| `CompositorMirror` | 是 | `IVRCompositor::GetMirrorTextureD3D11` | SteamVR 场景内的磨砂/透视面板；需真机验证分辨率、时间戳与是否含自身 overlay |
+| `DesktopDuplication` | 否（左右共享同一帧） | DXGI Desktop Duplication | 悬浮桌面/屏幕查看面板的背景；无反馈问题，分辨率随显示器 |
+| `SharedTexture` | 可选（单眼或左右两张） | 外部引擎/游戏/插件提供 D3D11 共享纹理（NT handle + keyed mutex） | D3D/Unity 等自绘场景；C ABI 注册/注销，外部停更即 `Lost` 回退 |
+| `Internal` | 否 | surface 自身内容 | Sheet/Dialog 等覆盖在自身内容上的模糊，不需要外部源 |
+
+### 4.5 性能策略与降级
+
+- 默认 `Mono` + `Backdrop Off`；`Auto` 仅在存在采样材质、provider 可用且未超预算时切 `Stereo` + live。
+- 预算参数（可在设置调整）：同时 live 的磨砂 surface 数量（默认 1–2）、`maxBackdropFps`（默认 30 或头显帧率分频）、模糊分辨率比例、是否允许镜像源；共享纹理同步设超时，超时用上一帧而非卡渲染线程。
+- 降级顺序：真实背景双目 → 真实背景单目（仅桌面源/无需视差）→ `FrostedFallback`（纯 tint/渐变，零成本）；fallback 材质必须“没有背景也好看”，关掉开关效果不崩。
+
+### 4.6 验证
+
+- `ovr-mock-plugin`：记录 `SideBySide_Parallel` 等 flag，提供可变 flag 查询；支持注入合成左右眼背景帧（带错位标记的测试图）。
+- JVM 预览 / golden：注入 fake `BackdropSource`（左右不同图）验证每眼采样投影与模糊结果；DisplayList golden 不因 stereo 变化。
+- SteamVR 真机：SBS overlay 显示与左右眼对齐、磨砂背景视差、`GetMirrorTextureD3D11` 是否含自身 overlay、性能开销与降级开关。
+
+---
+
+## 5. 编写体验：设计 Skill、JVM 预览与响应式（2026-12-27 确认）
+
+### 5.1 设计 Skill（先于控件）
+
+- 目标：让熟悉 HTML/CSS 的 Agent 复用已有直觉，在本框架上产出符合当前主题（默认蓝白云母，可切紫白等预设）的页面，而不是靠背 API；颜色一律走语义 token，保证换主题即换肤。
+- 正文先落 `doc/keel-xr-ui-cookbook.md`，稳定后由 skill-maintainer 封装/挂载为 `keel-xr-ui-design` skill，内容：
+  1. CSS/HTML → keel-xr-ui 映射表：`flex/grid` → `Row/Column/Box/FlowRow/AdaptiveGrid`；CSS 变量 → `Theme token`；`backdrop-filter` → `Material.Thick` + `BackdropBlur`；`box-shadow/inset` → `Shadow/InnerHighlight` token；`:hover/:active/:focus-visible` → `InteractionState`；`@media` → `WindowSizeClass/Constraints`；`transition/keyframes` → `animate/spring`；`::before` 装饰 → `Box + Shape/Icon`。
+  2. 组件配方（8–10 个，可直接复制的 DSL 片段）：`WindowScaffold`、`TitleBar/ToolBar`、`ListItem`、`Card`、`PillButton`、`TextField/SearchField`、`Chip/Badge`、`Dialog/Sheet`、`SideNav`、`RadialMenu`；每个配方含 Compact/Expanded 变体与四种交互态。
+  3. 反模式清单与验收规则：只用 token、不写裸色值/裸圆角；控件 4 态齐全；默认跑多尺寸接触表；射线目标 ≥32dp、Poke ≥44dp；禁止超小字号与无滚动兜底的溢出。
+  4. 工作流：看黄金样例 → 改 DSL/XML → 跑 JVM 预览 → 读接触表与 lint → 迭代；HTML 只允许做草稿板/查看壳，不作为交付物。
+
+### 5.2 JVM 预览与校验（`keel-xr-ui-preview`，P0 先行）
+
+- 复用 `keel-xr-ui` commonMain，在 JVM 直接跑页面导出到 `.out/`（gitignore），无需 K/N 编译：
+  - `contact-sheet.svg` / `.png`：多尺寸 × 多状态（默认/hover/press/focus/disabled）并排接触表，并附主题快照（默认蓝白、紫白、黑白、暗色各一张，验证页面无写死色值）；
+  - `lint`（JSON + 摘要）：裸色值/非 token 度量、文本溢出与重叠、对比度、命中尺寸、缺失交互态、无滚动兜底；
+  - 可选 HTML 查看壳（只加载导出 SVG，用于缩放/网格覆盖检查）。
+- 分层反馈：JVM 预览 →（通过后）`ovr-mock-plugin`/mock 运行时 → SteamVR 真机；K/N 只在后两层跑。
+- XML 支持后可直接热加载 XML + token 重渲染，进一步缩短视觉循环；预览与 golden 共用同一导出器，风格升级时批量比对回归。
+
+### 5.3 响应式与 XR 尺寸模型
+
+- 布局约束驱动，不做固定坐标（除 RadialMenu 等空间控件）：`Adaptive`（暴露可用逻辑宽高）、`Row/Column/Box/FlowRow/AdaptiveGrid`、权重与 min/max、换行/省略/滚动兜底；窗口声明 `minSize/maxSize`；缩放只重排并保留滚动位置/焦点/输入状态。
+- **三轴分离（XR 关键）**：
+  1. 物理尺寸（mm）：窗口在空间中的真实大小，决定字号物理可读性与舒适度；窗口拖拽/`ExpandableView` 改的是这一轴；
+  2. 逻辑尺寸（dp）：布局计算依据；由物理尺寸与 dp→mm 密度（用户可调的界面缩放）决定；
+  3. 光栅密度（px/dp）：只影响栅格化清晰度，随分辨率/超采样/用户调 DPI 随时变化；变化时复用布局结果只重栅格化（DisplayList 为矢量/文本/圆角，分辨率无关），不重排、不丢状态；逻辑尺寸变化才重新布局。
+- 断点统一沿用 600 / 900 / 1400 dp（Compact / Medium / Expanded），移动端/桌面/XR 共用同一尺寸档语义。
+- **窗口原型分类，避免所有窗口都套响应式**：
+  - `FullWindow`：可调整大小的应用窗口，使用尺寸档 + `AdaptiveScaffold`（导航、分栏、工具栏溢出、Dialog→Sheet 等结构切换）；
+  - `CompactOverlay`：MessageBox/Snack/Toast/确认框/小工具条等元素少的浮层，按内容自适应尺寸（wrap content + maxWidth 限制 + FlowRow 换行），不做断点，只保证窄时换行/纵向堆叠；
+  - `Spatial`：RadialMenu、HUD 类按空间几何与固定物理尺寸设计。
+- 物理可读性校验：按当前 dp→mm 与视距给最小正文字号/目标尺寸做 lint 提示，密度调得过小时告警；接触表默认覆盖手机窄屏、桌面、以及 0.6m/0.9m/1.4m 面板在常见密度下的组合，而不是只测像素尺寸。

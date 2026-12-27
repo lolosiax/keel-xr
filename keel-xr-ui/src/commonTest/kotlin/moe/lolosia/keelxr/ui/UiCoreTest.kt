@@ -1,0 +1,86 @@
+package moe.lolosia.keelxr.ui
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+import moe.lolosia.keelxr.ui.gallery.WidgetGalleryScreen
+import moe.lolosia.keelxr.ui.graphics.DisplayListCodec
+import moe.lolosia.keelxr.ui.runtime.SizeClass
+import moe.lolosia.keelxr.ui.runtime.UiRuntime
+import moe.lolosia.keelxr.ui.theme.VrcColorSchemePresets
+import moe.lolosia.keelxr.ui.theme.VrcTheme
+
+class UiCoreTest {
+
+    private fun runtime(width: Float = 760f, height: Float = 960f): UiRuntime =
+        UiRuntime(VrcTheme(VrcColorSchemePresets.default), WidgetGalleryScreen()).apply {
+            resize(width, height)
+        }
+
+    @Test
+    fun displayListEncodesWithValidHeader() {
+        val list = runtime().displayList()
+        val bytes = DisplayListCodec.encode(list)
+        assertTrue(bytes.size > 16)
+        assertEquals('K'.code.toByte(), bytes[0])
+        assertEquals('X'.code.toByte(), bytes[1])
+        assertEquals('D'.code.toByte(), bytes[2])
+        assertEquals('L'.code.toByte(), bytes[3])
+        assertEquals(1, bytes[4].toInt() and 0xFF)
+        assertTrue(list.commands.isNotEmpty())
+    }
+
+    @Test
+    fun pointerClickTriggersButtonAndRebuilds() {
+        val rt = runtime()
+        val before = rt.revision
+        val target = rt.findInteractive("btn.primary")
+        assertNotNull(target)
+        rt.onPointerMove(target.x + target.width / 2f, target.y + target.height / 2f)
+        rt.onPointerDown(target.x + target.width / 2f, target.y + target.height / 2f)
+        rt.onPointerUp(target.x + target.width / 2f, target.y + target.height / 2f)
+        assertEquals(1f, rt.state.number("clicks"))
+        assertTrue(rt.revision > before)
+    }
+
+    @Test
+    fun themeChipSwitchesPalette() {
+        val rt = runtime(960f, 760f)
+        val target = rt.findInteractive("theme.purple-white")
+        assertNotNull(target)
+        rt.onPointerDown(target.x + target.width / 2f, target.y + target.height / 2f)
+        rt.onPointerUp(target.x + target.width / 2f, target.y + target.height / 2f)
+        assertEquals(VrcColorSchemePresets.PurpleWhite.id, rt.theme.colors.id)
+    }
+
+    @Test
+    fun breakpointsFollow600And900() {
+        val rt = runtime()
+        rt.resize(360f, 720f)
+        assertEquals(SizeClass.Compact, rt.sizeClass)
+        rt.resize(700f, 800f)
+        assertEquals(SizeClass.Medium, rt.sizeClass)
+        rt.resize(1000f, 760f)
+        assertEquals(SizeClass.Expanded, rt.sizeClass)
+    }
+
+    @Test
+    fun transparentBackgroundOverrideAppliesToDisplayList() {
+        val rt = runtime()
+        assertEquals(rt.theme.colors.canvas.argb, rt.displayList().backgroundColor.argb)
+        rt.setBackgroundOverride(moe.lolosia.keelxr.ui.graphics.UiColor.Transparent)
+        assertEquals(0u, rt.displayList().backgroundColor.argb)
+        rt.setBackgroundOverride(null)
+        assertEquals(rt.theme.colors.canvas.argb, rt.displayList().backgroundColor.argb)
+    }
+
+    @Test
+    fun customThemeDerivesFromSeed() {
+        val seed = moe.lolosia.keelxr.ui.graphics.UiColor.opaque(0xF2763D)
+        val light = VrcColorSchemePresets.all.first()
+        val custom = moe.lolosia.keelxr.ui.theme.VrcColorScheme.derive(seed, light.mode)
+        assertEquals("custom", custom.id)
+        assertTrue(custom.accent.argb == seed.argb)
+    }
+}

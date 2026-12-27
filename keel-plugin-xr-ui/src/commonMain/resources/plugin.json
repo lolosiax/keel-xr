@@ -1,0 +1,16 @@
+{
+  "id": "keel-xr-ui",
+  "name": "Keel XR UI",
+  "logTag": "Keel XR UI",
+  "color": "#4E7FEA",
+  "version": "0.1.0",
+  "abiVersion": 1,
+  "entry": "keel_plugin_worker_main",
+  "lib": {
+    "mingwX64": "lib/mingwX64/keel_plugin_xr_ui.dll"
+  },
+  "resources": "resources/",
+  "requires": [],
+  "authors": ["lolosia"],
+  "description": "声明式 XR UI 基础控件库画廊（Kotlin DSL + DisplayList + Direct2D/OpenVR）"
+}
