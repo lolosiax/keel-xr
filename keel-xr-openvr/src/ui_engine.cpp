@@ -744,6 +744,17 @@ struct OverlaySession {
     std::string key;
     uint32_t width_px = kDefaultWidth;
     uint32_t height_px = kDefaultHeight;
+    bool world_anchor = false;
+    bool stereo = false;
+    float width_meters = 0.9f;
+    // 世界固定时为 Standing 空间绝对矩阵；否则为相对 HMD 的局部位姿
+    vr::HmdMatrix34_t local_transform = {};
+    // 自行射线拾取的状态（不开启 SteamVR 全局 laser mouse，避免抢占其它应用的手柄输入）
+    vr::TrackedDeviceIndex_t pointer_hand = vr::k_unTrackedDeviceIndexInvalid;
+    bool pointer_down = false;
+    bool pointer_inside = false;
+    float pointer_x = 0.0f;
+    float pointer_y = 0.0f;
 
     bool Create(const keel_xr_ui_config& config, std::string& error) {
         keel_xr_native_context native = {};
@@ -759,7 +770,10 @@ struct OverlaySession {
         if (key.empty()) key = "keel-xr.ui.gallery";
         std::string title = CopyField(config.overlay_title, sizeof(config.overlay_title));
         if (title.empty()) title = "Keel XR UI";
-        is_dashboard = config.dashboard != 0;
+        world_anchor = config.world_anchor != 0;
+        stereo = config.stereo != 0;
+        const bool world_anchor_flag = world_anchor;
+        is_dashboard = !world_anchor && config.dashboard != 0;
 
         vr::EVROverlayError overlay_error = vr::VROverlayError_None;
         if (is_dashboard) {
@@ -783,17 +797,85 @@ struct OverlaySession {
         if (config.stereo != 0) {
             overlay->SetOverlayFlag(handle, vr::VROverlayFlags_SideBySide_Parallel, true);
         }
-        const float width_meters = config.width_meters > 0.05f ? config.width_meters : 0.9f;
+        width_meters = config.width_meters > 0.05f ? config.width_meters : 0.9f;
         overlay->SetOverlayWidthInMeters(handle, width_meters);
         if (!is_dashboard) {
-            overlay->SetOverlayFlag(handle, vr::VROverlayFlags_MakeOverlaysInteractiveIfVisible, true);
-            vr::HmdMatrix34_t transform = {};
-            transform.m[0][0] = 1.0f;
-            transform.m[1][1] = 1.0f;
-            transform.m[2][2] = 1.0f;
-            const float distance = config.hmd_distance_meters > 0.2f ? config.hmd_distance_meters : 1.2f;
-            transform.m[2][3] = -distance;
-            overlay->SetOverlayTransformTrackedDeviceRelative(handle, vr::k_unTrackedDeviceIndex_Hmd, &transform);
+            // 注意：不要设置 VROverlayFlags_MakeOverlaysInteractiveIfVisible。
+            // 该标志配合 Mouse 输入方式会在 overlay 可见期间开启 SteamVR 全局 laser mouse，
+            // 抢占所有手柄事件（其它应用/游戏收不到输入）；改为由本引擎自行射线拾取并注入 UI 事件。
+            if (world_anchor_flag) {
+                // 世界固定：按启动时 HMD 的站立空间位姿，把面板摆到面前一定距离、离地一定高度的固定位置，
+                // 朝向使用者；之后不随头显移动/转向，避免遮挡视野或“永远在眼前点不到”。
+                float base_x = 0.0f;
+                float base_y = 1.6f;
+                float base_z = 0.0f;
+                float forward_x = 0.0f;
+                float forward_z = -1.0f;
+                if (native.vr_system != nullptr) {
+                    auto* system = static_cast<vr::IVRSystem*>(native.vr_system);
+                    vr::TrackedDevicePose_t poses[vr::k_unMaxTrackedDeviceCount] = {};
+                    system->GetDeviceToAbsoluteTrackingPose(vr::TrackingUniverseStanding, 0.0f, poses,
+                                                            vr::k_unMaxTrackedDeviceCount);
+                    const vr::TrackedDevicePose_t& hmd = poses[vr::k_unTrackedDeviceIndex_Hmd];
+                    if (hmd.bPoseIsValid) {
+                        const auto& m = hmd.mDeviceToAbsoluteTracking;
+                        base_x = m.m[0][3];
+                        base_y = m.m[1][3];
+                        base_z = m.m[2][3];
+                        // 设备局部 -Z 为视线方向；取水平投影作为面板摆放朝向
+                        const float fx = -m.m[0][2];
+                        const float fz = -m.m[2][2];
+                        const float length = std::sqrt(fx * fx + fz * fz);
+                        if (length > 1e-4f) {
+                            forward_x = fx / length;
+                            forward_z = fz / length;
+                        }
+                    }
+                }
+                const float distance = config.anchor_distance_meters > 0.2f ? config.anchor_distance_meters : 1.6f;
+                const float lateral = config.anchor_lateral_meters;
+                const float height =
+                    config.anchor_height_meters > 0.1f ? config.anchor_height_meters : 1.15f;
+                // 水平右向量 = cross(forward, up) = (-fz, 0, fx)
+                const float right_x = -forward_z;
+                const float right_z = forward_x;
+                const float center_x = base_x + forward_x * distance + right_x * lateral;
+                const float center_z = base_z + forward_z * distance + right_z * lateral;
+                const float center_y = height;
+                vr::HmdMatrix34_t transform = {};
+                transform.m[0][0] = right_x;
+                transform.m[1][0] = 0.0f;
+                transform.m[2][0] = right_z;
+                transform.m[0][1] = 0.0f;
+                transform.m[1][1] = 1.0f;
+                transform.m[2][1] = 0.0f;
+                transform.m[0][2] = -forward_x;
+                transform.m[1][2] = 0.0f;
+                transform.m[2][2] = -forward_z;
+                transform.m[0][3] = center_x;
+                transform.m[1][3] = center_y;
+                transform.m[2][3] = center_z;
+                // 若眼高低于设定的面板中心高度，把面板夹到眼高以下，避免顶在视线正前方
+                if (base_y > 0.2f && center_y > base_y - 0.15f) {
+                    transform.m[1][3] = std::max(0.35f, base_y - 0.25f);
+                }
+                local_transform = transform;
+                overlay->SetOverlayTransformAbsolute(handle, vr::TrackingUniverseStanding, &transform);
+            } else {
+                vr::HmdMatrix34_t transform = {};
+                transform.m[0][0] = 1.0f;
+                transform.m[1][1] = 1.0f;
+                transform.m[2][2] = 1.0f;
+                const float distance = config.hmd_distance_meters > 0.2f ? config.hmd_distance_meters : 1.2f;
+                transform.m[2][3] = -distance;
+                local_transform = transform;
+                overlay->SetOverlayTransformTrackedDeviceRelative(handle, vr::k_unTrackedDeviceIndex_Hmd, &transform);
+            }
+            pointer_hand = vr::k_unTrackedDeviceIndexInvalid;
+            pointer_down = false;
+            pointer_inside = false;
+            pointer_x = 0.0f;
+            pointer_y = 0.0f;
         }
         if (config.auto_show != 0) {
             if (is_dashboard) {
@@ -905,6 +987,169 @@ void PollOverlayEvents(UiEngine& engine, OverlaySession& session) {
     }
 }
 
+vr::HmdMatrix34_t MultiplyMat34(const vr::HmdMatrix34_t& a, const vr::HmdMatrix34_t& b) {
+    vr::HmdMatrix34_t out = {};
+    for (int col = 0; col < 3; ++col) {
+        for (int row = 0; row < 3; ++row) {
+            out.m[row][col] = a.m[row][0] * b.m[0][col] + a.m[row][1] * b.m[1][col] + a.m[row][2] * b.m[2][col];
+        }
+    }
+    for (int row = 0; row < 3; ++row) {
+        out.m[row][3] = a.m[row][0] * b.m[0][3] + a.m[row][1] * b.m[1][3] + a.m[row][2] * b.m[2][3] + a.m[row][3];
+    }
+    return out;
+}
+
+/** 控制器射线与面板求交；面板局部 +X 右、+Y 上、+Z 朝观察者，uv 左上原点。 */
+bool IntersectOverlayRay(const OverlaySession& session, const vr::HmdMatrix34_t& panel,
+                         const vr::HmdMatrix34_t& device, float& out_x, float& out_y) {
+    const float cx = panel.m[0][3];
+    const float cy = panel.m[1][3];
+    const float cz = panel.m[2][3];
+    const float rx = panel.m[0][0];
+    const float ry = panel.m[1][0];
+    const float rz = panel.m[2][0];
+    const float ux = panel.m[0][1];
+    const float uy = panel.m[1][1];
+    const float uz = panel.m[2][1];
+    const float nx = panel.m[0][2];
+    const float ny = panel.m[1][2];
+    const float nz = panel.m[2][2];
+    // 控制器指向：设备局部 -Z
+    float dx = -device.m[0][2];
+    float dy = -device.m[1][2];
+    float dz = -device.m[2][2];
+    const float dlen = std::sqrt(dx * dx + dy * dy + dz * dz);
+    if (dlen < 1e-6f) return false;
+    dx /= dlen;
+    dy /= dlen;
+    dz /= dlen;
+    const float ox = device.m[0][3];
+    const float oy = device.m[1][3];
+    const float oz = device.m[2][3];
+    const float denom = nx * dx + ny * dy + nz * dz;
+    if (std::fabs(denom) < 1e-5f) return false;
+    const float t = ((cx - ox) * nx + (cy - oy) * ny + (cz - oz) * nz) / denom;
+    if (t <= 0.02f) return false;
+    const float hx = ox + dx * t - cx;
+    const float hy = oy + dy * t - cy;
+    const float hz = oz + dz * t - cz;
+    const float half_w = session.width_meters * 0.5f;
+    const float aspect = static_cast<float>(session.width_px) / static_cast<float>(std::max(1u, session.height_px));
+    const float half_h = half_w / std::max(aspect, 0.05f);
+    const float s = (hx * rx + hy * ry + hz * rz) / half_w;
+    const float u = (hx * ux + hy * uy + hz * uz) / half_h;
+    if (std::fabs(s) > 1.0f || std::fabs(u) > 1.0f) return false;
+    out_x = (s + 1.0f) * 0.5f;
+    out_y = (1.0f - u) * 0.5f;
+    return true;
+}
+
+/**
+ * 自行射线拾取控制器：不开启 SteamVR 全局 laser mouse，只读取手柄位姿与扳机状态；
+ * 命中面板时向 UI 事件队列注入 POINTER_MOVE/DOWN/UP，避免抢占游戏/其它插件的手柄输入。
+ * 按下后锁定该手直到松开，避免双手同时指向时指针跳动。
+ */
+void PollControllerPointer(UiEngine& engine, OverlaySession& session) {
+    if (session.is_dashboard || session.overlay == nullptr || session.handle == vr::k_ulOverlayHandleInvalid) return;
+    keel_xr_native_context native = {};
+    if (keel_xr_get_native_context(&native) != KEEL_XR_OK || native.vr_system == nullptr) return;
+    auto* system = static_cast<vr::IVRSystem*>(native.vr_system);
+    if (system == nullptr) return;
+
+    vr::HmdMatrix34_t panel = session.local_transform;
+    if (!session.world_anchor) {
+        vr::TrackedDevicePose_t hmd_pose = {};
+        system->GetDeviceToAbsoluteTrackingPose(vr::TrackingUniverseStanding, 0.0f, &hmd_pose, 1);
+        if (!hmd_pose.bPoseIsValid) return;
+        panel = MultiplyMat34(hmd_pose.mDeviceToAbsoluteTracking, session.local_transform);
+    }
+
+    vr::TrackedDeviceIndex_t candidates[2] = {vr::k_unTrackedDeviceIndexInvalid, vr::k_unTrackedDeviceIndexInvalid};
+    int candidate_count = 0;
+    if (session.pointer_down && session.pointer_hand != vr::k_unTrackedDeviceIndexInvalid) {
+        candidates[candidate_count++] = session.pointer_hand;
+    } else {
+        const vr::TrackedDeviceIndex_t right =
+            system->GetTrackedDeviceIndexForControllerRole(vr::TrackedControllerRole_RightHand);
+        const vr::TrackedDeviceIndex_t left =
+            system->GetTrackedDeviceIndexForControllerRole(vr::TrackedControllerRole_LeftHand);
+        if (right != vr::k_unTrackedDeviceIndexInvalid) candidates[candidate_count++] = right;
+        if (left != vr::k_unTrackedDeviceIndexInvalid) candidates[candidate_count++] = left;
+    }
+
+    bool any_inside = false;
+    for (int i = 0; i < candidate_count && !any_inside; ++i) {
+        const vr::TrackedDeviceIndex_t index = candidates[i];
+        vr::VRControllerState_t state = {};
+        vr::TrackedDevicePose_t pose = {};
+        if (!system->GetControllerStateWithPose(vr::TrackingUniverseStanding, index, &state, sizeof(state), &pose)) {
+            continue;
+        }
+        if (!pose.bPoseIsValid) continue;
+        const bool pressed = (state.ulButtonPressed & vr::ButtonMaskFromId(vr::k_EButton_SteamVR_Trigger)) != 0;
+        float x = 0.0f;
+        float y = 0.0f;
+        const bool inside = IntersectOverlayRay(session, panel, pose.mDeviceToAbsoluteTracking, x, y);
+        if (!inside) {
+            if (session.pointer_down && index == session.pointer_hand && !pressed) {
+                // 按下中移出面板后松开：在最后位置补一次抬起
+                keel_xr_ui_event up = {};
+                up.type = KEEL_XR_UI_EVENT_POINTER_UP;
+                up.x = session.pointer_x;
+                up.y = session.pointer_y;
+                up.button = 0;
+                PushEvent(engine, up);
+                session.pointer_down = false;
+                session.pointer_hand = vr::k_unTrackedDeviceIndexInvalid;
+            }
+            continue;
+        }
+        any_inside = true;
+        const bool moved = !session.pointer_inside || std::fabs(x - session.pointer_x) > 1e-4f ||
+                           std::fabs(y - session.pointer_y) > 1e-4f;
+        session.pointer_inside = true;
+        session.pointer_x = x;
+        session.pointer_y = y;
+        if (moved) {
+            keel_xr_ui_event move = {};
+            move.type = KEEL_XR_UI_EVENT_POINTER_MOVE;
+            move.x = x;
+            move.y = y;
+            PushEvent(engine, move);
+        }
+        if (pressed && !session.pointer_down) {
+            session.pointer_down = true;
+            session.pointer_hand = index;
+            keel_xr_ui_event down = {};
+            down.type = KEEL_XR_UI_EVENT_POINTER_DOWN;
+            down.x = x;
+            down.y = y;
+            down.button = 0;
+            PushEvent(engine, down);
+            system->TriggerHapticPulse(index, 0, 1200);
+        } else if (!pressed && session.pointer_down && index == session.pointer_hand) {
+            session.pointer_down = false;
+            session.pointer_hand = vr::k_unTrackedDeviceIndexInvalid;
+            keel_xr_ui_event up = {};
+            up.type = KEEL_XR_UI_EVENT_POINTER_UP;
+            up.x = x;
+            up.y = y;
+            up.button = 0;
+            PushEvent(engine, up);
+        }
+    }
+    if (!any_inside && session.pointer_inside && !session.pointer_down) {
+        // 指向离开面板：发一次面板外坐标，让 UI 清除悬停态
+        session.pointer_inside = false;
+        keel_xr_ui_event move = {};
+        move.type = KEEL_XR_UI_EVENT_POINTER_MOVE;
+        move.x = -1.0f;
+        move.y = -1.0f;
+        PushEvent(engine, move);
+    }
+}
+
 void EngineThreadMain(keel_xr_ui_config config) {
     UiEngine& engine = State();
     D2dSurface surface;
@@ -954,10 +1199,13 @@ void EngineThreadMain(keel_xr_ui_config config) {
         }
 
         PollOverlayEvents(engine, session);
+        // 普通 overlay 自行做控制器射线拾取（不走 SteamVR 全局 laser mouse，避免抢占手柄输入）
+        PollControllerPointer(engine, session);
 
         const int32_t mode_request = engine.mode_request.exchange(-1);
         if (mode_request != -1) {
             keel_xr_ui_config updated = config;
+            updated.world_anchor = 0;  // 显式切换 Dashboard / HMD 跟随时退出世界固定模式
             updated.dashboard = mode_request == 1 ? 1u : 0u;
             if (mode_request != 1 && engine.mode_distance.load() > 0.2f) {
                 updated.hmd_distance_meters = engine.mode_distance.load();

@@ -117,11 +117,16 @@ class KeelXrUiPlugin : Plugin {
     }
 
     private fun startUi(api: KeelXrApi): Boolean = memScoped {
-        // 环境变量配置窗口模式：默认 Dashboard；KEEL_XR_OVERLAY_MODE=hmd 走头显跟随 overlay
+        // 环境变量配置窗口模式：
+        //   dashboard（默认）= Dashboard overlay；hmd = 跟随头显；world = 世界固定（锁定在场景中的固定位置，不跟随头显）
         val overlayMode = getenv("KEEL_XR_OVERLAY_MODE")?.toKString().orEmpty().trim().lowercase()
         val stereoMode = getenv("KEEL_XR_STEREO")?.toKString().orEmpty().trim().lowercase()
         val widthMeters = getenv("KEEL_XR_OVERLAY_WIDTH")?.toKString()?.toFloatOrNull() ?: 0.9f
         val distanceMeters = getenv("KEEL_XR_OVERLAY_DISTANCE")?.toKString()?.toFloatOrNull() ?: 1.2f
+        val worldAnchor = overlayMode == "world" || overlayMode == "fixed" || overlayMode == "ground"
+        val anchorDistance = getenv("KEEL_XR_ANCHOR_DISTANCE")?.toKString()?.toFloatOrNull() ?: 1.6f
+        val anchorLateral = getenv("KEEL_XR_ANCHOR_LATERAL")?.toKString()?.toFloatOrNull() ?: 0f
+        val anchorHeight = getenv("KEEL_XR_ANCHOR_HEIGHT")?.toKString()?.toFloatOrNull() ?: 1.15f
         val config = alloc<keel_xr_ui_config>()
         config.abi_version = KEEL_XR_UI_ABI_VERSION.toUInt()
         // 默认 2:1 逻辑窗口（1200x600），双目 SBS 时纹理 2400x600
@@ -134,6 +139,19 @@ class KeelXrUiPlugin : Plugin {
         writeText(config.overlay_key, 128, "keel-xr.ui.gallery")
         writeText(config.overlay_title, 128, "Keel XR UI")
         config.stereo = if (stereoMode == "1" || stereoMode == "true" || stereoMode == "on") 1u else 0u
+        config.world_anchor = if (worldAnchor) 1u else 0u
+        config.anchor_distance_meters = anchorDistance
+        config.anchor_lateral_meters = anchorLateral
+        config.anchor_height_meters = anchorHeight
+        Log.info(
+            "UI Overlay 定位：${
+                when {
+                    worldAnchor -> "世界固定（前方 ${anchorDistance}m，右偏 ${anchorLateral}m，离地 ${anchorHeight}m）"
+                    overlayMode == "hmd" -> "跟随头显（前方 ${distanceMeters}m）"
+                    else -> "Dashboard"
+                }
+            }",
+        )
         api.uiStart(config.ptr) == 0
     }
 

@@ -50,6 +50,16 @@ typedef struct keel_xr_ui_config {
     char overlay_title[128];
     /* 1 = 双目 SBS 平行渲染（纹理宽为 width_px 的两倍，左右眼各半）；0 = 单目 */
     uint32_t stereo;
+    /*
+     * 1 = 世界固定定位：创建普通 overlay 并用 Standing 空间绝对变换锁在场景中（不跟随头显），
+     * 位置相对启动时 HMD 的水平朝向计算；此时忽略 dashboard 字段。
+     * 0 = 按 dashboard 字段（Dashboard overlay 或 HMD 跟随）。
+     */
+    uint32_t world_anchor;
+    /* 世界固定定位参数（米）：前方距离（默认 1.6）、向右偏移（默认 0）、离地高度（默认 1.15） */
+    float anchor_distance_meters;
+    float anchor_lateral_meters;
+    float anchor_height_meters;
 } keel_xr_ui_config;
 
 typedef struct keel_xr_ui_event {
