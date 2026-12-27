@@ -235,7 +235,8 @@ class WindowSystemTest {
         val deltaW = 103f / layout.surfaceWidth
         val deltaH = 57f / layout.surfaceHeight
         manager.onPointerMove(entry.key, startX + deltaW, startY + deltaH, 20)
-        assertEquals(1384f, entry.logicalWidthDp)
+        // 默认 DPI 1.25 × MEDIUM LOD(0.75×2.0=1.5) 受 2560 纹理上限约束，宽夹到 1336dp
+        assertEquals(1336f, entry.logicalWidthDp)
         assertEquals(776f, entry.logicalHeightDp)
         manager.onPointerUp(entry.key, startX + deltaW, startY + deltaH, 30)
         assertNull(entry.drag)
@@ -244,7 +245,7 @@ class WindowSystemTest {
         val effects = manager.drainEffects()
         val geometry = effects.filterIsInstance<WindowEffect.Geometry>().lastOrNull()
         assertNotNull(geometry)
-        assertEquals(1384f, geometry.cardWidthDp)
+        assertEquals(1336f, geometry.cardWidthDp)
 
         // 大幅向左上拖 → 夹到最小 320×240
         manager.onPointerDown(entry.key, startX, startY, 40)
@@ -305,8 +306,12 @@ class WindowSystemTest {
         manager.onPointerMove(entry.key, nx, ny, 60)
         manager.onPointerUp(entry.key, nx, ny, 70)
         assertNull(entry.drag)
-        assertEquals(10f + dxDp * WindowChromeMetrics.moveAzimuthDegPerDp, entry.pose.azimuthDeg, 0.001f)
-        assertEquals(1.6f - dyDp * WindowChromeMetrics.moveRadiusMetersPerDp, entry.pose.radiusMeters, 0.001f)
+        // 1:1 平面跟随：横向换算方位角、纵向换算高度，半径保持不变
+        val metersPerDp = entry.widthMetersAtDpi1 / layout.cardWidth
+        val expectedAzimuth = 10f + (dxDp * metersPerDp / 1.6f) * (180f / kotlin.math.PI.toFloat())
+        assertEquals(expectedAzimuth, entry.pose.azimuthDeg, 0.001f)
+        assertEquals(1.6f, entry.pose.radiusMeters, 0.001f)
+        assertEquals(1.15f - dyDp * metersPerDp, entry.pose.heightMeters, 0.001f)
         assertTrue(manager.drainEvents().any { it.type == WindowEventType.POSITION_CHANGED })
         assertTrue(manager.drainEffects().filterIsInstance<WindowEffect.Pose>().isNotEmpty())
     }
@@ -436,7 +441,8 @@ class WindowSystemTest {
         assertEquals(1.0f, WindowLodMath.scaleFor(LodTier.HIGH, config))
         assertEquals(983 to 575, WindowLodMath.textureSize(1310f, 766f, 1.0f, 0.75f))
         assertEquals(2560 to 1497, WindowLodMath.textureSize(1310f, 766f, 2.0f, 1.0f))
-        assertEquals(1.125f, WindowLodMath.physicalWidthMeters(0.9f, 1.25f))
+        assertEquals(0.9f, WindowLodMath.physicalWidthMeters(0.9f, 1.25f))
+        assertEquals(0.9f, WindowLodMath.physicalWidthMeters(0.9f, 2.0f))
     }
 
     @Test
@@ -482,8 +488,9 @@ class WindowSystemTest {
         val initial = editLod(manager, entry, 10f, 0)
         assertTrue(initial)
         assertEquals(LodTier.LOW, entry.lodTier)
-        assertEquals(0.5f, entry.lodScale)
-        assertEquals(655 to 383, entry.lodTexWidth to entry.lodTexHeight)
+        // 最终倍率 = DPI × 档位系数 × 基础增益(2.0) × 分辨率倍率
+        assertEquals(1.0f, entry.lodScale)
+        assertEquals(1638 to 958, entry.lodTexWidth to entry.lodTexHeight)
         val lodEvent = manager.drainEvents().last { it.type == WindowEventType.LOD_CHANGED }
         assertEquals(LodTier.LOW, lodEvent.state.lod.tier)
         assertEquals(WindowEventSource.SYSTEM, lodEvent.source)
@@ -494,7 +501,7 @@ class WindowSystemTest {
         editLod(manager, entry, 60f, 200)
         assertTrue(editLod(manager, entry, 60f, 300))
         assertEquals(LodTier.HIGH, entry.lodTier)
-        assertEquals(1310 to 766, entry.lodTexWidth to entry.lodTexHeight)
+        assertEquals(2560 to 1497, entry.lodTexWidth to entry.lodTexHeight)
     }
 
     @Test

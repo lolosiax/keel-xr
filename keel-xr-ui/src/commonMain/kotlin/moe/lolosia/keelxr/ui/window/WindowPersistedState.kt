@@ -22,5 +22,6 @@ data class WindowPersistedState(
     val curvedSurface: Boolean? = null,
     val curveRadius: Float? = null,
     val lodOverride: String = "",
+    val resolutionScale: Float = 1.0f,
     val closed: Boolean = false,
 )

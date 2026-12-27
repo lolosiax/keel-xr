@@ -1,5 +1,6 @@
 package moe.lolosia.keelxr.ui.window
 
+import kotlin.math.PI
 import kotlin.math.roundToInt
 import moe.lolosia.keelxr.api.FollowSettings
 import moe.lolosia.keelxr.api.LodTier
@@ -179,6 +180,9 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
     fun toggleOperateMode(nowMs: Long, source: WindowEventSource = WindowEventSource.USER) {
         setOperateMode(!operateMode, nowMs, source)
     }
+
+    /** 是否存在可见窗口；无可见窗口时不允许停留在操作模式。 */
+    fun hasVisibleWindow(): Boolean = entries.any { it.visible }
 
     fun setActiveWindow(key: String?, nowMs: Long, source: WindowEventSource = WindowEventSource.USER): Boolean {
         if (!operateMode) return false
@@ -381,7 +385,12 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
             WindowHitKind.DPI_TRACK -> {
                 entry.pressedButton = null
                 if (!entry.locked && entry.capabilities.dpiAdjustable) {
-                    entry.drag = WindowDrag.Dpi(startDpi = entry.dpi, track = layout.dpiTrack, lastEmitMs = nowMs)
+                    entry.drag = WindowDrag.Dpi(
+                        startDpi = entry.dpi,
+                        track = layout.dpiTrack,
+                        surfaceHeightDp = layout.surfaceHeight,
+                        lastEmitMs = nowMs,
+                    )
                     applyDpi(entry, dpiFromY(y, layout.dpiTrack), nowMs, emitEvent = false)
                 }
                 return WindowPointerAction.CHROME
@@ -493,9 +502,12 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
     ): Boolean {
         val entry = window(key) ?: return false
         if (entry.locked && !force) return false
-        val clamped = ((value.coerceIn(0.2f, 3.0f) * 100f).roundToInt() / 100f)
+        val clamped = ((value.coerceIn(WindowChromeMetrics.minPhysicalWidthMeters, WindowChromeMetrics.maxPhysicalWidthMeters) * 100f).roundToInt() / 100f)
         if (clamped == entry.widthMetersAtDpi1) return false
+        val ratio = clamped / entry.widthMetersAtDpi1.coerceAtLeast(0.01f)
         entry.widthMetersAtDpi1 = clamped
+        entry.logicalWidthDp = snapSize(entry.logicalWidthDp * ratio).coerceAtLeast(WindowChromeMetrics.minLogicalWidth)
+        entry.logicalHeightDp = snapSize(entry.logicalHeightDp * ratio).coerceAtLeast(WindowChromeMetrics.minLogicalHeight)
         refreshLodMetrics(entry)
         pendingEffects += geometryEffect(entry)
         emit(WindowEventType.SIZE_CHANGED, entry, source)
@@ -560,13 +572,19 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
         val entry = window(key) ?: return false
         if (!force && (entry.locked || !entry.capabilities.resizable)) return false
         val layout = entry.layout()
-        val maxCardW = WindowChromeMetrics.maxTextureWidth / (entry.dpi * entry.lodScale).coerceAtLeast(0.01f) - WindowChromeMetrics.dpiColumnWidth
+        val maxCardW = minOf(
+            WindowChromeMetrics.maxTextureWidth / (entry.dpi * entry.lodScale).coerceAtLeast(0.01f) - WindowChromeMetrics.dpiColumnWidth,
+            WindowChromeMetrics.maxPhysicalWidthMeters * entry.baseDpPerMeter / entry.dpi.coerceAtLeast(0.01f),
+        )
         val maxCardH = WindowChromeMetrics.maxTextureHeight / (entry.dpi * entry.lodScale).coerceAtLeast(0.01f) - WindowChromeMetrics.stripHeight
         val width = snapSize(widthDp.coerceIn(WindowChromeMetrics.minLogicalWidth, maxCardW.coerceAtLeast(WindowChromeMetrics.minLogicalWidth)))
         val height = snapSize(heightDp.coerceIn(WindowChromeMetrics.minLogicalHeight, maxCardH.coerceAtLeast(WindowChromeMetrics.minLogicalHeight)))
         if (width == entry.logicalWidthDp && height == entry.logicalHeightDp) return false
         entry.logicalWidthDp = width
         entry.logicalHeightDp = height
+        // 物理宽度随 dp 尺寸变化，保持当前 DPI 下 dp/米 密度不变
+        entry.widthMetersAtDpi1 = (width * entry.dpi / entry.baseDpPerMeter)
+            .coerceIn(WindowChromeMetrics.minPhysicalWidthMeters, WindowChromeMetrics.maxPhysicalWidthMeters)
         refreshLodMetrics(entry)
         pendingEffects += geometryEffect(entry)
         emit(WindowEventType.SIZE_CHANGED, entry, source)
@@ -639,6 +657,7 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
             h = h * 31 + (entry.forceLodTierOverride?.ordinal ?: -1)
             h = h * 31 + (entry.widthMetersAtDpi1 * 100f).roundToInt()
             h = h * 31 + (entry.opacity * 100f).roundToInt()
+            h = h * 31 + (entry.resolutionScale * 100f).roundToInt()
             h = h * 31 + entry.follow.hashCode()
             h = h * 31 + (entry.pose.azimuthDeg * 100f).roundToInt()
             h = h * 31 + (entry.pose.radiusMeters * 1000f).roundToInt()
@@ -827,6 +846,12 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
                 }
                 setLodOverride(entry.key, next, nowMs, source)
             }
+            WindowSettingsId.RESOLUTION_SCALE -> setResolutionScale(
+                entry.key,
+                entry.resolutionScale + 0.25f * sign,
+                nowMs,
+                source,
+            )
             WindowSettingsId.RESET -> resetToDefaults(entry, nowMs)
             WindowSettingsId.CLOSE -> {
                 entry.settingsOpen = false
@@ -871,8 +896,11 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
         }
         val dpiChanged = entry.dpi != decl.dpi
         if (dpiChanged) entry.dpi = decl.dpi
-        val lodChanged = entry.forceLodTierOverride != null
-        if (lodChanged) entry.forceLodTierOverride = null
+        val lodChanged = entry.forceLodTierOverride != null || entry.resolutionScale != 1.0f
+        if (lodChanged) {
+            entry.forceLodTierOverride = null
+            entry.resolutionScale = 1.0f
+        }
         setOpacity(entry.key, decl.opacity)
 
         refreshLodMetrics(entry)
@@ -934,6 +962,47 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
 
     // ---- 拖拽 ----
 
+    /** 指针捕获建立时把拖拽基准对齐到捕获坐标，避免 SteamVR 与原生射线夹角的微小偏差造成首帧跳动。 */
+    fun rebaseDrag(key: String, normX: Float, normY: Float) {
+        val entry = window(key) ?: return
+        when (val drag = entry.drag) {
+            is WindowDrag.Move -> {
+                val layout = entry.layout()
+                entry.drag = drag.copy(
+                    startNormX = normX,
+                    startNormY = normY,
+                    startPose = entry.pose,
+                    surfaceWidthDp = layout.surfaceWidth,
+                    surfaceHeightDp = layout.surfaceHeight,
+                )
+            }
+            is WindowDrag.Resize -> {
+                val layout = entry.layout()
+                entry.drag = drag.copy(
+                    startNormX = normX,
+                    startNormY = normY,
+                    startWidthDp = entry.logicalWidthDp,
+                    startHeightDp = entry.logicalHeightDp,
+                    startSurfaceWidthDp = layout.surfaceWidth,
+                    startSurfaceHeightDp = layout.surfaceHeight,
+                    lastNormX = normX,
+                    lastNormY = normY,
+                    accumWidthDp = 0f,
+                    accumHeightDp = 0f,
+                )
+            }
+            is WindowDrag.Dpi, null -> Unit
+        }
+    }
+
+    /** 指针捕获期间的拖拽移动：允许坐标越出 0..1（缩放向右下延伸），绕过悬停/命中测试。 */
+    fun onDragPointerMove(key: String, normX: Float, normY: Float, nowMs: Long): Boolean {
+        val entry = window(key) ?: return false
+        val drag = entry.drag ?: return false
+        updateDrag(entry, drag, entry.layout(), normX, normY, nowMs)
+        return true
+    }
+
     private fun startMoveDrag(entry: WindowEntry, layout: WindowLayout, normX: Float, normY: Float, nowMs: Long) {
         if (entry.locked || !entry.capabilities.movable) return
         if (entry.placement == WindowPlacementMode.FOLLOW_HEAD) {
@@ -958,10 +1027,13 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
             is WindowDrag.Move -> {
                 val dxDp = (normX - drag.startNormX) * drag.surfaceWidthDp
                 val dyDp = (normY - drag.startNormY) * drag.surfaceHeightDp
-                val azimuth = drag.startPose.azimuthDeg + dxDp * WindowChromeMetrics.moveAzimuthDegPerDp
-                val radius = (drag.startPose.radiusMeters - dyDp * WindowChromeMetrics.moveRadiusMetersPerDp)
-                    .coerceIn(WindowChromeMetrics.minRadiusMeters, WindowChromeMetrics.maxRadiusMeters)
-                entry.pose = drag.startPose.copy(azimuthDeg = azimuth, radiusMeters = radius)
+                // 1:1 平面跟随：窗口在自身平面内平移的物理距离等于光标在窗口平面的移动距离，
+                // 横向换算为绕基座方位角，纵向换算为高度（不再用半径前后推拉）
+                val metersPerDp = entry.widthMetersAtDpi1 / layout.cardWidth.coerceAtLeast(1f)
+                val radius = drag.startPose.radiusMeters.coerceAtLeast(0.1f)
+                val azimuth = drag.startPose.azimuthDeg + (dxDp * metersPerDp / radius) * (180f / PI.toFloat())
+                val height = drag.startPose.heightMeters - dyDp * metersPerDp
+                entry.pose = drag.startPose.copy(azimuthDeg = azimuth, heightMeters = height)
                 if (nowMs - drag.lastEmitMs >= WindowChromeMetrics.dragEmitIntervalMs) {
                     drag.lastEmitMs = nowMs
                     pendingEffects += poseEffect(entry)
@@ -972,8 +1044,11 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
                 drag.accumHeightDp += (normY - drag.lastNormY) * drag.startSurfaceHeightDp
                 drag.lastNormX = normX
                 drag.lastNormY = normY
-                val maxCardW = WindowChromeMetrics.maxTextureWidth / (entry.dpi * entry.lodScale).coerceAtLeast(0.01f) -
-                    WindowChromeMetrics.dpiColumnWidth
+                val maxCardW = minOf(
+                    WindowChromeMetrics.maxTextureWidth / (entry.dpi * entry.lodScale).coerceAtLeast(0.01f) -
+                        WindowChromeMetrics.dpiColumnWidth,
+                    WindowChromeMetrics.maxPhysicalWidthMeters * entry.baseDpPerMeter / entry.dpi.coerceAtLeast(0.01f),
+                )
                 val maxCardH = WindowChromeMetrics.maxTextureHeight / (entry.dpi * entry.lodScale).coerceAtLeast(0.01f) -
                     WindowChromeMetrics.stripHeight
                 val width = snapSize(
@@ -987,6 +1062,8 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
                 if (width != entry.logicalWidthDp || height != entry.logicalHeightDp) {
                     entry.logicalWidthDp = width
                     entry.logicalHeightDp = height
+                    entry.widthMetersAtDpi1 = (width * entry.dpi / entry.baseDpPerMeter)
+                        .coerceIn(WindowChromeMetrics.minPhysicalWidthMeters, WindowChromeMetrics.maxPhysicalWidthMeters)
                     refreshLodMetrics(entry)
                     if (nowMs - drag.lastEmitMs >= WindowChromeMetrics.dragEmitIntervalMs) {
                         drag.lastEmitMs = nowMs
@@ -995,7 +1072,7 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
                 }
             }
             is WindowDrag.Dpi -> {
-                val yDp = normY * layout.surfaceHeight
+                val yDp = normY * drag.surfaceHeightDp
                 val target = dpiFromY(yDp, drag.track)
                 if (applyDpi(entry, target, nowMs, emitEvent = false, throttle = true)) {
                     drag.lastEmitMs = nowMs
@@ -1007,12 +1084,7 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
     private fun finishDrag(entry: WindowEntry, drag: WindowDrag, layout: WindowLayout, normX: Float, normY: Float, nowMs: Long) {
         when (drag) {
             is WindowDrag.Move -> {
-                val dxDp = (normX - drag.startNormX) * drag.surfaceWidthDp
-                val dyDp = (normY - drag.startNormY) * drag.surfaceHeightDp
-                val azimuth = drag.startPose.azimuthDeg + dxDp * WindowChromeMetrics.moveAzimuthDegPerDp
-                val radius = (drag.startPose.radiusMeters - dyDp * WindowChromeMetrics.moveRadiusMetersPerDp)
-                    .coerceIn(WindowChromeMetrics.minRadiusMeters, WindowChromeMetrics.maxRadiusMeters)
-                entry.pose = drag.startPose.copy(azimuthDeg = azimuth, radiusMeters = radius)
+                // 松手不再用抬起事件坐标重算位姿（避免不同来源的抬起坐标造成瞬移），沿用最后一次移动结果
                 entry.drag = null
                 pendingEffects += poseEffect(entry)
                 emit(WindowEventType.POSITION_CHANGED, entry, WindowEventSource.USER)
@@ -1023,7 +1095,7 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
                 emit(WindowEventType.SIZE_CHANGED, entry, WindowEventSource.USER)
             }
             is WindowDrag.Dpi -> {
-                val yDp = normY * layout.surfaceHeight
+                val yDp = normY * drag.surfaceHeightDp
                 applyDpi(entry, dpiFromY(yDp, drag.track), nowMs, emitEvent = false, throttle = false)
                 entry.drag = null
                 pendingEffects += geometryEffect(entry)
@@ -1050,14 +1122,34 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
     ): Boolean {
         val clamped = snapDpi(dpi.coerceIn(WindowChromeMetrics.dpiMin, WindowChromeMetrics.dpiMax))
         if (clamped == entry.dpi) return false
-        entry.dpi = clamped
-        refreshLodMetrics(entry)
+        // 节流必须在修改状态之前：否则 dp 逻辑尺寸已变但几何效果未发，原生表面仍按旧尺寸渲染导致闪烁/截断
         if (throttle) {
             val drag = entry.drag
             if (drag is WindowDrag.Dpi && nowMs - drag.lastEmitMs < WindowChromeMetrics.dragEmitIntervalMs) {
                 return false
             }
         }
+        val aspect = entry.logicalHeightDp / entry.logicalWidthDp.coerceAtLeast(1f)
+        entry.dpi = clamped
+        // 最小宽度（Android sw）式语义：物理宽度不变，DPI 升高则屏幕能容纳的 dp 减少、界面元素变大
+        val maxCardW = minOf(
+            WindowChromeMetrics.maxTextureWidth / (clamped * entry.lodScale).coerceAtLeast(0.01f) -
+                WindowChromeMetrics.dpiColumnWidth,
+            WindowChromeMetrics.maxPhysicalWidthMeters * entry.baseDpPerMeter / clamped.coerceAtLeast(0.01f),
+        )
+        val maxCardH = WindowChromeMetrics.maxTextureHeight / (clamped * entry.lodScale).coerceAtLeast(0.01f) -
+            WindowChromeMetrics.stripHeight
+        val width = snapSize(
+            (entry.widthMetersAtDpi1 * entry.baseDpPerMeter / clamped)
+                .coerceIn(WindowChromeMetrics.minLogicalWidth, maxCardW.coerceAtLeast(WindowChromeMetrics.minLogicalWidth)),
+        )
+        val height = snapSize(
+            (width * aspect)
+                .coerceIn(WindowChromeMetrics.minLogicalHeight, maxCardH.coerceAtLeast(WindowChromeMetrics.minLogicalHeight)),
+        )
+        entry.logicalWidthDp = width
+        entry.logicalHeightDp = height
+        refreshLodMetrics(entry)
         pendingEffects += geometryEffect(entry)
         if (emitEvent) emit(WindowEventType.DPI_CHANGED, entry, source)
         return true
@@ -1074,6 +1166,25 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
         return (snapped * 100f).roundToInt() / 100f
     }
 
+    /** 设置分辨率倍率：在 LOD 自动/强制档位算完之后再乘到最终渲染倍率上。 */
+    fun setResolutionScale(
+        key: String,
+        value: Float,
+        nowMs: Long,
+        source: WindowEventSource = WindowEventSource.USER,
+        force: Boolean = false,
+    ): Boolean {
+        val entry = window(key) ?: return false
+        if (entry.locked && !force) return false
+        val clamped = ((value.coerceIn(0.5f, 2.0f) * 100f).roundToInt() / 100f)
+        if (clamped == entry.resolutionScale) return false
+        entry.resolutionScale = clamped
+        refreshLodMetrics(entry)
+        pendingEffects += lodEffect(entry)
+        emit(WindowEventType.LOD_CHANGED, entry, source)
+        return true
+    }
+
     private fun refreshLodMetrics(entry: WindowEntry) {
         val config = entry.lod.config
         val forced = entry.forceLodTierOverride ?: config.forceTier
@@ -1082,7 +1193,9 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
             forced != null -> forced
             else -> entry.lod.tier
         }
-        val scale = if (!config.enabled) 1.0f else WindowLodMath.scaleFor(effectiveTier, config)
+        val baseScale = if (!config.enabled) 1.0f else WindowLodMath.scaleFor(effectiveTier, config)
+        // 分辨率倍率作用于 LOD 计算之后：最终渲染倍率 = DPI × LOD 档位系数 × 基础增益 × 用户分辨率倍率
+        val scale = baseScale * WindowChromeMetrics.baseRenderGain * entry.resolutionScale
         val layout = entry.layout()
         val tex = WindowLodMath.textureSize(layout.surfaceWidth, layout.surfaceHeight, entry.dpi, scale)
         entry.lodTier = effectiveTier

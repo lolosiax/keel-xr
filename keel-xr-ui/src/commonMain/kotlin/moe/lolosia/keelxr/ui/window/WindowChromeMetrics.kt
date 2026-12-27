@@ -55,6 +55,13 @@ object WindowChromeMetrics {
     const val maxHeightMeters: Float = 3.0f
     const val defaultHeightMeters: Float = 1.15f
 
+    /** 卡片物理宽度上下限（米）；DPI 不再缩放物理尺寸。 */
+    const val minPhysicalWidthMeters: Float = 0.2f
+    const val maxPhysicalWidthMeters: Float = 3.0f
+
+    /** 基础渲染倍率增益：叠加在 LOD 档位系数上，使标准档位达到可读清晰度。 */
+    const val baseRenderGain: Float = 2.0f
+
     /** 扩展工具栏 3 个按钮的静态总宽（4+30+3+30+3+30+4）。 */
     const val extCapsuleWidth: Float = capsulePadding * 2f + buttonSize * 3f + capsuleGap * 2f
     /** 默认紧凑胶囊总宽（4+30+3+118+3+30+4）。 */

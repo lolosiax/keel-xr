@@ -115,8 +115,8 @@ class WindowSettingsTest {
         val card = f.main.layout().card
         assertTrue(layout.dialog.x >= card.x && layout.dialog.y >= card.y)
         assertTrue(layout.dialog.right <= card.right && layout.dialog.bottom <= card.bottom)
-        assertEquals(21, layout.items.size)
-        assertTrue(layout.items.any { it.id == WindowSettingsId.DPI && it.value == "1.00" })
+        assertEquals(22, layout.items.size)
+        assertTrue(layout.items.any { it.id == WindowSettingsId.DPI && it.value == "1.25" })
         assertTrue(layout.items.any { it.id == WindowSettingsId.LOD_TIER && it.value.startsWith("自动") })
         assertTrue(layout.sections.map { it.label }.containsAll(listOf("显示", "跟随", "变换", "尺寸与密度", "分辨率分档")))
 
@@ -187,11 +187,11 @@ class WindowSettingsTest {
         assertTrue(dpiEvents.any { it.type == WindowEventType.DPI_CHANGED && it.source == WindowEventSource.SETTINGS })
         assertEquals(dpiBefore + 0.05f, f.main.dpi, 0.001f)
 
-        // 逻辑宽 +40dp（4dp 对齐）
+        // 逻辑宽 +40dp（4dp 对齐）：前面 DPI 1.25→1.30 已按恒定物理宽度重排到 1232dp
         f.clickItem(f.main, WindowSettingsId.LOGICAL_WIDTH, 2)
         val sizeEvents = f.manager.drainEvents()
         assertTrue(sizeEvents.any { it.type == WindowEventType.SIZE_CHANGED && it.source == WindowEventSource.SETTINGS })
-        assertEquals(1320f, f.main.logicalWidthDp, 0.01f)
+        assertEquals(1272f, f.main.logicalWidthDp, 0.01f)
         // 物理宽 +0.05m
         val widthBefore = f.main.widthMetersAtDpi1
         f.clickItem(f.main, WindowSettingsId.WIDTH_METERS, 2)
@@ -249,7 +249,7 @@ class WindowSettingsTest {
         assertEquals(FollowSettings(), f.main.follow)
         assertEquals(1280f, f.main.logicalWidthDp, 0.01f)
         assertEquals(720f, f.main.logicalHeightDp, 0.01f)
-        assertEquals(1.0f, f.main.dpi, 0.001f)
+        assertEquals(1.25f, f.main.dpi, 0.001f)
         assertEquals(0.9f, f.main.widthMetersAtDpi1, 0.001f)
         assertEquals(1.0f, f.main.opacity, 0.001f)
         assertNull(f.main.forceLodTierOverride)
@@ -278,6 +278,7 @@ class WindowSettingsTest {
             WindowSettingsId.PLACEMENT,
             WindowSettingsId.KEEP_HORIZON,
             WindowSettingsId.FOLLOW_DISTANCE,
+            WindowSettingsId.RESOLUTION_SCALE,
             WindowSettingsId.RESET,
         )) {
             assertFalse(layout.item(id)!!.enabled, "$id 在锁定时应禁用")
@@ -291,7 +292,7 @@ class WindowSettingsTest {
         val before = f.main.pose
         f.clickItem(f.main, WindowSettingsId.POS_X, 2)
         assertEquals(before, f.main.pose)
-        assertEquals(1.0f, f.main.dpi)
+        assertEquals(1.25f, f.main.dpi)
         assertTrue(f.manager.drainEvents().isEmpty())
 
         // 展示型开关仍可修改

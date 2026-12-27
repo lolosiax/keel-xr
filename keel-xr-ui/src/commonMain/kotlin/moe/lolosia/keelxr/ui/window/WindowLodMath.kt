@@ -70,7 +70,8 @@ object WindowLodMath {
         return outW to outH
     }
 
-    /** 物理宽度：widthMetersAtDpi1 × dpi。 */
+    /** 物理宽度：DPI 只改界面密度，不再缩放物理尺寸（保持 Android 最小宽度式语义）。 */
+    @Suppress("UNUSED_PARAMETER")
     fun physicalWidthMeters(widthMetersAtDpi1: Float, dpi: Float): Float =
-        widthMetersAtDpi1 * dpi.coerceIn(WindowChromeMetrics.dpiMin, WindowChromeMetrics.dpiMax)
+        widthMetersAtDpi1.coerceIn(WindowChromeMetrics.minPhysicalWidthMeters, WindowChromeMetrics.maxPhysicalWidthMeters)
 }

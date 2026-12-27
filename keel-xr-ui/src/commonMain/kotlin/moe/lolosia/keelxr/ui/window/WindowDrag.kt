@@ -31,6 +31,8 @@ sealed interface WindowDrag {
     data class Dpi(
         val startDpi: Float,
         val track: WindowRect,
+        /** 拖拽开始时的表面高度 dp：DPI 改变会改变界面 dp 密度，滑条映射必须用冻结基准。 */
+        val surfaceHeightDp: Float,
         var lastEmitMs: Long,
     ) : WindowDrag
 }

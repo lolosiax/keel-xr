@@ -21,6 +21,7 @@ enum class WindowSettingsId {
     WIDTH_METERS,
     DPI,
     LOD_TIER,
+    RESOLUTION_SCALE,
     RESET,
     CLOSE,
 }

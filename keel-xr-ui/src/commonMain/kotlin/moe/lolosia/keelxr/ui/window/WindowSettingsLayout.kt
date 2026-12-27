@@ -50,7 +50,7 @@ data class WindowSettingsLayout(
         fun compute(entry: WindowEntry, manager: WindowManager): WindowSettingsLayout {
             val card = entry.layout().card
             val dialogW = 380f.coerceAtMost((card.width - 24f).coerceAtLeast(320f))
-            val rowCounts = listOf(2, 3, 3, 2, 1)
+            val rowCounts = listOf(2, 3, 3, 2, 2)
             var total = TITLE_HEIGHT + 4f
             for (rows in rowCounts) {
                 total += HEADER_HEIGHT + rows * ROW_HEIGHT + (rows - 1) * ROW_GAP + SECTION_GAP
@@ -255,6 +255,12 @@ data class WindowSettingsLayout(
                 )
                 y += ROW_HEIGHT + ROW_GAP
             }
+            stepperRow(
+                WindowSettingsId.RESOLUTION_SCALE,
+                "分辨率倍率",
+                fixed(entry.resolutionScale, 2) + "×",
+                leftEnabled = !locked,
+            )
 
             // 操作按钮（重置 / 关闭）
             y += 2f

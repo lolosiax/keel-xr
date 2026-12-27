@@ -19,6 +19,14 @@ class WindowEntry(
 ) {
     val key: String get() = declaration.key
 
+    /** 声明基准下每米物理宽度对应的 dp 数（DPI 改变时保持物理尺寸不变、仅改变界面密度）。 */
+    val baseDpPerMeter: Float = run {
+        val widthDp = declaration.logicalSizePx.widthDp
+        val widthMeters = declaration.widthMetersAtDpi1
+        val baseDpi = declaration.dpi.coerceAtLeast(0.01f)
+        if (widthDp > 1f && widthMeters > 0.05f) widthDp * baseDpi / widthMeters else 1000f
+    }
+
     var title: String = declaration.title
     var logicalWidthDp: Float = declaration.logicalSizePx.widthDp
     var logicalHeightDp: Float = declaration.logicalSizePx.heightDp
@@ -40,6 +48,9 @@ class WindowEntry(
     var hoveredSettings: WindowSettingsId? = null
     /** 设置里选择的分档覆盖（null = 自动按张角）；与声明里的 forceTier 共同生效。 */
     var forceLodTierOverride: LodTier? = null
+
+    /** 分辨率倍率：在自动/强制 LOD 计算完成后再乘到最终渲染倍率上（0.5..2.0）。 */
+    var resolutionScale: Float = 1.0f
 
     // 悬停 / 提示 / 工具栏计时状态
     var expandedToolbar: Boolean = false

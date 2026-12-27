@@ -35,6 +35,7 @@ object WindowStatePersistence {
             curvedSurface = entry.follow.curvedSurface,
             curveRadius = entry.follow.curveRadius,
             lodOverride = entry.forceLodTierOverride?.name.orEmpty(),
+            resolutionScale = entry.resolutionScale,
             closed = closed,
         )
 
@@ -86,6 +87,7 @@ object WindowStatePersistence {
         state.curveRadius?.let { follow = follow.copy(curveRadius = it); followChanged = true }
         if (followChanged) manager.setFollowSettings(key, follow, nowMs, source, force)
         manager.setLodOverride(key, parseLodTier(state.lodOverride), nowMs, source)
+        manager.setResolutionScale(key, state.resolutionScale, nowMs, source, force)
         return true
     }
 
