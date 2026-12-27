@@ -314,7 +314,14 @@ class WheelSystemTest {
                 pluginId = "keel-plugin-xr-ui",
                 slots = listOf(
                     demoSlot("keel-plugin-xr-ui.mute", sector = WheelSector.LEFT),
-                    demoSlot("keel-plugin-xr-ui.more", title = "更多", sector = WheelSector.UP, children = children, order = 1),
+                    demoSlot(
+                        "keel-plugin-xr-ui.more",
+                        title = "更多",
+                        sector = WheelSector.UP,
+                        action = "",
+                        children = children,
+                        order = 1,
+                    ),
                 ),
             ),
         )
@@ -330,7 +337,8 @@ class WheelSystemTest {
         manager.open(0)
         val (mx, my) = pointerAt(rootMore)
         manager.onPointerMove(mx, my, 10)
-        // 选中含子项的槽位进入子菜单而不是触发
+        assertEquals("keel-plugin-xr-ui.more", manager.rootHoveredSlot?.id)
+        // 无自身动作但含子项的根槽位：确认后进入外层子菜单而不是触发
         assertNull(manager.confirm(20))
         assertTrue(manager.opened)
         assertEquals(listOf("keel-plugin-xr-ui.more"), manager.submenuPath())
@@ -343,49 +351,45 @@ class WheelSystemTest {
         assertNotNull(list)
         assertTrue(list.commands.any { it is DrawCommand.Text && it.text == "截图" })
         assertTrue(list.commands.any { it is DrawCommand.Text && it.text == "更多" && it.fontSize == WheelDefaults.HUB_TITLE_FONT })
-        assertTrue(list.commands.any { it is DrawCommand.Text && it.text.contains("返回上一级") })
+        assertTrue(list.commands.any { it is DrawCommand.Text && it.text.contains("向外滑动展开子项") })
 
-        // 子菜单内空区按 X → 返回上一级（不关闭轮盘）
+        // 外层空区按 X → 回到根层（不关闭轮盘）
         manager.onXKey(30)
         assertTrue(manager.opened)
         assertTrue(manager.submenuPath().isEmpty())
         val exited = manager.drainEvents().filterIsInstance<WheelEvent.SubmenuExited>().single()
         assertTrue(exited.path.isEmpty())
 
-        // 再次进入，悬停子项并确认 → 触发子项 action 并收起
+        // 从根槽位向外滑动进入外层，悬停子项并确认 → 触发子项 action 并收起
         manager.onPointerMove(mx, my, 40)
-        manager.confirm(50)
-        val shot = manager.currentSlots().first { it.id == "keel-plugin-xr-ui.more.shot" }
-        val (sx, sy) = pointerAt(shot)
-        manager.onPointerMove(sx, sy, 60)
+        val shot = rootMore.children.first()
+        val outerIndex = manager.outerSlots().entries.first { it.value.id == shot.id }.key
+        val ox = WheelGeometry.outerCenterX(outerIndex) / WheelDefaults.SURFACE_WIDTH_DP
+        val oy = WheelGeometry.outerCenterY(outerIndex) / WheelDefaults.SURFACE_HEIGHT_DP
+        manager.onPointerMove(ox, oy, 60)
+        assertEquals("keel-plugin-xr-ui.more.shot", manager.outerHoveredSlot?.id)
         assertEquals("keel-plugin-xr-ui.more.shot", manager.hoveredSlotId)
         assertEquals("keel-plugin-xr-ui.more.shot", manager.confirm(70))
         assertFalse(manager.opened)
         val selected = manager.drainEvents().filterIsInstance<WheelEvent.SlotSelected>().single()
         assertEquals("demo.screenshot", selected.action)
 
-        // 按住轮盘键展开进入子菜单后，松开且无悬停 → 返回上一级；再取消才关闭根菜单
+        // 按住轮盘键在带子项的根槽位上松开：按默认子项触发并收起
         manager.onWheelKey(true, 100)
         manager.onPointerMove(mx, my, 110)
-        manager.confirm(120)
-        assertEquals(listOf("keel-plugin-xr-ui.more"), manager.submenuPath())
         manager.onWheelKey(false, 140)
+        assertFalse(manager.opened)
+        assertEquals("keel-plugin-xr-ui.more.shot", manager.lastSelectedSlotId)
+
+        // 按扇区注入：带子项且无自身动作的根槽位进入外层；cancel 先退回根层，再取消才关闭
+        assertNull(manager.selectSector(WheelSector.UP, 160))
+        assertTrue(manager.opened)
+        assertEquals(listOf("keel-plugin-xr-ui.more"), manager.submenuPath())
+        manager.cancel(170)
         assertTrue(manager.opened)
         assertTrue(manager.submenuPath().isEmpty())
-        manager.cancel(150)
+        manager.cancel(180)
         assertFalse(manager.opened)
-
-        // 三级子菜单可用按扇区注入继续进入并选择末级
-        // 第一次 selectSector(UP) 选中「更多」进入子菜单
-        manager.selectSector(WheelSector.UP, 160)
-        assertTrue(manager.opened)
-        assertEquals(listOf("keel-plugin-xr-ui.more"), manager.submenuPath())
-        // 子菜单中 UP 对应「更深」（自身还有子项 → 再进一级）
-        assertNull(manager.selectSector(WheelSector.UP, 170))
-        assertEquals(listOf("keel-plugin-xr-ui.more", "keel-plugin-xr-ui.more.deep"), manager.submenuPath())
-        assertEquals("keel-plugin-xr-ui.more.deep.a", manager.selectSector(WheelSector.LEFT, 180))
-        assertFalse(manager.opened)
-        assertEquals("keel-plugin-xr-ui.more.deep.a", manager.lastSelectedSlotId)
     }
 
     @Test

@@ -1,5 +1,6 @@
 package moe.lolosia.keelxr.ui.wheel
 
+import kotlin.math.sqrt
 import moe.lolosia.keelxr.api.WheelDeclaration
 import moe.lolosia.keelxr.api.WheelEvent
 import moe.lolosia.keelxr.api.WheelSector
@@ -9,10 +10,8 @@ import moe.lolosia.keelxr.ui.theme.VrcColorSchemePresets
 import moe.lolosia.keelxr.ui.theme.VrcTheme
 
 /**
- * 系统轮盘状态机（设计文档 §10）：槽位注册与解析、按住轮盘键展开/松开触发、X 键确认、
- * 指针悬停与点击选择、EXTERNAL 事件协议、触觉 tick 计数与主题渲染输出。
- *
- * 无内部时钟，所有时间由调用方传入 `nowMs`；状态机不直接依赖原生后端，由宿主插件驱动。
+ * 系统轮盘状态机：移植 vrc-panel 的双层轮盘交互——内层 8 主扇区 + 悬停/滑入后常驻的外层 16 子项，
+ * 按住轮盘键展开、左手位移驱动指针、松开确认；视觉样式仍由 [WheelCompositor] 按 keel-xr 主题绘制。
  */
 class WheelManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.default)) {
 
@@ -25,15 +24,37 @@ class WheelManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defau
         private set
     var hoveredSlotId: String? = null
         private set
+
+    /** 内层当前悬停/锁定的主槽位与外层当前悬停的子项。 */
+    var rootHoveredSlot: WheelSlot? = null
+        private set
+    var outerHoveredSlot: WheelSlot? = null
+        private set
+
+    /** 已锁定的外层子菜单父项 id（滑入外层后保持，直到回到死区）。 */
+    var submenuParentId: String? = null
+        private set
+    var outerLatched: Boolean = false
+        private set
+
+    /** 指针在轮盘表面上的归一化位置（0..1，左上原点），用于绘制光标。 */
+    var pointerNormX: Float = 0.5f
+        private set
+    var pointerNormY: Float = 0.5f
+        private set
+    var pointerPresent: Boolean = false
+        private set
+
     var lastSelectedSlotId: String? = null
         private set
     var lastSelectionMs: Long = -1L
         private set
+
     /** 系统轮盘显隐开关（设置项）：关闭后不响应轮盘键、不展开、不渲染。 */
     var wheelVisible: Boolean = true
         private set
 
-    private val submenuStack: MutableList<WheelSlot> = mutableListOf()
+    private var outerEngaged: Boolean = false
     private var wheelKeyHeld: Boolean = false
     private var sequence: Long = 0L
     private val pendingEvents: MutableList<WheelEvent> = mutableListOf()
@@ -50,7 +71,7 @@ class WheelManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defau
     /** 系统内置右扇区（操作模式）开关；关闭后该扇区空出可供插件注册。 */
     fun setSystemOperateEnabled(enabled: Boolean) {
         registry.systemOperateEnabled = enabled
-        validateSubmenu()
+        validateHover()
     }
 
     fun isSystemOperateEnabled(): Boolean = registry.systemOperateEnabled
@@ -60,61 +81,90 @@ class WheelManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defau
         registry.update(declaration)
         val event = WheelEvent.DeclarationUpdated(seq = nextSeq(), pluginId = declaration.pluginId)
         pendingEvents += event
-        validateSubmenu()
-        val hovered = hoveredSlotId
-        if (opened && hovered != null && currentSlots().none { it.id == hovered && it.enabled }) {
-            hoveredSlotId = null
-        }
+        validateHover()
     }
 
     fun removePlugin(pluginId: String) {
         registry.remove(pluginId)
-        validateSubmenu()
-        val hovered = hoveredSlotId
-        if (opened && hovered != null && currentSlots().none { it.id == hovered && it.enabled }) {
-            hoveredSlotId = null
-        }
+        validateHover()
     }
 
-    /** 根菜单解析后的槽位（含递归解析的子菜单）。 */
+    private fun validateHover() {
+        val roots = rootSlots()
+        val root = rootHoveredSlot
+        if (root != null && roots.none { it.id == root.id && it.enabled }) {
+            rootHoveredSlot = null
+            outerHoveredSlot = null
+        }
+        val hovered = outerHoveredSlot
+        if (hovered != null && roots.none { it.id == hovered.id && it.enabled }) {
+            outerHoveredSlot = null
+        }
+        val parentId = submenuParentId
+        if (parentId != null && roots.none { it.id == parentId && it.enabled && it.children.isNotEmpty() }) {
+            submenuParentId = null
+            outerLatched = false
+            outerEngaged = false
+        }
+        hoveredSlotId = outerHoveredSlot?.id ?: rootHoveredSlot?.id
+    }
+
+    /** 根菜单解析后的槽位（含系统内置右扇区操作模式）。 */
     fun resolvedSlots(): List<WheelSlot> = registry.resolved()
 
-    /** 当前层级可见槽位：根菜单或当前二级/更深子菜单。 */
-    fun currentSlots(): List<WheelSlot> = submenuStack.lastOrNull()?.children ?: registry.resolved()
+    fun rootSlots(): List<WheelSlot> = registry.resolved()
+
+    /** 当前层级可见槽位（兼容旧调用：根菜单）。 */
+    fun currentSlots(): List<WheelSlot> = rootSlots()
 
     /** 子菜单路径（槽位 id，自根起）；空表示在根菜单。 */
-    fun submenuPath(): List<String> = submenuStack.map { it.id }
+    fun submenuPath(): List<String> = submenuParentId?.let { listOf(it) } ?: emptyList()
 
-    /** 当前子菜单的父槽位标题；根菜单返回 null。 */
-    fun parentTitle(): String? = submenuStack.lastOrNull()?.title
+    fun parentTitle(): String? = activeOuterParent()?.title
 
-    /** 返回上一级子菜单；已在根菜单返回 false。 */
-    fun back(nowMs: Long): Boolean {
-        if (submenuStack.isEmpty()) return false
-        submenuStack.removeAt(submenuStack.size - 1)
-        hoveredSlotId = null
-        hapticTicks += 1
-        val target = registry.externalPluginId() ?: submenuStack.lastOrNull()?.pluginId ?: WheelDefaults.SYSTEM_PLUGIN_ID
-        pendingEvents += WheelEvent.SubmenuExited(seq = nextSeq(), pluginId = target, path = submenuPath())
-        return true
+    /** 当前应显示外层子项父项：已锁定父项优先，否则悬停在带子项的根槽位时预览。 */
+    fun activeOuterParent(): WheelSlot? {
+        val roots = rootSlots()
+        val latched = submenuParentId
+        if (latched != null) {
+            return roots.firstOrNull { it.id == latched && it.enabled && it.children.isNotEmpty() }
+        }
+        val hovered = rootHoveredSlot ?: return null
+        return roots.firstOrNull { it.id == hovered.id && it.enabled && it.children.isNotEmpty() }
     }
 
-    private fun validateSubmenu() {
-        if (submenuStack.isEmpty()) return
-        var level: List<WheelSlot> = registry.resolved()
-        val next = ArrayList<WheelSlot>()
-        for (item in submenuStack) {
-            val found = level.firstOrNull { it.id == item.id && it.visible }
-            if (found == null) {
-                submenuStack.clear()
-                hoveredSlotId = null
-                return
+    /**
+     * 父项 children 映射到外层 16 槽的角度下标：偏移交替 0, +1, -1, +2, -2…，
+     * 0 偏移位于父项正方向，其余子项围绕父项展开（对应 vrc-panel 的默认动作+左右子项布局）。
+     */
+    fun outerSlots(): Map<Int, WheelSlot> {
+        val parent = activeOuterParent() ?: return emptyMap()
+        val parentIndex = WheelGeometry.gridIndex(parent)
+        val children = parent.children.filter { it.visible }.take(16)
+        val out = LinkedHashMap<Int, WheelSlot>()
+        children.forEachIndexed { index, child ->
+            val offset = when {
+                index == 0 -> 0
+                index % 2 == 1 -> (index + 1) / 2
+                else -> -(index / 2)
             }
-            next += found
-            level = found.children
+            val slotIndex = ((parentIndex * 2 + offset) % 16 + 16) % 16
+            out[slotIndex] = child
         }
-        submenuStack.clear()
-        submenuStack.addAll(next)
+        return out
+    }
+
+    fun back(nowMs: Long): Boolean {
+        if (!outerLatched && submenuParentId == null) return false
+        outerLatched = false
+        submenuParentId = null
+        outerEngaged = false
+        outerHoveredSlot = null
+        hoveredSlotId = rootHoveredSlot?.id
+        hapticTicks += 1
+        val target = registry.externalPluginId() ?: rootHoveredSlot?.pluginId ?: WheelDefaults.SYSTEM_PLUGIN_ID
+        pendingEvents += WheelEvent.SubmenuExited(seq = nextSeq(), pluginId = target, path = submenuPath())
+        return true
     }
 
     // ------------------------------------------------------------------ 展开 / 收起
@@ -125,8 +175,10 @@ class WheelManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defau
         if (opened || operateMode) return false
         opened = true
         openedByHold = false
-        hoveredSlotId = null
-        submenuStack.clear()
+        resetHoverState()
+        pointerNormX = 0.5f
+        pointerNormY = 0.5f
+        pointerPresent = false
         pendingEvents += WheelEvent.Opened(
             seq = nextSeq(),
             pluginId = registry.externalPluginId() ?: WheelDefaults.SYSTEM_PLUGIN_ID,
@@ -139,14 +191,23 @@ class WheelManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defau
         if (!opened) return
         opened = false
         openedByHold = false
-        hoveredSlotId = null
-        submenuStack.clear()
+        resetHoverState()
+        pointerPresent = false
         pendingEvents += WheelEvent.Closed(
             seq = nextSeq(),
             pluginId = registry.externalPluginId() ?: WheelDefaults.SYSTEM_PLUGIN_ID,
             reason = reason,
             nowMs = nowMs,
         )
+    }
+
+    private fun resetHoverState() {
+        hoveredSlotId = null
+        rootHoveredSlot = null
+        outerHoveredSlot = null
+        submenuParentId = null
+        outerLatched = false
+        outerEngaged = false
     }
 
     fun toggle(nowMs: Long, operateMode: Boolean = false) {
@@ -156,25 +217,65 @@ class WheelManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defau
     // ------------------------------------------------------------------ 轮盘键 / X 键
 
     /**
-     * 轮盘键（左 X 等）按住语义：按下展开；松开时若已悬停有效槽位则触发，否则取消收起。
+     * 轮盘键（左 X 等）按住语义：按下展开；移动左手选择主扇区/外层子项；松开确认外层子项或主扇区。
      */
     fun onWheelKey(pressed: Boolean, nowMs: Long, operateMode: Boolean = false) {
         if (pressed) {
-            if (!wheelKeyHeld && !opened && !operateMode && wheelVisible) {
-                if (open(nowMs, operateMode)) openedByHold = true
+            if (!wheelKeyHeld && !opened) {
+                if (operateMode) {
+                    val target = registry.externalPluginId() ?: WheelDefaults.SYSTEM_PLUGIN_ID
+                    pendingEvents += WheelEvent.OperateToggle(seq = nextSeq(), pluginId = target, enter = false)
+                } else if (wheelVisible) {
+                    if (open(nowMs, operateMode)) openedByHold = true
+                }
             }
             wheelKeyHeld = true
             return
         }
         wheelKeyHeld = false
         if (opened && openedByHold) {
-            if (hoveredSlotId != null) confirm(nowMs) else cancel(nowMs)
+            val outer = outerHoveredSlot
+            if (outer != null && outer.enabled && outer.action.isNotBlank()) {
+                selectSlot(outer, nowMs)
+                return
+            }
+            val root = rootHoveredSlot
+            if (root != null && root.enabled) {
+                val actionSlot = if (root.action.isNotBlank()) root else defaultChild(root)
+                if (actionSlot != null && actionSlot.enabled && actionSlot.action.isNotBlank()) {
+                    selectSlot(actionSlot, nowMs)
+                    return
+                }
+            }
+            cancel(nowMs)
         }
+    }
+
+    private fun defaultChild(slot: WheelSlot): WheelSlot? {
+        if (slot.children.isEmpty()) return null
+        val parentIndex = WheelGeometry.gridIndex(slot)
+        val centerIndex = (parentIndex * 2) % 16
+        return outerSlotsFor(slot)[centerIndex] ?: slot.children.firstOrNull { it.visible }
+    }
+
+    private fun outerSlotsFor(parent: WheelSlot): Map<Int, WheelSlot> {
+        val parentIndex = WheelGeometry.gridIndex(parent)
+        val out = LinkedHashMap<Int, WheelSlot>()
+        parent.children.filter { it.visible }.take(16).forEachIndexed { index, child ->
+            val offset = when {
+                index == 0 -> 0
+                index % 2 == 1 -> (index + 1) / 2
+                else -> -(index / 2)
+            }
+            val slotIndex = ((parentIndex * 2 + offset) % 16 + 16) % 16
+            out[slotIndex] = child
+        }
+        return out
     }
 
     /**
      * X 键（确认/切换）：
-     * - 轮盘展开时确认当前悬停扇区；
+     * - 轮盘展开时确认当前悬停槽位/外层子项；
      * - 操作模式内请求退出操作模式（发出 [WheelEvent.OperateToggle] enter=false）；
      * - 空闲时展开轮盘（按 X 唤起习惯）。
      */
@@ -193,22 +294,93 @@ class WheelManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defau
 
     // ------------------------------------------------------------------ 指针 / 选择
 
-    /** 指针在轮盘表面移动（归一化 0..1，左上原点）；返回悬停是否变化。 */
+    /**
+     * 指针在轮盘表面移动（归一化 0..1，左上原点）：复刻 vrc-panel 的分层判定——
+     * 进入主扇区环高亮根槽位；带子项的根槽位自动预览外层；滑过边界坡进入外层并常驻，回死区解除。
+     * 返回悬停/外层状态是否变化。
+     */
     fun onPointerMove(normX: Float, normY: Float, nowMs: Long): Boolean {
         if (!opened) return false
-        val xDp = normX * WheelDefaults.SURFACE_WIDTH_DP
-        val yDp = normY * WheelDefaults.SURFACE_HEIGHT_DP
-        val hit = WheelGeometry.hitSlot(currentSlots(), xDp, yDp)
-        val nextId = hit?.id
-        if (nextId == hoveredSlotId) return false
-        hoveredSlotId = nextId
-        if (nextId != null) hapticTicks += 1
-        pendingEvents += WheelEvent.Hover(
-            seq = nextSeq(),
-            pluginId = registry.externalPluginId() ?: WheelDefaults.SYSTEM_PLUGIN_ID,
-            slotId = nextId,
-        )
-        return true
+        pointerNormX = normX.coerceIn(0f, 1f)
+        pointerNormY = normY.coerceIn(0f, 1f)
+        pointerPresent = true
+        val xDp = pointerNormX * WheelDefaults.SURFACE_WIDTH_DP
+        val yDp = pointerNormY * WheelDefaults.SURFACE_HEIGHT_DP
+        val dx = xDp - WheelDefaults.CENTER
+        val dy = yDp - WheelDefaults.CENTER
+        val radius = sqrt(dx * dx + dy * dy)
+        val prevHover = hoveredSlotId
+        val prevParent = submenuParentId
+
+        val hadSelection = rootHoveredSlot != null || outerLatched
+        val threshold = if (hadSelection) WheelDefaults.SELECT_EXIT_RADIUS else WheelDefaults.SELECT_ENTER_RADIUS
+        val selectZone = radius >= threshold
+        val roots = rootSlots()
+
+        if (!selectZone) {
+            if (outerLatched || submenuParentId != null) {
+                outerLatched = false
+                submenuParentId = null
+                outerEngaged = false
+            }
+            rootHoveredSlot = null
+            outerHoveredSlot = null
+        } else {
+            val rootIndex = WheelGeometry.sectorIndex(xDp, yDp, 8)
+            val rootCandidate = roots.firstOrNull { it.enabled && WheelGeometry.gridIndex(it) == rootIndex }
+            val latchedParent = if (outerLatched) {
+                submenuParentId?.let { id -> roots.firstOrNull { it.id == id && it.enabled && it.children.isNotEmpty() } }
+            } else {
+                null
+            }
+            val candidateParent = latchedParent
+                ?: rootCandidate?.takeIf { it.enabled && it.children.isNotEmpty() }
+            val canOuter = candidateParent != null
+            if (!canOuter) {
+                outerEngaged = false
+            } else if (outerEngaged) {
+                if (radius <= WheelDefaults.OUTER_RELEASE_RADIUS) outerEngaged = false
+            } else if (radius >= WheelDefaults.OUTER_ENGAGE_RADIUS) {
+                outerEngaged = true
+            }
+            val outerZone = outerEngaged && canOuter
+            if (outerZone && candidateParent != null) {
+                if (submenuParentId != candidateParent.id) {
+                    submenuParentId = candidateParent.id
+                    outerLatched = true
+                    hapticTicks += 1
+                    val target = registry.externalPluginId() ?: candidateParent.pluginId
+                    pendingEvents += WheelEvent.SubmenuEntered(
+                        seq = nextSeq(),
+                        pluginId = target,
+                        slotId = candidateParent.id,
+                        path = submenuPath(),
+                    )
+                }
+                rootHoveredSlot = candidateParent
+                val outerIndex = WheelGeometry.sectorIndex(xDp, yDp, 16)
+                outerHoveredSlot = outerSlotsFor(candidateParent)[outerIndex]?.takeIf { it.enabled }
+            } else if (outerLatched && submenuParentId != null) {
+                rootHoveredSlot = roots.firstOrNull { it.id == submenuParentId && it.enabled }
+                outerHoveredSlot = null
+            } else {
+                outerEngaged = false
+                outerHoveredSlot = null
+                rootHoveredSlot = rootCandidate
+            }
+        }
+
+        val nextHover = outerHoveredSlot?.id ?: rootHoveredSlot?.id
+        hoveredSlotId = nextHover
+        if (nextHover != prevHover) {
+            if (nextHover != null) hapticTicks += 1
+            pendingEvents += WheelEvent.Hover(
+                seq = nextSeq(),
+                pluginId = registry.externalPluginId() ?: WheelDefaults.SYSTEM_PLUGIN_ID,
+                slotId = nextHover,
+            )
+        }
+        return nextHover != prevHover || prevParent != submenuParentId
     }
 
     /** 指针在轮盘表面按下：先更新悬停再立即确认（点击即选择）。返回选中的槽位 id。 */
@@ -218,27 +390,36 @@ class WheelManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defau
         return confirm(nowMs)
     }
 
-    /** 确认当前悬停槽位；带子项时进入子菜单；无悬停/无子项按选择或取消处理。 */
+    /** 确认当前悬停槽位；根槽位带子项且无自身动作时进入外层子菜单。 */
     fun confirm(nowMs: Long): String? {
         if (!opened) return null
-        val slot = currentSlots().firstOrNull { it.id == hoveredSlotId }
-        if (slot == null || !slot.enabled) {
-            cancel(nowMs)
-            return null
+        val outer = outerHoveredSlot
+        if (outer != null && outer.enabled) return selectSlot(outer, nowMs)
+        val root = rootHoveredSlot
+        if (root != null && root.enabled) {
+            if (root.children.isNotEmpty() && root.action.isBlank()) {
+                submenuParentId = root.id
+                outerLatched = true
+                outerEngaged = true
+                outerHoveredSlot = null
+                hoveredSlotId = null
+                hapticTicks += 1
+                val target = registry.externalPluginId() ?: root.pluginId
+                pendingEvents += WheelEvent.SubmenuEntered(
+                    seq = nextSeq(),
+                    pluginId = target,
+                    slotId = root.id,
+                    path = submenuPath(),
+                )
+                return null
+            }
+            if (root.action.isNotBlank()) return selectSlot(root, nowMs)
         }
-        if (slot.children.isNotEmpty()) {
-            submenuStack += slot
-            hoveredSlotId = null
-            hapticTicks += 1
-            val target = registry.externalPluginId() ?: slot.pluginId
-            pendingEvents += WheelEvent.SubmenuEntered(
-                seq = nextSeq(),
-                pluginId = target,
-                slotId = slot.id,
-                path = submenuPath(),
-            )
-            return null
-        }
+        cancel(nowMs)
+        return null
+    }
+
+    private fun selectSlot(slot: WheelSlot, nowMs: Long): String {
         val external = registry.externalPluginId()
         lastSelectedSlotId = slot.id
         lastSelectionMs = nowMs
@@ -262,24 +443,28 @@ class WheelManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defau
         return slot.id
     }
 
-    /** 按方向扇区直接选择（mock 注入/快捷键）：必要时展开轮盘，悬停最接近该方向的槽位并确认。 */
+    /** 按方向扇区直接选择（mock 注入/快捷键）：必要时展开轮盘，悬停最接近该方向的根槽位并确认。 */
     fun selectSector(sector: WheelSector, nowMs: Long): String? {
         if (!opened) {
             if (!open(nowMs, operateMode = false)) return null
         }
-        val slots = currentSlots().filter { it.enabled }
-        val best = slots.minByOrNull { WheelSector.angularDistance(WheelGeometry.angleDeg(it), sector.centerAngleDeg) }
-        if (best == null || WheelSector.angularDistance(WheelGeometry.angleDeg(best), sector.centerAngleDeg) > 60f) {
+        val slots = rootSlots().filter { it.enabled }
+        val index = WheelGeometry.gridIndex(WheelSlot(id = "sector", angleDeg = sector.centerAngleDeg))
+        val best = slots.firstOrNull { WheelGeometry.gridIndex(it) == index }
+            ?: slots.minByOrNull { slot -> kotlin.math.abs(WheelGeometry.gridIndex(slot) - index) }
+        if (best == null) {
             cancel(nowMs)
             return null
         }
         val cx = WheelGeometry.slotCenterX(best) / WheelDefaults.SURFACE_WIDTH_DP
         val cy = WheelGeometry.slotCenterY(best) / WheelDefaults.SURFACE_HEIGHT_DP
         onPointerMove(cx, cy, nowMs)
+        rootHoveredSlot = best
+        hoveredSlotId = best.id
         return confirm(nowMs)
     }
 
-    /** 取消：在子菜单内先返回上一级；已在根菜单则取消并收起。 */
+    /** 取消：在外层子菜单内先返回上一级；已在根菜单则取消并收起。 */
     fun cancel(nowMs: Long) {
         if (!opened) return
         if (back(nowMs)) return
@@ -315,19 +500,30 @@ class WheelManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defau
     fun visualSignature(): Int {
         var h = opened.hashCode()
         h = h * 31 + (hoveredSlotId?.hashCode() ?: 0)
+        h = h * 31 + (rootHoveredSlot?.id?.hashCode() ?: 0)
+        h = h * 31 + (outerHoveredSlot?.id?.hashCode() ?: 0)
+        h = h * 31 + (submenuParentId?.hashCode() ?: 0)
+        h = h * 31 + outerLatched.hashCode()
+        if (pointerPresent) {
+            h = h * 31 + (pointerNormX * 2000f).toInt()
+            h = h * 31 + (pointerNormY * 2000f).toInt()
+        }
         h = h * 31 + theme.colors.id.hashCode()
         h = h * 31 + (registry.externalPluginId()?.hashCode() ?: 0)
         h = h * 31 + wheelVisible.hashCode()
-        for (part in submenuPath()) {
-            h = h * 31 + part.hashCode()
-        }
-        for (slot in currentSlots()) {
+        for (slot in rootSlots()) {
             h = h * 31 + slot.id.hashCode()
             h = h * 31 + slot.title.hashCode()
             h = h * 31 + slot.enabled.hashCode()
             h = h * 31 + WheelGeometry.angleDeg(slot).toInt()
             h = h * 31 + (slot.iconId?.hashCode() ?: 0)
             h = h * 31 + slot.children.size
+        }
+        for ((index, slot) in outerSlots()) {
+            h = h * 31 + index
+            h = h * 31 + slot.id.hashCode()
+            h = h * 31 + slot.title.hashCode()
+            h = h * 31 + slot.enabled.hashCode()
         }
         return h
     }
