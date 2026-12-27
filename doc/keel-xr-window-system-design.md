@@ -61,8 +61,8 @@ data class WindowDeclaration(
     val frame: WindowFrame = WindowFrame.BASELINE,              // BASELINE / NONE / CUSTOM
     val aspect: WindowAspect = WindowAspect.LANDSCAPE_16_9,      // 默认 16:9；可选 PORTRAIT_9_16 / FREE
     val logicalSizePx: WindowSize = WindowSize(1280, 720),      // dp 逻辑尺寸；默认 16:9（9:16 用 720×1280）
-    val dpi: Float = 1.0f,                                      // 逻辑→纹理/物理缩放，见 6.2
-    val widthMetersAtDpi1: Float = 0.9f,                        // dpi=1 时的物理宽度
+    val dpi: Float = 1.25f,                                     // 逻辑→纹理缩放（界面密度），见 6.2
+    val widthMetersAtDpi1: Float = 1.125f,                      // 卡片物理宽度（米）；DPI 不缩放物理尺寸
     val lod: WindowLodConfig = WindowLodConfig(),               // 自动分辨率分档，见 6.3
     val placement: WindowPlacementMode = WindowPlacementMode.WORLD,
     val follow: FollowSettings = FollowSettings(),
@@ -196,16 +196,16 @@ ReadOnly（清空激活窗口，收起键盘/IME）
 
 ### 6.2 纵向 DPI 滑条
 - 位于卡片右侧外部 30dp 列（缩放按钮上方），竖向轨道 + 圆形滑块 + 数值标签；滑动方向：上增下减；默认低透明度（约 0.34），悬浮/拖拽时亮起约 2.6 秒，拖拽时显示数值气泡；只读态或锁定位置后不可见；
-- 取值范围 `0.5 ~ 2.0`（建议步进 0.05，拖动时显示数值 tooltip）；默认 1.0；
-- DPI 语义（建议）：`逻辑尺寸 dp` 不变；`基础纹理像素 = round(dp * dpi)`；`物理宽度 = widthMetersAtDpi1 * dpi`；内容布局仍按 dp 计算，因此调 DPI 等价于**整体缩放物理尺寸与栅格密度**；跨过阈值时重建纹理并重排；
+- 取值范围 `0.5 ~ 2.0`（建议步进 0.05，拖动时显示数值 tooltip）；默认 1.25；
+- DPI 语义（Android 最小宽度式）：**卡片物理宽度 `widthMetersAtDpi1` 不随 DPI 改变**；DPI 只改变界面密度与栅格分辨率，`逻辑尺寸 dp = 物理宽度 × dpPerMeter / dpi`，DPI 升高则逻辑 dp 变小、界面元素相对变大；`基础纹理像素 = round(dp × dpi)`；跨过阈值时重建纹理并重排；
 - 拖动中限频（≤30Hz）重绘与事件通知，释放时提交最终值；锁定后禁用（显示禁用态）；
-- DPI 是人工缩放/密度设置，与自动分辨率分档（6.3，LOD）解耦：最终纹理 = 基础纹理 × LOD 档位倍率。
+- DPI 是人工缩放/密度设置，与自动分辨率分档（6.3，LOD）解耦：最终渲染倍率 = `dpi × LOD 档位倍率 × 基础渲染增益(2.0) × 分辨率倍率(0.5~2.0，设置面板可调)`。
 
 ### 6.3 自动分辨率分档（Window LOD）
 
 目标：仿 LOD 思路，窗口**靠近时自动换高清档、离远时自动降档**，看不清就靠近，同时避免多个窗口常驻高分辨率纹理占用 GPU/显存与重绘带宽。
 
-**度量公式（张角模型）**：设窗口物理宽度 `W = widthMetersAtDpi1 × dpi`（米），窗口中心到眼睛距离 `d`（米）：
+**度量公式（张角模型）**：设窗口物理宽度 `W = widthMetersAtDpi1`（米，DPI 不缩放物理尺寸），窗口中心到眼睛距离 `d`（米）：
 
 - 屏幕张角（度）：`θ = 2 · atan(W / (2d)) · 180 / π`
 - 无 LOD 基础栅格宽：`W_base = logicalWidthPx · dpi`
