@@ -51,6 +51,10 @@ extern "C" {
 #define KEEL_XR_UI_EVENT_GIZMO_MODIFIER 15
 /* Esc 键（设置对话框关闭；mock /key {"type":"esc"} 注入） */
 #define KEEL_XR_UI_EVENT_KEY_ESC 16
+/* 圆柱面拖拽位姿（移动窗口捕获期间由引擎直接求解并应用；x=方位角(度)，y=半径(米)，wheel=高度(米)） */
+#define KEEL_XR_UI_EVENT_DRAG_POSE 17
+/* 临时诊断：拖拽期间携带摇杆原始读数（key 存格式化调试文本） */
+#define KEEL_XR_UI_EVENT_STICK_DEBUG 18
 
 typedef struct keel_xr_window_config {
     uint32_t abi_version;
@@ -180,7 +184,15 @@ KEEL_XR_UI_API int32_t keel_xr_window_set_rotation(const char* key, float yaw_de
  * 拖动期间用控制器射线与冻结平面求交生成稳定的归一化指针坐标（可越出 0..1），
  * 避免窗口移动/缩放后 SteamVR 相对坐标反馈发散；active=0 结束捕获。
  */
+#define KEEL_XR_UI_CAPTURE_MODE_PLANE 0
+#define KEEL_XR_UI_CAPTURE_MODE_CYLINDER 1
 KEEL_XR_UI_API int32_t keel_xr_window_set_pointer_capture(const char* key, int32_t active);
+/*
+ * 带模式的指针捕获：mode=CYLINDER 用于移动窗口——以当前头显为圆柱轴心、窗口半径为圆柱半径，
+ * 控制器射线与圆柱面求交直接驱动极坐标位姿（面向用户、支持右摇杆调半径），
+ * 期间经 KEEL_XR_UI_EVENT_DRAG_POSE 回传最新方位角/半径/高度；PLANE 与旧接口等价。
+ */
+KEEL_XR_UI_API int32_t keel_xr_window_set_pointer_capture_ex(const char* key, int32_t active, int32_t mode);
 
 #ifdef __cplusplus
 }

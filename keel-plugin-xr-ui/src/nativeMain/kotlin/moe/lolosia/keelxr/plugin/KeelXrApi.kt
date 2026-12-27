@@ -67,6 +67,8 @@ class KeelXrApi private constructor(private val module: HMODULE) {
         GetProcAddress(module, "keel_xr_window_set_rotation")?.reinterpret()
     private val windowSetPointerCaptureFn: CPointer<CFunction<(CPointer<ByteVar>?, Int) -> Int>>? =
         GetProcAddress(module, "keel_xr_window_set_pointer_capture")?.reinterpret()
+    private val windowSetPointerCaptureExFn: CPointer<CFunction<(CPointer<ByteVar>?, Int, Int) -> Int>>? =
+        GetProcAddress(module, "keel_xr_window_set_pointer_capture_ex")?.reinterpret()
     private val scene3dRegisterFn: CPointer<CFunction<(CPointer<keel_xr_scene3d_config>?) -> Int>>? =
         GetProcAddress(module, "keel_xr_scene3d_register")?.reinterpret()
     private val scene3dUnregisterFn: CPointer<CFunction<(CPointer<ByteVar>?) -> Int>>? =
@@ -143,9 +145,12 @@ class KeelXrApi private constructor(private val module: HMODULE) {
         windowSetLodFn?.invoke(keyPtr, scale) ?: -1
     }
 
-    /** 边框拖拽期间冻结面板并改由控制器射线供坐标（避免窗口位移/缩放后的指针反馈发散）。 */
-    fun windowSetPointerCapture(key: String, active: Boolean): Int = withCString(key) { keyPtr ->
-        windowSetPointerCaptureFn?.invoke(keyPtr, if (active) 1 else 0) ?: -1
+    /** 边框拖拽指针捕获；mode 0=冻结平面坐标（缩放/DPI），1=圆柱面移动（引擎直接求解位姿）。 */
+    fun windowSetPointerCapture(key: String, active: Boolean, mode: Int = 0): Int = withCString(key) { keyPtr ->
+        val flag = if (active) 1 else 0
+        windowSetPointerCaptureExFn?.invoke(keyPtr, flag, mode)
+            ?: windowSetPointerCaptureFn?.invoke(keyPtr, flag)
+            ?: -1
     }
 
     fun windowSetPolarPose(key: String, azimuthDeg: Float, radiusMeters: Float, heightMeters: Float): Int =

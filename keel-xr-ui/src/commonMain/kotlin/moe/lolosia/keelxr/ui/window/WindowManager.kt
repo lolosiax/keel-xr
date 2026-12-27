@@ -962,6 +962,24 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
 
     // ---- 拖拽 ----
 
+    /** 引擎圆柱面移动拖拽求解出的极坐标位姿回灌；直接更新状态，不回声下发（引擎已直接应用）。 */
+    fun applyDragPose(key: String, azimuthDeg: Float, radiusMeters: Float, heightMeters: Float): Boolean {
+        val entry = window(key) ?: return false
+        if (entry.drag !is WindowDrag.Move) return false
+        entry.pose = entry.pose.copy(
+            azimuthDeg = azimuthDeg,
+            radiusMeters = radiusMeters.coerceIn(
+                WindowChromeMetrics.minRadiusMeters,
+                WindowChromeMetrics.maxRadiusMeters,
+            ),
+            heightMeters = heightMeters.coerceIn(
+                WindowChromeMetrics.minHeightMeters,
+                WindowChromeMetrics.maxHeightMeters,
+            ),
+        )
+        return true
+    }
+
     /** 指针捕获建立时把拖拽基准对齐到捕获坐标，避免 SteamVR 与原生射线夹角的微小偏差造成首帧跳动。 */
     fun rebaseDrag(key: String, normX: Float, normY: Float) {
         val entry = window(key) ?: return

@@ -19,7 +19,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import keelxrui.KEEL_XR_UI_ABI_VERSION
+import keelxrui.KEEL_XR_UI_CAPTURE_MODE_CYLINDER
 import keelxrui.KEEL_XR_UI_EVENT_GIZMO_MODIFIER
+import keelxrui.KEEL_XR_UI_EVENT_DRAG_POSE
+import keelxrui.KEEL_XR_UI_EVENT_STICK_DEBUG
 import keelxrui.KEEL_XR_UI_EVENT_KEY_BACKSPACE
 import keelxrui.KEEL_XR_UI_EVENT_KEY_CHAR
 import keelxrui.KEEL_XR_UI_EVENT_KEY_CLOSE
@@ -77,6 +80,7 @@ import moe.lolosia.keelxr.ui.window.WindowEffect
 import moe.lolosia.keelxr.ui.window.WindowEntry
 import moe.lolosia.keelxr.ui.window.WindowManager
 import moe.lolosia.keelxr.ui.window.WindowPersistedState
+import moe.lolosia.keelxr.ui.window.WindowDrag
 import moe.lolosia.keelxr.ui.window.WindowPointerAction
 import moe.lolosia.keelxr.ui.window.WindowPose
 import moe.lolosia.keelxr.ui.window.WindowStatePersistence
@@ -624,6 +628,9 @@ class KeelXrUiPlugin : Plugin {
         var lastVisualSignature = -1
         var lastOperate = false
         var capturedKey: String? = null
+        var capturedDrag: WindowDrag? = null
+        var capturedMode = 0
+        var dragPoseCount = 0
         var captureRebasePending = false
         var capturedMoveCount = 0
         var nativeCaptureMoveCount = 0
@@ -750,6 +757,16 @@ class KeelXrUiPlugin : Plugin {
                                     }
                                 }
                             }
+                            KEEL_XR_UI_EVENT_STICK_DEBUG -> {
+                                Log.info("摇杆调试：$key")
+                            }
+                            KEEL_XR_UI_EVENT_DRAG_POSE -> {
+                                if (wKey != null &&
+                                    windowManager.applyDragPose(wKey, event.x, event.y, event.wheel)
+                                ) {
+                                    dragPoseCount += 1
+                                }
+                            }
                             KEEL_XR_UI_EVENT_WHEEL -> {
                                 if (wKey != null && wKey == pointerKey && windowManager.canRouteContent(wKey)) {
                                     forwardPointerWheel(windowManager, wKey, pointerNx, pointerNy, event.wheel)
@@ -817,33 +834,41 @@ class KeelXrUiPlugin : Plugin {
                     }
                 }
                 val tickNow = now()
-                // 拖拽指针捕获：开始拖拽即冻结面板改由控制器射线供坐标；结束/取消即释放
-                val dragKey = windowManager.windows().firstOrNull { it.drag != null }?.key
-                if (dragKey != capturedKey) {
+                // 拖拽指针捕获：移动由引擎圆柱面求解并直接更新位姿；缩放/DPI 走冻结平面坐标
+                val dragEntry = windowManager.windows().firstOrNull { it.drag != null }
+                val dragKey = dragEntry?.key
+                val drag = dragEntry?.drag
+                val dragMode = if (drag is WindowDrag.Move) KEEL_XR_UI_CAPTURE_MODE_CYLINDER else 0
+                if (dragKey != capturedKey || (drag != null && drag !== capturedDrag)) {
                     capturedKey?.let {
-                        api.windowSetPointerCapture(it, false)
+                        api.windowSetPointerCapture(it, false, capturedMode)
                         Log.info(
-                            "拖拽指针捕获已释放：$it（捕获移动=$capturedMoveCount 其中原生=$nativeCaptureMoveCount " +
-                                "未捕获=$fallbackMoveCount 坐标范围=$dragMinX..$dragMaxX,$dragMinY..$dragMaxY）",
+                            "拖拽指针捕获已释放：$it（mode=$capturedMode 捕获移动=$capturedMoveCount " +
+                                "其中原生=$nativeCaptureMoveCount 未捕获=$fallbackMoveCount 位姿更新=$dragPoseCount " +
+                                "坐标范围=$dragMinX..$dragMaxX,$dragMinY..$dragMaxY）",
                         )
                         capturedMoveCount = 0
                         nativeCaptureMoveCount = 0
                         fallbackMoveCount = 0
+                        dragPoseCount = 0
                     }
                     if (dragKey != null) {
-                        val rc = api.windowSetPointerCapture(dragKey, true)
+                        val rc = api.windowSetPointerCapture(dragKey, true, dragMode)
                         if (rc != 0) Log.warn("开启拖拽指针捕获失败：$rc（${api.uiLastError()}）")
-                        else Log.info("拖拽指针捕获已开启：$dragKey")
+                        else Log.info("拖拽指针捕获已开启：$dragKey（mode=$dragMode）")
                         captureRebasePending = true
                         capturedMoveCount = 0
                         nativeCaptureMoveCount = 0
                         fallbackMoveCount = 0
+                        dragPoseCount = 0
                         dragMinX = 1e9f
                         dragMaxX = -1e9f
                         dragMinY = 1e9f
                         dragMaxY = -1e9f
                     }
                     capturedKey = dragKey
+                    capturedMode = dragMode
+                    capturedDrag = if (dragKey != null) drag else null
                 }
                 drainHostCommands(api, windowManager, wheel, stereo, tickNow)
                 handleWheelEvents(api, wheel, windowManager, tickNow)
