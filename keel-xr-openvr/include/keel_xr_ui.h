@@ -58,7 +58,7 @@ typedef struct keel_xr_window_config {
     uint32_t surface_height_dp; /* 整张窗口表面 dp 高（卡片 + 底部操作条） */
     uint32_t card_width_dp;     /* 云母卡片逻辑宽（dp）；用于物理宽度与 LOD 张角 */
     uint32_t card_height_dp;
-    float width_meters_at_dpi1; /* dpi=1 时卡片物理宽度（米） */
+    float width_meters_at_dpi1; /* 卡片物理宽度（米）；DPI 只改界面密度，不缩放物理尺寸 */
     float dpi;                  /* 逻辑→纹理/物理缩放，0 视为 1.0 */
     uint32_t stereo;            /* 1 = 双目 SBS 平行渲染（纹理宽为单眼两倍） */
     uint32_t world_anchor;      /* 1 = 世界固定（按极坐标）；0 = 跟随头显 */
@@ -121,6 +121,13 @@ KEEL_XR_UI_API int32_t keel_xr_ui_poll_event(keel_xr_window_event* out);
 KEEL_XR_UI_API int32_t keel_xr_ui_set_wheel_active(int32_t active, int32_t hand);
 
 /*
+ * 切入/退出操作模式：切换所有窗口 Overlay 的 SteamVR 激光鼠标交互。
+ * active != 0 时为可交互窗口启用 VROverlayInputMethod_Mouse + MakeOverlaysInteractiveIfVisible（系统激光生效）；
+ * 退出时关闭该标志并置 None，窗口回到只读冻结态。轮盘 Overlay 始终不参与系统激光。
+ */
+KEEL_XR_UI_API int32_t keel_xr_ui_set_operate(int32_t active);
+
+/*
  * 系统级 3D Surface（设计文档 §6.6.1）：独立 billboard Overlay，默认默认关闭（AUTO）：
  * 只有注册了 Scene3dSurface（坐标轴开启/插件声明 3D 物体）才创建 Overlay 与渲染。
  * 坐标轴 Gizmo 是系统内置实例；后续 D3D 物体共用同一生命周期与接口。
@@ -167,6 +174,13 @@ KEEL_XR_UI_API int32_t keel_xr_scene3d_set_mode(int32_t mode);
 /* 窗口局部旋转偏移（度，坐标轴 Gizmo 拖拽旋转环后提交；作用于朝向用户的基础姿态之上）。 */
 KEEL_XR_UI_API int32_t keel_xr_window_set_rotation(const char* key, float yaw_deg, float pitch_deg,
                                                    float roll_deg);
+
+/*
+ * 边框拖拽（移动/缩放/DPI）指针捕获：active=1 时冻结该窗口当前面板位姿与尺寸，
+ * 拖动期间用控制器射线与冻结平面求交生成稳定的归一化指针坐标（可越出 0..1），
+ * 避免窗口移动/缩放后 SteamVR 相对坐标反馈发散；active=0 结束捕获。
+ */
+KEEL_XR_UI_API int32_t keel_xr_window_set_pointer_capture(const char* key, int32_t active);
 
 #ifdef __cplusplus
 }

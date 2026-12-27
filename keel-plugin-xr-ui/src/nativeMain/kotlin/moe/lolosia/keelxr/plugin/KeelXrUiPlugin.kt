@@ -340,7 +340,7 @@ class KeelXrUiPlugin : Plugin {
         applyEffects(loaded, windowManager, wheelManager)
         logEvents(windowManager, windowManager.window(MAIN_KEY))
         wheelManager.drainEvents()
-        val operate = envFlag("KEEL_XR_OPERATE", default = true)
+        val operate = envFlag("KEEL_XR_OPERATE", default = false)
         windowManager.setOperateMode(operate, 0L)
         if (operate && windowManager.activeKey == null) {
             windowManager.setActiveWindow(MAIN_KEY, 0L)
@@ -413,33 +413,36 @@ class KeelXrUiPlugin : Plugin {
         val azimuthDeg = (atan2(anchorLateral.toDouble(), anchorDistance.toDouble()) * 180.0 / PI).toFloat()
         val mainPose = WindowPose(azimuthDeg = azimuthDeg, radiusMeters = radius, heightMeters = anchorHeight)
 
-        val mainDeclaration = WindowDeclaration(
-            key = MAIN_KEY,
-            title = "窗口与材质示例",
-            aspect = WindowAspect.LANDSCAPE_16_9,
-            logicalSizePx = WindowSize.Landscape16x9,
-            widthMetersAtDpi1 = envFloat("KEEL_XR_OVERLAY_WIDTH", 0.9f),
-            placement = placement,
-        )
-        val mainEntry = windowManager.addWindow(mainDeclaration, mainPose)
-        windows[MAIN_KEY] = PluginWindow(MAIN_KEY, UiRuntime(theme, WidgetGalleryScreen()))
-
-        if (envFlag("KEEL_XR_SECOND_WINDOW", default = true)) {
-            val notesDeclaration = WindowDeclaration(
-                key = NOTES_KEY,
-                title = "通知",
-                aspect = WindowAspect.PORTRAIT_9_16,
-                logicalSizePx = WindowSize.Portrait9x16,
-                widthMetersAtDpi1 = 0.55f,
+        // 宿主演示窗口默认不创建，避免业务插件启动时出现无关悬浮窗；演示/联调设置 KEEL_XR_DEMO_WINDOWS=1。
+        if (envFlag("KEEL_XR_DEMO_WINDOWS", default = false)) {
+            val mainDeclaration = WindowDeclaration(
+                key = MAIN_KEY,
+                title = "窗口与材质示例",
+                aspect = WindowAspect.LANDSCAPE_16_9,
+                logicalSizePx = WindowSize.Landscape16x9,
+                widthMetersAtDpi1 = envFloat("KEEL_XR_OVERLAY_WIDTH", 1.125f),
                 placement = placement,
             )
-            val notesPose = WindowPose(
-                azimuthDeg = azimuthDeg - 24f,
-                radiusMeters = (radius + 0.15f).coerceAtLeast(0.8f),
-                heightMeters = anchorHeight,
-            )
-            windowManager.addWindow(notesDeclaration, notesPose)
-            windows[NOTES_KEY] = PluginWindow(NOTES_KEY, UiRuntime(theme, NotificationScreen()))
+            val mainEntry = windowManager.addWindow(mainDeclaration, mainPose)
+            windows[MAIN_KEY] = PluginWindow(MAIN_KEY, UiRuntime(theme, WidgetGalleryScreen()))
+
+            if (envFlag("KEEL_XR_SECOND_WINDOW", default = true)) {
+                val notesDeclaration = WindowDeclaration(
+                    key = NOTES_KEY,
+                    title = "通知",
+                    aspect = WindowAspect.PORTRAIT_9_16,
+                    logicalSizePx = WindowSize.Portrait9x16,
+                    widthMetersAtDpi1 = 0.6875f,
+                    placement = placement,
+                )
+                val notesPose = WindowPose(
+                    azimuthDeg = azimuthDeg - 24f,
+                    radiusMeters = (radius + 0.15f).coerceAtLeast(0.8f),
+                    heightMeters = anchorHeight,
+                )
+                windowManager.addWindow(notesDeclaration, notesPose)
+                windows[NOTES_KEY] = PluginWindow(NOTES_KEY, UiRuntime(theme, NotificationScreen()))
+            }
         }
         // 注册到原生多窗口宿主（每个窗口独立 Overlay 贴图 + 位姿）
         val stereo = envFlag("KEEL_XR_STEREO", default = false)
@@ -527,7 +530,7 @@ class KeelXrUiPlugin : Plugin {
         config.dpi = 1f
         config.stereo = if (stereo) 1u else 0u
         config.world_anchor = 0u
-        config.anchor_distance_meters = WheelDefaults.WHEEL_WIDTH_METERS
+        config.anchor_distance_meters = WheelDefaults.WHEEL_FORWARD_METERS
         config.anchor_lateral_meters = 0f
         config.anchor_height_meters = 1.15f
         config.auto_show = 1u
@@ -545,7 +548,7 @@ class KeelXrUiPlugin : Plugin {
         config.surface_height_dp = layout.surfaceHeight.toUInt()
         config.card_width_dp = layout.cardWidth.toUInt()
         config.card_height_dp = layout.cardHeight.toUInt()
-        config.width_meters_at_dpi1 = entry.declaration.widthMetersAtDpi1
+        config.width_meters_at_dpi1 = entry.widthMetersAtDpi1
         config.dpi = entry.dpi
         config.stereo = if (stereo) 1u else 0u
         val follow = entry.placement == WindowPlacementMode.FOLLOW_HEAD
@@ -619,6 +622,16 @@ class KeelXrUiPlugin : Plugin {
         var lastLodPollMs = -1000L
         var chromeEpoch = 0
         var lastVisualSignature = -1
+        var lastOperate = false
+        var capturedKey: String? = null
+        var captureRebasePending = false
+        var capturedMoveCount = 0
+        var nativeCaptureMoveCount = 0
+        var fallbackMoveCount = 0
+        var dragMinX = 1e9f
+        var dragMaxX = -1e9f
+        var dragMinY = 1e9f
+        var dragMaxY = -1e9f
         var pointerKey: String? = null
         var pointerNx = -1f
         var pointerNy = -1f
@@ -651,15 +664,41 @@ class KeelXrUiPlugin : Plugin {
                                 } else if (wKey == WheelDefaults.WHEEL_OVERLAY_KEY) {
                                     wheel.onPointerMove(event.x, event.y, nowMs)
                                 } else {
+                                    val capturedDrag = wKey != null && wKey == capturedKey &&
+                                        windowManager.window(wKey)?.drag != null
                                     if (wKey != pointerKey) {
-                                        if (pointerKey != null) windowManager.onPointerMove(null, -1f, -1f, nowMs)
+                                        if (pointerKey != null && !capturedDrag) {
+                                            windowManager.onPointerMove(null, -1f, -1f, nowMs)
+                                        }
                                         pointerKey = wKey
                                     }
                                     pointerNx = event.x
                                     pointerNy = event.y
-                                    val action = windowManager.onPointerMove(wKey, event.x, event.y, nowMs)
-                                    if (wKey != null && action == WindowPointerAction.CONTENT) {
-                                        forwardPointerMove(windowManager, wKey, event.x, event.y)
+                                    if (capturedDrag && wKey != null) {
+                                        capturedMoveCount += 1
+                                        if (event.wheel > 7000f) {
+                                            nativeCaptureMoveCount += 1
+                                            if (event.x < dragMinX) dragMinX = event.x
+                                            if (event.x > dragMaxX) dragMaxX = event.x
+                                            if (event.y < dragMinY) dragMinY = event.y
+                                            if (event.y > dragMaxY) dragMaxY = event.y
+                                            if (captureRebasePending) {
+                                                captureRebasePending = false
+                                                windowManager.rebaseDrag(wKey, event.x, event.y)
+                                            }
+                                            windowManager.onDragPointerMove(wKey, event.x, event.y, nowMs)
+                                        } else {
+                                            // 捕获激活前残留的 SteamVR 鼠标移动直接忽略，等待原生捕获坐标作为基准
+                                            fallbackMoveCount += 1
+                                        }
+                                    } else {
+                                        if (capturedKey != null && windowManager.window(capturedKey)?.drag != null) {
+                                            fallbackMoveCount += 1
+                                        }
+                                        val action = windowManager.onPointerMove(wKey, event.x, event.y, nowMs)
+                                        if (wKey != null && action == WindowPointerAction.CONTENT) {
+                                            forwardPointerMove(windowManager, wKey, event.x, event.y)
+                                        }
                                     }
                                 }
                             }
@@ -758,10 +797,7 @@ class KeelXrUiPlugin : Plugin {
                                     2 -> false
                                     else -> !windowManager.operateMode
                                 }
-                                windowManager.setOperateMode(next, nowMs)
-                                if (next && windowManager.activeKey == null) {
-                                    windowManager.setActiveWindow(MAIN_KEY, nowMs)
-                                }
+                                trySetOperateMode(windowManager, next, nowMs)
                             }
                             KEEL_XR_UI_EVENT_WHEEL_KEY -> {
                                 wheel.onWheelKey(event.codepoint.toInt() == 0, nowMs, windowManager.operateMode)
@@ -781,9 +817,53 @@ class KeelXrUiPlugin : Plugin {
                     }
                 }
                 val tickNow = now()
+                // 拖拽指针捕获：开始拖拽即冻结面板改由控制器射线供坐标；结束/取消即释放
+                val dragKey = windowManager.windows().firstOrNull { it.drag != null }?.key
+                if (dragKey != capturedKey) {
+                    capturedKey?.let {
+                        api.windowSetPointerCapture(it, false)
+                        Log.info(
+                            "拖拽指针捕获已释放：$it（捕获移动=$capturedMoveCount 其中原生=$nativeCaptureMoveCount " +
+                                "未捕获=$fallbackMoveCount 坐标范围=$dragMinX..$dragMaxX,$dragMinY..$dragMaxY）",
+                        )
+                        capturedMoveCount = 0
+                        nativeCaptureMoveCount = 0
+                        fallbackMoveCount = 0
+                    }
+                    if (dragKey != null) {
+                        val rc = api.windowSetPointerCapture(dragKey, true)
+                        if (rc != 0) Log.warn("开启拖拽指针捕获失败：$rc（${api.uiLastError()}）")
+                        else Log.info("拖拽指针捕获已开启：$dragKey")
+                        captureRebasePending = true
+                        capturedMoveCount = 0
+                        nativeCaptureMoveCount = 0
+                        fallbackMoveCount = 0
+                        dragMinX = 1e9f
+                        dragMaxX = -1e9f
+                        dragMinY = 1e9f
+                        dragMaxY = -1e9f
+                    }
+                    capturedKey = dragKey
+                }
                 drainHostCommands(api, windowManager, wheel, stereo, tickNow)
                 handleWheelEvents(api, wheel, windowManager, tickNow)
                 windowManager.tick(tickNow)
+                // 没有任何可见窗口时不允许停留在操作模式
+                if (windowManager.operateMode && !windowManager.hasVisibleWindow()) {
+                    windowManager.setOperateMode(false, tickNow)
+                    Log.info("没有可见窗口，自动退出操作模式")
+                }
+                // 操作模式切换原生 Overlay 激光交互：进入才启用系统激光，退出恢复 None 冻结
+                val operateNow = windowManager.operateMode
+                if (operateNow != lastOperate) {
+                    lastOperate = operateNow
+                    val rc = api.uiSetOperate(operateNow)
+                    if (rc != 0) Log.warn("切换操作模式激光交互失败：$rc（${api.uiLastError()}）")
+                    Log.info(
+                        if (operateNow) "进入操作模式：已启用 SteamVR 激光鼠标交互"
+                        else "退出操作模式：已关闭 SteamVR 激光鼠标交互",
+                    )
+                }
 
                 // LOD：≤10Hz 读取引擎测量的张角，由 WindowLodEvaluator 做迟滞/驻留判定
                 if (tickNow - lastLodPollMs >= 100L) {
@@ -866,6 +946,7 @@ class KeelXrUiPlugin : Plugin {
                         gizmo = ctrl
                         gizmoWindowKey = axesEntry.key
                         gizmoOverlayKey = GizmoMetrics.overlayKey(axesEntry.key)
+                        Log.info("坐标轴已开启（${axesEntry.key}）")
                     }
                     // 拖拽产生的位姿/旋转变化实时提交给 WindowManager（松手后事件已按 Position/RotationChanged 记录）
                     val currentPose = ctrl.pose
@@ -888,7 +969,9 @@ class KeelXrUiPlugin : Plugin {
                             val rc = api.scene3dSubmit(overlayKey, bytes, gizmoRevision)
                             if (rc != 0) Log.warn("提交坐标轴帧失败：$rc（${api.uiLastError()}）")
                             if (!gizmoShown) {
-                                api.scene3dSetVisible(overlayKey, true)
+                                val showRc = api.scene3dSetVisible(overlayKey, true)
+                                if (showRc != 0) Log.warn("显示坐标轴失败：$showRc（${api.uiLastError()}）")
+                                Log.info("坐标轴显示请求已发送 key=$overlayKey bytes=${bytes.size} rev=$gizmoRevision")
                                 gizmoShown = true
                             }
                         }
@@ -1049,6 +1132,7 @@ class KeelXrUiPlugin : Plugin {
                             )
                             lastExternalOwners[decl.key] = owner
                             Log.info("外部窗口已注册 key=${decl.key} owner=$owner")
+                            enterOperateForWindow(windowManager, decl.key, nowMs)
                             cmd.reply.complete("")
                         }
                     }
@@ -1079,10 +1163,13 @@ class KeelXrUiPlugin : Plugin {
                     }
                 }
                 is HostCommand.SetWindowVisible -> {
-                    if (windowManager.window(cmd.key) == null) {
+                    val entry = windowManager.window(cmd.key)
+                    if (entry == null) {
                         cmd.reply.complete("未找到窗口：${cmd.key}")
                     } else {
+                        val wasVisible = entry.visible
                         windowManager.setVisible(cmd.key, cmd.visible)
+                        if (cmd.visible && !wasVisible) enterOperateForWindow(windowManager, cmd.key, nowMs)
                         cmd.reply.complete("")
                     }
                 }
@@ -1343,6 +1430,7 @@ class KeelXrUiPlugin : Plugin {
         curvedSurface = curvedSurface,
         curveRadius = curveRadius,
         lodOverride = lodOverride,
+        resolutionScale = resolutionScale,
         closed = closed,
     )
 
@@ -1364,6 +1452,7 @@ class KeelXrUiPlugin : Plugin {
         curvedSurface = curvedSurface,
         curveRadius = curveRadius,
         lodOverride = lodOverride,
+        resolutionScale = resolutionScale,
         closed = closed,
     )
 
@@ -1419,8 +1508,7 @@ class KeelXrUiPlugin : Plugin {
                 is WheelEvent.DeclarationUpdated -> Log.info("轮盘声明更新（${event.pluginId}）")
                 is WheelEvent.OperateToggle -> {
                     Log.info("轮盘操作模式切换请求 enter=${event.enter}（${event.pluginId}）")
-                    windowManager.setOperateMode(event.enter, nowMs)
-                    if (event.enter && windowManager.activeKey == null) windowManager.setActiveWindow(MAIN_KEY, nowMs)
+                    trySetOperateMode(windowManager, event.enter, nowMs)
                 }
                 is WheelEvent.SlotSelected -> {
                     Log.info(
@@ -1428,17 +1516,42 @@ class KeelXrUiPlugin : Plugin {
                     )
                     when {
                         event.action == WheelDefaults.OPERATE_ACTION && event.slotId == WheelDefaults.OPERATE_SLOT_ID -> {
-                            val next = !windowManager.operateMode
-                            windowManager.setOperateMode(next, nowMs)
-                            if (next && windowManager.activeKey == null) {
-                                windowManager.setActiveWindow(MAIN_KEY, nowMs)
-                            }
+                            trySetOperateMode(windowManager, !windowManager.operateMode, nowMs)
                         }
                         event.action.startsWith("demo.") -> Log.info("演示轮盘行为：${event.action}")
                     }
                 }
             }
         }
+    }
+
+    /** 进入操作模式且尚无激活窗口时，选第一个可见窗口作为激活；无可见窗口时回退演示主窗口。 */
+    private fun activateFirstVisibleWindow(windowManager: WindowManager, nowMs: Long) {
+        if (windowManager.activeKey != null) return
+        val target = windowManager.windows().firstOrNull { it.visible }?.key ?: MAIN_KEY
+        windowManager.setActiveWindow(target, nowMs)
+    }
+
+    /** 没有任何可见窗口时禁止进入操作模式；进入时自动激活可见窗口。 */
+    private fun trySetOperateMode(windowManager: WindowManager, enabled: Boolean, nowMs: Long): Boolean {
+        if (enabled && !windowManager.hasVisibleWindow()) {
+            Log.info("没有可见窗口，忽略进入操作模式")
+            return false
+        }
+        windowManager.setOperateMode(enabled, nowMs)
+        if (enabled) activateFirstVisibleWindow(windowManager, nowMs)
+        return true
+    }
+
+    /** 新窗口弹出（注册或由隐藏变可见）后自动进入操作模式并激活该窗口。 */
+    private fun enterOperateForWindow(windowManager: WindowManager, key: String, nowMs: Long) {
+        val entry = windowManager.window(key) ?: return
+        if (!entry.visible) return
+        if (!windowManager.operateMode) {
+            windowManager.setOperateMode(true, nowMs)
+            Log.info("新窗口弹出，自动进入操作模式：$key")
+        }
+        windowManager.setActiveWindow(key, nowMs)
     }
 
     private fun logEvents(windowManager: WindowManager, fallbackEntry: WindowEntry?) {

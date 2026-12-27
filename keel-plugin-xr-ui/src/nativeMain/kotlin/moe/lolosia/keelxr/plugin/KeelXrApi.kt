@@ -61,8 +61,12 @@ class KeelXrApi private constructor(private val module: HMODULE) {
         GetProcAddress(module, "keel_xr_window_save_frame_bmp")?.reinterpret()
     private val uiSetWheelActiveFn: CPointer<CFunction<(Int, Int) -> Int>>? =
         GetProcAddress(module, "keel_xr_ui_set_wheel_active")?.reinterpret()
+    private val uiSetOperateFn: CPointer<CFunction<(Int) -> Int>>? =
+        GetProcAddress(module, "keel_xr_ui_set_operate")?.reinterpret()
     private val windowSetRotationFn: CPointer<CFunction<(CPointer<ByteVar>?, Float, Float, Float) -> Int>>? =
         GetProcAddress(module, "keel_xr_window_set_rotation")?.reinterpret()
+    private val windowSetPointerCaptureFn: CPointer<CFunction<(CPointer<ByteVar>?, Int) -> Int>>? =
+        GetProcAddress(module, "keel_xr_window_set_pointer_capture")?.reinterpret()
     private val scene3dRegisterFn: CPointer<CFunction<(CPointer<keel_xr_scene3d_config>?) -> Int>>? =
         GetProcAddress(module, "keel_xr_scene3d_register")?.reinterpret()
     private val scene3dUnregisterFn: CPointer<CFunction<(CPointer<ByteVar>?) -> Int>>? =
@@ -86,8 +90,9 @@ class KeelXrApi private constructor(private val module: HMODULE) {
             windowRegisterFn == null || windowUnregisterFn == null || windowSubmitFn == null ||
             windowSetGeometryFn == null || windowSetLodFn == null || windowSetPolarPoseFn == null ||
             windowSetPlacementFn == null || windowSetVisibleFn == null || windowShowKeyboardFn == null ||
-            windowMeasureFn == null || windowSaveFrameFn == null || uiSetWheelActiveFn == null ||
-            windowSetRotationFn == null || scene3dRegisterFn == null || scene3dUnregisterFn == null ||
+            windowMeasureFn == null || windowSaveFrameFn == null || uiSetWheelActiveFn == null || uiSetOperateFn == null ||
+            windowSetRotationFn == null || windowSetPointerCaptureFn == null ||
+            scene3dRegisterFn == null || scene3dUnregisterFn == null ||
             scene3dSubmitFn == null || scene3dSetAnchorFn == null || scene3dSetVisibleFn == null ||
             scene3dSetModeFn == null
 
@@ -138,6 +143,11 @@ class KeelXrApi private constructor(private val module: HMODULE) {
         windowSetLodFn?.invoke(keyPtr, scale) ?: -1
     }
 
+    /** 边框拖拽期间冻结面板并改由控制器射线供坐标（避免窗口位移/缩放后的指针反馈发散）。 */
+    fun windowSetPointerCapture(key: String, active: Boolean): Int = withCString(key) { keyPtr ->
+        windowSetPointerCaptureFn?.invoke(keyPtr, if (active) 1 else 0) ?: -1
+    }
+
     fun windowSetPolarPose(key: String, azimuthDeg: Float, radiusMeters: Float, heightMeters: Float): Int =
         withCString(key) { keyPtr ->
             windowSetPolarPoseFn?.invoke(keyPtr, azimuthDeg, radiusMeters, heightMeters) ?: -1
@@ -180,6 +190,10 @@ class KeelXrApi private constructor(private val module: HMODULE) {
     /** 轮盘展开/收起时按手提权对应 action set 优先级（hand: -1 双手 / 0 左 / 1 右）。 */
     fun uiSetWheelActive(active: Boolean, hand: Int = -1): Int =
         uiSetWheelActiveFn?.invoke(if (active) 1 else 0, hand) ?: -1
+
+    /** 进入/退出操作模式：切换窗口 Overlay 的 SteamVR 激光鼠标交互。 */
+    fun uiSetOperate(active: Boolean): Int =
+        uiSetOperateFn?.invoke(if (active) 1 else 0) ?: -1
 
     fun windowSetRotation(key: String, yawDeg: Float, pitchDeg: Float, rollDeg: Float): Int =
         withCString(key) { keyPtr ->
