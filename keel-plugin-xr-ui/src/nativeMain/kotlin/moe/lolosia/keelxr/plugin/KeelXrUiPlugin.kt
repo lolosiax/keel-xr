@@ -213,7 +213,7 @@ class KeelXrUiPlugin : Plugin {
     suspend fun setWheelVisible(visible: Boolean): String =
         submitHostCommand { HostCommand.SetWheelVisible(visible, it) }
 
-    /** 系统内置右扇区（进入/退出操作模式）开关；关闭后右扇区可被插件占用。 */
+    /** 系统内置左扇区（只读模式）开关；关闭后左扇区可被插件占用。 */
     @PublicApi
     suspend fun setSystemOperateSlotEnabled(enabled: Boolean): String =
         submitHostCommand { HostCommand.SetSystemOperate(enabled, it) }
@@ -453,7 +453,7 @@ class KeelXrUiPlugin : Plugin {
         for (entry in windowManager.windows()) {
             registerNativeWindow(loaded, entry, stereo)
         }
-        // 系统轮盘：系统内置右扇区（操作模式）始终可用。
+        // 系统轮盘：系统内置左扇区（只读模式）始终可用。
         // 示例槽位会占用真实扇区，生产默认不注册（避免挤掉下游插件槽位）；演示/联调时设置 KEEL_XR_DEMO_WHEEL=1。
         val wheelManager = WheelManager(theme)
         val demoWheel = envFlag("KEEL_XR_DEMO_WHEEL", default = false)
@@ -465,7 +465,7 @@ class KeelXrUiPlugin : Plugin {
                         id = "$PLUGIN_ID.mute",
                         pluginId = PLUGIN_ID,
                         title = "静音",
-                        sector = WheelSector.LEFT,
+                        sector = WheelSector.RIGHT,
                         iconId = "speaker",
                         action = "demo.toggleMute",
                     ),
@@ -628,7 +628,7 @@ class KeelXrUiPlugin : Plugin {
         var lastVisualSignature = -1
         var lastOperate = false
         var capturedKey: String? = null
-        var capturedDrag: WindowDrag? = null
+
         var capturedMode = 0
         var dragPoseCount = 0
         var captureRebasePending = false
@@ -839,7 +839,8 @@ class KeelXrUiPlugin : Plugin {
                 val dragKey = dragEntry?.key
                 val drag = dragEntry?.drag
                 val dragMode = if (drag is WindowDrag.Move) KEEL_XR_UI_CAPTURE_MODE_CYLINDER else 0
-                if (dragKey != capturedKey || (drag != null && drag !== capturedDrag)) {
+                // rebaseDrag 会替换 drag 数据对象，不能用对象身份判断是否重建捕获，否则缩放捕获每帧重开
+                if (dragKey != capturedKey) {
                     capturedKey?.let {
                         api.windowSetPointerCapture(it, false, capturedMode)
                         Log.info(
@@ -868,7 +869,6 @@ class KeelXrUiPlugin : Plugin {
                     }
                     capturedKey = dragKey
                     capturedMode = dragMode
-                    capturedDrag = if (dragKey != null) drag else null
                 }
                 drainHostCommands(api, windowManager, wheel, stereo, tickNow)
                 handleWheelEvents(api, wheel, windowManager, tickNow)
@@ -878,15 +878,15 @@ class KeelXrUiPlugin : Plugin {
                     windowManager.setOperateMode(false, tickNow)
                     Log.info("没有可见窗口，自动退出操作模式")
                 }
-                // 操作模式切换原生 Overlay 激光交互：进入才启用系统激光，退出恢复 None 冻结
+                // 交互/只读模式切换原生 Overlay 激光交互：交互态启用自建激光指针，只读态隐藏并冻结
                 val operateNow = windowManager.operateMode
                 if (operateNow != lastOperate) {
                     lastOperate = operateNow
                     val rc = api.uiSetOperate(operateNow)
-                    if (rc != 0) Log.warn("切换操作模式激光交互失败：$rc（${api.uiLastError()}）")
+                    if (rc != 0) Log.warn("切换窗口交互模式失败：$rc（${api.uiLastError()}）")
                     Log.info(
-                        if (operateNow) "进入操作模式：已启用 SteamVR 激光鼠标交互"
-                        else "退出操作模式：已关闭 SteamVR 激光鼠标交互",
+                        if (operateNow) "进入交互模式：已启用自建激光指针"
+                        else "进入只读模式：已禁用自建激光指针",
                     )
                 }
 
@@ -1130,6 +1130,7 @@ class KeelXrUiPlugin : Plugin {
                             cmd.reply.complete("外部窗口需填写 ownerPluginId（宿主自己的窗口请直接声明）")
                         windowManager.window(decl.key) != null -> cmd.reply.complete("窗口已存在：${decl.key}")
                         else -> {
+                            val hadVisibleWindow = windowManager.hasVisibleWindow()
                             val persisted = externalWindowStates[decl.key]
                             val entry = windowManager.addWindow(decl)
                             if (persisted != null) {
@@ -1157,7 +1158,7 @@ class KeelXrUiPlugin : Plugin {
                             )
                             lastExternalOwners[decl.key] = owner
                             Log.info("外部窗口已注册 key=${decl.key} owner=$owner")
-                            enterOperateForWindow(windowManager, decl.key, nowMs)
+                            enterOperateForWindow(windowManager, decl.key, nowMs, hadVisibleWindow)
                             cmd.reply.complete("")
                         }
                     }
@@ -1167,8 +1168,15 @@ class KeelXrUiPlugin : Plugin {
                     if (entry == null) {
                         cmd.reply.complete("未找到窗口：${cmd.declaration.key}")
                     } else {
-                        entry.title = cmd.declaration.title
-                        entry.capabilities = cmd.declaration.capabilities
+                        val decl = cmd.declaration
+                        entry.title = decl.title
+                        entry.capabilities = decl.capabilities
+                        entry.declaration = entry.declaration.copy(
+                            background = decl.background,
+                            frame = decl.frame,
+                            themeId = decl.themeId,
+                            backgroundOpacity = decl.backgroundOpacity,
+                        )
                         cmd.reply.complete("")
                     }
                 }
@@ -1193,8 +1201,11 @@ class KeelXrUiPlugin : Plugin {
                         cmd.reply.complete("未找到窗口：${cmd.key}")
                     } else {
                         val wasVisible = entry.visible
+                        val hadVisibleWindow = windowManager.hasVisibleWindow()
                         windowManager.setVisible(cmd.key, cmd.visible)
-                        if (cmd.visible && !wasVisible) enterOperateForWindow(windowManager, cmd.key, nowMs)
+                        if (cmd.visible && !wasVisible) {
+                            enterOperateForWindow(windowManager, cmd.key, nowMs, hadVisibleWindow)
+                        }
                         cmd.reply.complete("")
                     }
                 }
@@ -1514,7 +1525,7 @@ class KeelXrUiPlugin : Plugin {
         )
     }
 
-    /** 消费轮盘事件：记录日志；系统右扇区（window.operate.toggle）进入/退出操作模式，示例槽位打日志；外部事件经 Messenger 投递。 */
+    /** 消费轮盘事件：记录日志；系统左扇区（window.operate.toggle）切换只读/交互模式，示例槽位打日志；外部事件经 Messenger 投递。 */
     private fun handleWheelEvents(api: KeelXrApi, wheel: WheelManager, windowManager: WindowManager, nowMs: Long) {
         val ticks = wheel.takeHapticTicks()
         if (ticks > 0) {
@@ -1532,7 +1543,7 @@ class KeelXrUiPlugin : Plugin {
                 is WheelEvent.SubmenuExited -> Log.info("轮盘返回子菜单 path=${event.path.joinToString("/").ifEmpty { "根" }}")
                 is WheelEvent.DeclarationUpdated -> Log.info("轮盘声明更新（${event.pluginId}）")
                 is WheelEvent.OperateToggle -> {
-                    Log.info("轮盘操作模式切换请求 enter=${event.enter}（${event.pluginId}）")
+                    Log.info("轮盘只读/交互切换请求 enter=${event.enter}（${event.pluginId}）")
                     trySetOperateMode(windowManager, event.enter, nowMs)
                 }
                 is WheelEvent.SlotSelected -> {
@@ -1557,10 +1568,10 @@ class KeelXrUiPlugin : Plugin {
         windowManager.setActiveWindow(target, nowMs)
     }
 
-    /** 没有任何可见窗口时禁止进入操作模式；进入时自动激活可见窗口。 */
+    /** 没有任何可见窗口时禁止进入交互模式；进入时自动激活可见窗口。 */
     private fun trySetOperateMode(windowManager: WindowManager, enabled: Boolean, nowMs: Long): Boolean {
         if (enabled && !windowManager.hasVisibleWindow()) {
-            Log.info("没有可见窗口，忽略进入操作模式")
+            Log.info("没有可见窗口，忽略进入交互模式")
             return false
         }
         windowManager.setOperateMode(enabled, nowMs)
@@ -1568,13 +1579,22 @@ class KeelXrUiPlugin : Plugin {
         return true
     }
 
-    /** 新窗口弹出（注册或由隐藏变可见）后自动进入操作模式并激活该窗口。 */
-    private fun enterOperateForWindow(windowManager: WindowManager, key: String, nowMs: Long) {
+    /**
+     * 新窗口弹出（注册或由隐藏变可见）：此前没有任何可见窗口时自动进入交互态并激活该窗口；
+     * 用户已通过轮盘切到只读模式时保持只读，不因新窗口出现自动退出只读。
+     */
+    private fun enterOperateForWindow(
+        windowManager: WindowManager,
+        key: String,
+        nowMs: Long,
+        hadVisibleWindow: Boolean,
+    ) {
         val entry = windowManager.window(key) ?: return
         if (!entry.visible) return
         if (!windowManager.operateMode) {
+            if (hadVisibleWindow) return
             windowManager.setOperateMode(true, nowMs)
-            Log.info("新窗口弹出，自动进入操作模式：$key")
+            Log.info("新窗口弹出，自动进入交互模式：$key")
         }
         windowManager.setActiveWindow(key, nowMs)
     }

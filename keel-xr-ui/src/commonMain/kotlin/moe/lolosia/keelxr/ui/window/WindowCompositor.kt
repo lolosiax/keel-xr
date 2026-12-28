@@ -6,6 +6,7 @@ import moe.lolosia.keelxr.ui.graphics.DrawCommand
 import moe.lolosia.keelxr.ui.graphics.UiColor
 import moe.lolosia.keelxr.ui.runtime.UiTextMetrics
 import moe.lolosia.keelxr.ui.theme.VrcColorScheme
+import moe.lolosia.keelxr.ui.theme.VrcColorSchemePresets
 import moe.lolosia.keelxr.ui.theme.VrcTheme
 
 /**
@@ -22,18 +23,22 @@ object WindowCompositor {
         content: DisplayList,
         nowMs: Long,
     ): DisplayList {
-        val theme = manager.theme
+        val declarative = entry.declaration
+        val theme = if (declarative.themeId.isNotBlank()) {
+            VrcColorSchemePresets.byId(declarative.themeId)?.let { manager.theme.copy(colors = it) } ?: manager.theme
+        } else {
+            manager.theme
+        }
         val colors = theme.colors
         val dark = colors.isDark
         val layout = entry.layout()
         val out = ArrayList<DrawCommand>(content.commands.size + 96)
         val operate = manager.operateMode
         val active = operate && manager.activeKey == entry.key
-        val declarative = entry.declaration
 
         val white = UiColor.opaque(0xFFFFFF)
-        val cardFillTop: UiColor
-        val cardFillBottom: UiColor
+        var cardFillTop: UiColor
+        var cardFillBottom: UiColor
         val cardBorder: UiColor
         val cardShadow: UiColor
         val capsuleBg: UiColor
@@ -61,6 +66,12 @@ object WindowCompositor {
             cardBorder = white.withAlpha(0.72f)
             cardShadow = colors.shadow.withAlpha(colors.shadow.alpha.coerceAtLeast(0.34f))
             capsuleBg = colors.glassThickest
+        }
+        // 面板背景不透明度：只调卡片背景填充透明度，不改整体 Overlay 不透明度与控件
+        declarative.backgroundOpacity?.let { opacity ->
+            val alpha = opacity.coerceIn(0f, 1f)
+            cardFillTop = cardFillTop.withAlpha(alpha)
+            cardFillBottom = cardFillBottom.withAlpha(alpha)
         }
         capsuleBorder = if (dark) colors.inkStrong.withAlpha(0.22f) else white.withAlpha(0.85f)
         capsuleShadow = colors.shadow.withAlpha(colors.shadow.alpha.coerceAtLeast(0.28f))

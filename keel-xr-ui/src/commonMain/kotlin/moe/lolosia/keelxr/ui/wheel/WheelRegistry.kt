@@ -8,7 +8,7 @@ import moe.lolosia.keelxr.api.WheelSlot
 /**
  * 轮盘槽位注册表：合并各插件声明并按扇区冲突规则解析出最终槽位列表（设计文档 §10.3）。
  *
- * - 系统内置 `wheel.operate` 固定占用右扇区；
+ * - 系统内置 `wheel.operate`（只读模式）固定占用左扇区；
  * - 同一扇区先到先得：系统槽位优先，其余插件按 `pluginId` 字典序、槽位按 `order` 再 `id` 排序；
  * - 显式扇区/角度冲突时后到者被拒绝（记录在 [lastRejected]），不会被挤到别的扇区；
  * - 未指定方向时自动分配空扇区，顺序为 LEFT → UP → DOWN → UP_LEFT → DOWN_LEFT → UP_RIGHT → DOWN_RIGHT；
@@ -49,8 +49,8 @@ class WheelRegistry {
         if (systemOperateEnabled) {
             val operate = WheelDefaults.operateSlot()
             roots += operate
-            occupiedSectors += WheelSector.RIGHT
-            occupiedAngles += WheelSector.RIGHT.centerAngleDeg
+            occupiedSectors += WheelSector.LEFT
+            occupiedAngles += WheelSector.LEFT.centerAngleDeg
         }
         val others = declarations.values
             .filter { it.pluginId != WheelDefaults.SYSTEM_PLUGIN_ID }

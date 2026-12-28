@@ -473,6 +473,58 @@ public:
         }
     }
 
+    /** 指针命中圆点：外圈半透明光晕 + 内核纯白，预乘 alpha。 */
+    void RenderPointerDot() {
+        if (!d2d_ctx_ || !target_) return;
+        d2d_ctx_->SetTransform(D2D1::Matrix3x2F::Identity());
+        d2d_ctx_->BeginDraw();
+        d2d_ctx_->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
+        ComPtr<ID2D1SolidColorBrush> brush;
+        if (SUCCEEDED(d2d_ctx_->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.32f), &brush))) {
+            const float cx = static_cast<float>(width_) * 0.5f;
+            const float cy = static_cast<float>(height_) * 0.5f;
+            const float r = static_cast<float>(std::min(width_, height_)) * 0.5f;
+            d2d_ctx_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), r * 0.9f, r * 0.9f), brush.Get());
+            brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f));
+            d2d_ctx_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), r * 0.58f, r * 0.58f), brush.Get());
+        }
+        const HRESULT hr = d2d_ctx_->EndDraw();
+        if (FAILED(hr)) return;
+        if (d3d_ctx_ != nullptr && submit_texture_ != nullptr && submit_srv_ != nullptr) {
+            d3d_ctx_->CopySubresourceRegion(submit_texture_.Get(), 0, 0, 0, 0, texture_.Get(), 0, nullptr);
+            d3d_ctx_->GenerateMips(submit_srv_.Get());
+        }
+    }
+
+    /** 激光束：沿长边由手柄端透明渐变为末端亮白，预乘 alpha。 */
+    void RenderPointerBeam() {
+        if (!d2d_ctx_ || !target_) return;
+        d2d_ctx_->SetTransform(D2D1::Matrix3x2F::Identity());
+        d2d_ctx_->BeginDraw();
+        d2d_ctx_->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
+        D2D1_GRADIENT_STOP stops[3] = {
+            {0.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.0f)},
+            {0.55f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.35f)},
+            {1.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.95f)},
+        };
+        ComPtr<ID2D1GradientStopCollection> collection;
+        ComPtr<ID2D1LinearGradientBrush> brush;
+        if (SUCCEEDED(d2d_ctx_->CreateGradientStopCollection(stops, 3, &collection)) &&
+            SUCCEEDED(d2d_ctx_->CreateLinearGradientBrush(
+                D2D1::LinearGradientBrushProperties(D2D1::Point2F(0.0f, 0.0f),
+                                                    D2D1::Point2F(static_cast<float>(width_), 0.0f)),
+                collection.Get(), &brush))) {
+            d2d_ctx_->FillRectangle(
+                D2D1::RectF(0.0f, 0.0f, static_cast<float>(width_), static_cast<float>(height_)), brush.Get());
+        }
+        const HRESULT hr = d2d_ctx_->EndDraw();
+        if (FAILED(hr)) return;
+        if (d3d_ctx_ != nullptr && submit_texture_ != nullptr && submit_srv_ != nullptr) {
+            d3d_ctx_->CopySubresourceRegion(submit_texture_.Get(), 0, 0, 0, 0, texture_.Get(), 0, nullptr);
+            d3d_ctx_->GenerateMips(submit_srv_.Get());
+        }
+    }
+
     bool DumpBmp(const std::string& path_utf8, std::string& error) {
         if (!device_ || !d3d_ctx_ || !texture_) {
             error = "没有可导出的纹理";
@@ -987,8 +1039,10 @@ struct UiEngine {
 
     /* 按手轮盘提权掩码：bit0 左手 / bit1 右手（keel_xr_ui_set_wheel_active 设置）。 */
     std::atomic<int32_t> wheel_active_mask{0};
-    /* 操作模式开关（keel_xr_ui_set_operate 设置）：进入后窗口 Overlay 启用 SteamVR 激光鼠标交互。 */
+    /* 操作模式开关（keel_xr_ui_set_operate 设置）：进入后由引擎自建激光指针驱动窗口。 */
     std::atomic<int32_t> operate_mode{0};
+    /* 当前正悬停/捕获我们窗口的手（bit0=左手，bit1=右手）：对应手 action set 提优先级屏蔽 VRChat 输入。 */
+    std::atomic<int32_t> pointer_interacting_mask{0};
 
     /* 3D Surface 指令与系统策略（AUTO 默认；无声明零开销）。 */
     std::deque<keel_xr_scene3d_config> pending_scene3d;
@@ -1100,6 +1154,47 @@ void ApplyLocalRotation(vr::HmdMatrix34_t& m, float yaw_deg, float pitch_deg, fl
         }
     }
     m = out;
+}
+
+/**
+ * 计算激光指针位姿：优先读取控制器渲染模型 Tip 组件（各手柄枪管方向由模型定义），
+ * 取不到时按手枪握持夹角回退：将设备位姿的 -Z（握把轴向上）向下俯转约 70° 作为枪管方向。
+ */
+vr::HmdMatrix34_t ResolvePointerPose(vr::IVRSystem* system, vr::VRInputValueHandle_t source,
+                                     vr::TrackedDeviceIndex_t index, const vr::HmdMatrix34_t& device) {
+    static vr::IVRRenderModels* models = nullptr;
+    static bool resolved_models = false;
+    if (!resolved_models) {
+        resolved_models = true;
+        HMODULE module = GetModuleHandleW(L"openvr_api.dll");
+        if (module != nullptr) {
+            auto get_interface = reinterpret_cast<decltype(&vr::VR_GetGenericInterface)>(
+                GetProcAddress(module, "VR_GetGenericInterface"));
+            if (get_interface != nullptr) {
+                vr::EVRInitError error = vr::VRInitError_None;
+                models = static_cast<vr::IVRRenderModels*>(
+                    get_interface(vr::IVRRenderModels_Version, &error));
+            }
+        }
+    }
+    if (models != nullptr && system != nullptr && source != vr::k_ulInvalidInputValueHandle &&
+        index != vr::k_unTrackedDeviceIndexInvalid) {
+        char model_name[vr::k_unMaxPropertyStringSize] = {};
+        vr::ETrackedPropertyError prop_error = vr::TrackedProp_Success;
+        system->GetStringTrackedDeviceProperty(index, vr::Prop_RenderModelName_String, model_name,
+                                               static_cast<uint32_t>(sizeof(model_name)), &prop_error);
+        if (prop_error == vr::TrackedProp_Success && model_name[0] != '\0') {
+            vr::RenderModel_ControllerMode_State_t mode = {};
+            vr::RenderModel_ComponentState_t component = {};
+            if (models->GetComponentStateForDevicePath(model_name, vr::k_pch_Controller_Component_Tip, source,
+                                                       &mode, &component)) {
+                return MultiplyMat34(device, component.mTrackingToComponentLocal);
+            }
+        }
+    }
+    vr::HmdMatrix34_t fallback = device;
+    ApplyLocalRotation(fallback, 0.0f, 70.0f, 0.0f);
+    return fallback;
 }
 
 struct WheelVec3 {
@@ -1286,27 +1381,16 @@ struct EngineWindow {
         overlay->SetOverlayWidthInMeters(handle, overlay_width_meters());
     }
 
-    /** 按操作模式切换 SteamVR 系统激光鼠标交互：进入操作模式才启用 Mouse 输入与系统激光。 */
+    /**
+     * 不使用 SteamVR 全局激光鼠标模式（MakeOverlaysInteractiveIfVisible + Mouse）：
+     * 该模式会接管控制器输入导致 IVRInput action 全部 bActive=false。
+     * 窗口统一 InputMethod_None，由引擎自建激光指针系统投递 POINTER_* 事件。
+     */
     void ApplyInteractivity(bool operate) {
+        (void)operate;
         if (overlay == nullptr || handle == vr::k_ulOverlayHandleInvalid) return;
-        if (is_wheel) {
-            // 轮盘由原生左手位移驱动指针，不使用 SteamVR 激光/鼠标射线
-            overlay->SetOverlayFlag(handle, vr::VROverlayFlags_MakeOverlaysInteractiveIfVisible, false);
-            overlay->SetOverlayInputMethod(handle, vr::VROverlayInputMethod_None);
-            return;
-        }
-        const bool interactive = operate && (!scene3d || receives_pointer);
-        if (interactive) {
-            overlay->SetOverlayInputMethod(handle, vr::VROverlayInputMethod_Mouse);
-            vr::HmdVector2_t mouse_scale = {};
-            mouse_scale.v[0] = static_cast<float>(std::max(1u, surface.per_eye_width_px()));
-            mouse_scale.v[1] = static_cast<float>(std::max(1u, surface.per_eye_height_px()));
-            overlay->SetOverlayMouseScale(handle, &mouse_scale);
-            overlay->SetOverlayFlag(handle, vr::VROverlayFlags_MakeOverlaysInteractiveIfVisible, true);
-        } else {
-            overlay->SetOverlayFlag(handle, vr::VROverlayFlags_MakeOverlaysInteractiveIfVisible, false);
-            overlay->SetOverlayInputMethod(handle, vr::VROverlayInputMethod_None);
-        }
+        overlay->SetOverlayFlag(handle, vr::VROverlayFlags_MakeOverlaysInteractiveIfVisible, false);
+        overlay->SetOverlayInputMethod(handle, vr::VROverlayInputMethod_None);
     }
 
     void ApplyTransform() {
@@ -1423,6 +1507,184 @@ EngineWindow* FindWindow(std::vector<std::unique_ptr<EngineWindow>>& windows, co
     return nullptr;
 }
 
+/** 自建激光指针视觉：圆点命中标记与激光束两个独立 Overlay（InputMethod_None，不影响 action 输入）。 */
+class PointerVisuals {
+public:
+    void Ensure(vr::IVROverlay* overlay, uint64_t generation) {
+        if (overlay == nullptr) return;
+        if (overlay_ == overlay && generation_ == generation && dot_handle_ != vr::k_ulOverlayHandleInvalid) return;
+        Destroy();
+        overlay_ = overlay;
+        generation_ = generation;
+        std::string error;
+        if (!dot_surface_.Init(64, 64, 1.0f, false, error)) return;
+        dot_surface_.RenderPointerDot();
+        if (!beam_surface_.Init(512, 2, 1.0f, false, error)) return;
+        beam_surface_.RenderPointerBeam();
+        if (overlay_->CreateOverlay("keel-xr.pointer.dot", "Keel XR Pointer Dot", &dot_handle_) !=
+            vr::VROverlayError_None) {
+            dot_handle_ = vr::k_ulOverlayHandleInvalid;
+        }
+        if (overlay_->CreateOverlay("keel-xr.pointer.beam", "Keel XR Pointer Beam", &beam_handle_) !=
+            vr::VROverlayError_None) {
+            beam_handle_ = vr::k_ulOverlayHandleInvalid;
+        }
+        SetupOverlay(dot_handle_, &dot_surface_, 501);
+        SetupOverlay(beam_handle_, &beam_surface_, 500);
+    }
+
+    void Destroy() {
+        if (overlay_ != nullptr) {
+            if (dot_handle_ != vr::k_ulOverlayHandleInvalid) overlay_->DestroyOverlay(dot_handle_);
+            if (beam_handle_ != vr::k_ulOverlayHandleInvalid) overlay_->DestroyOverlay(beam_handle_);
+        }
+        dot_handle_ = vr::k_ulOverlayHandleInvalid;
+        beam_handle_ = vr::k_ulOverlayHandleInvalid;
+        overlay_ = nullptr;
+        generation_ = 0;
+        dot_shown_ = false;
+        beam_shown_ = false;
+    }
+
+    void Update(bool show, const vr::HmdMatrix34_t& hand_pose, const vr::HmdMatrix34_t& hmd_pose, bool has_hit,
+                float hit_distance, const float hit_point[3]) {
+        if (overlay_ == nullptr || dot_handle_ == vr::k_ulOverlayHandleInvalid) return;
+        if (!show) {
+            HideIfShown(overlay_, dot_handle_, dot_shown_);
+            HideIfShown(overlay_, beam_handle_, beam_shown_);
+            return;
+        }
+        const float ox = hand_pose.m[0][3];
+        const float oy = hand_pose.m[1][3];
+        const float oz = hand_pose.m[2][3];
+        float dx = -hand_pose.m[0][2];
+        float dy = -hand_pose.m[1][2];
+        float dz = -hand_pose.m[2][2];
+        const float dlen = std::sqrt(dx * dx + dy * dy + dz * dz);
+        if (dlen < 1e-4f) return;
+        dx /= dlen;
+        dy /= dlen;
+        dz /= dlen;
+        const float len = std::clamp(has_hit ? hit_distance - 0.01f : 1.5f, 0.05f, 5.0f);
+        const float ex = ox + dx * len;
+        const float ey = oy + dy * len;
+        const float ez = oz + dz * len;
+        const float hx = hmd_pose.m[0][3];
+        const float hy = hmd_pose.m[1][3];
+        const float hz = hmd_pose.m[2][3];
+        // 光束 Overlay：X 沿光束，Y 为厚度方向，Z 面向头显
+        const float mx = (ox + ex) * 0.5f;
+        const float my = (oy + ey) * 0.5f;
+        const float mz = (oz + ez) * 0.5f;
+        float zx = hx - mx;
+        float zy = hy - my;
+        float zz = hz - mz;
+        const float xdotz = dx * zx + dy * zy + dz * zz;
+        zx -= dx * xdotz;
+        zy -= dy * xdotz;
+        zz -= dz * xdotz;
+        float zl = std::sqrt(zx * zx + zy * zy + zz * zz);
+        if (zl < 1e-4f) {
+            zx = 0.0f;
+            zy = 1.0f;
+            zz = 0.0f;
+            zl = 1.0f;
+        }
+        zx /= zl;
+        zy /= zl;
+        zz /= zl;
+        const float yx = zy * dz - zz * dy;
+        const float yy = zz * dx - zx * dz;
+        const float yz = zx * dy - zy * dx;
+        vr::HmdMatrix34_t beam = {};
+        beam.m[0][0] = dx;
+        beam.m[1][0] = dy;
+        beam.m[2][0] = dz;
+        beam.m[0][1] = yx;
+        beam.m[1][1] = yy;
+        beam.m[2][1] = yz;
+        beam.m[0][2] = zx;
+        beam.m[1][2] = zy;
+        beam.m[2][2] = zz;
+        beam.m[0][3] = mx;
+        beam.m[1][3] = my;
+        beam.m[2][3] = mz;
+        if (beam_handle_ != vr::k_ulOverlayHandleInvalid) {
+            overlay_->SetOverlayWidthInMeters(beam_handle_, len);
+            overlay_->SetOverlayTransformAbsolute(beam_handle_, vr::TrackingUniverseStanding, &beam);
+            if (!beam_shown_) {
+                overlay_->ShowOverlay(beam_handle_);
+                beam_shown_ = true;
+            }
+        }
+        if (dot_handle_ != vr::k_ulOverlayHandleInvalid) {
+            if (has_hit) {
+                float px = hit_point[0];
+                float py = hit_point[1];
+                float pz = hit_point[2];
+                // 沿指向头显方向微移，避免与窗口表面 z-fight
+                float tx = hx - px;
+                float ty = hy - py;
+                float tz = hz - pz;
+                const float tl = std::sqrt(tx * tx + ty * ty + tz * tz);
+                if (tl > 1e-4f) {
+                    px += tx / tl * 0.002f;
+                    py += ty / tl * 0.002f;
+                    pz += tz / tl * 0.002f;
+                }
+                vr::HmdMatrix34_t dot = {};
+                for (int r = 0; r < 3; ++r) {
+                    for (int c = 0; c < 3; ++c) dot.m[r][c] = hmd_pose.m[r][c];
+                }
+                dot.m[0][3] = px;
+                dot.m[1][3] = py;
+                dot.m[2][3] = pz;
+                overlay_->SetOverlayWidthInMeters(dot_handle_,
+                                                  std::clamp((tl * 0.012f), 0.008f, 0.024f));
+                overlay_->SetOverlayTransformAbsolute(dot_handle_, vr::TrackingUniverseStanding, &dot);
+                if (!dot_shown_) {
+                    overlay_->ShowOverlay(dot_handle_);
+                    dot_shown_ = true;
+                }
+            } else {
+                HideIfShown(overlay_, dot_handle_, dot_shown_);
+            }
+        }
+    }
+
+private:
+    void SetupOverlay(vr::VROverlayHandle_t& handle, D2dSurface* surface, uint32_t sort_order) {
+        if (handle == vr::k_ulOverlayHandleInvalid || overlay_ == nullptr || surface == nullptr) return;
+        overlay_->SetOverlayFlag(handle, vr::VROverlayFlags_IsPremultiplied, true);
+        overlay_->SetOverlayFlag(handle, vr::VROverlayFlags_MakeOverlaysInteractiveIfVisible, false);
+        overlay_->SetOverlayInputMethod(handle, vr::VROverlayInputMethod_None);
+        overlay_->SetOverlaySortOrder(handle, sort_order);
+        vr::Texture_t texture = {};
+        texture.handle = surface->texture();
+        texture.eType = vr::TextureType_DirectX;
+        texture.eColorSpace = vr::ColorSpace_Auto;
+        overlay_->SetOverlayTexture(handle, &texture);
+        overlay_->SetOverlayWidthInMeters(handle, 0.1f);
+        overlay_->HideOverlay(handle);
+    }
+
+    static void HideIfShown(vr::IVROverlay* overlay, vr::VROverlayHandle_t handle, bool& shown) {
+        if (shown && overlay != nullptr) {
+            overlay->HideOverlay(handle);
+            shown = false;
+        }
+    }
+
+    vr::IVROverlay* overlay_ = nullptr;
+    uint64_t generation_ = 0;
+    vr::VROverlayHandle_t dot_handle_ = vr::k_ulOverlayHandleInvalid;
+    vr::VROverlayHandle_t beam_handle_ = vr::k_ulOverlayHandleInvalid;
+    D2dSurface dot_surface_;
+    D2dSurface beam_surface_;
+    bool dot_shown_ = false;
+    bool beam_shown_ = false;
+};
+
 /**
  * 每帧按 HMD 位姿更新 3D Surface 的 billboard 变换：位置 = 锚点沿视线朝眼睛前移 offset，
  * 朝向复制 HMD（EYE）/仅水平偏航（YAW）/固定（FIXED）。
@@ -1482,7 +1744,8 @@ void UpdateScene3dTransform(EngineWindow& window, const vr::TrackedDevicePose_t&
     }
 }
 
-void PollWindowOverlayEvents(UiEngine& engine, EngineWindow& window, bool suppress_mouse, bool pass_mouse_up) {
+void PollWindowOverlayEvents(UiEngine& engine, EngineWindow& window, bool suppress_mouse, bool pass_mouse_up,
+                             const std::string* capture_key, float* capture_radius_target) {
     if (window.overlay == nullptr || window.handle == vr::k_ulOverlayHandleInvalid) return;
     vr::VREvent_t event = {};
     while (window.overlay->PollNextOverlayEvent(window.handle, &event, sizeof(event))) {
@@ -1535,7 +1798,19 @@ void PollWindowOverlayEvents(UiEngine& engine, EngineWindow& window, bool suppre
             }
             case vr::VREvent_ScrollDiscrete:
             case vr::VREvent_ScrollSmooth: {
-                if (window.is_wheel || suppress_mouse) break;
+                if (window.is_wheel) break;
+                if (suppress_mouse) {
+                    // 拖拽捕获期间（按住扳机）SteamVR 把摇杆翻译成 Overlay 滚轮事件；直接用于调窗口远近，
+                    // 不依赖 IVRInput Stick action（与 VRChat 共用输入时可能被场景应用占用）。
+                    if (capture_key != nullptr && capture_radius_target != nullptr && *capture_key == window.key) {
+                        const float delta = event.data.scroll.ydelta;
+                        if (std::fabs(delta) > 1e-4f) {
+                            *capture_radius_target =
+                                std::clamp(*capture_radius_target + delta * 0.05f, 0.5f, 5.0f);
+                        }
+                    }
+                    break;
+                }
                 out.type = KEEL_XR_UI_EVENT_WHEEL;
                 out.wheel = -event.data.scroll.ydelta;
                 PushEvent(engine, out);
@@ -1624,6 +1899,16 @@ bool IntersectWindowRay(const EngineWindow& window, const vr::HmdMatrix34_t& pan
 
 struct PointerPumpState {
     bool outside_down = false;
+    bool button_down = false;
+    bool prev_trigger[2] = {false, false};
+    int32_t pointer_slot = 1;
+    std::string hover_key;
+    float hover_x = -1.0f;
+    float hover_y = -1.0f;
+    std::string down_key;
+    float down_x = -1.0f;
+    float down_y = -1.0f;
+    std::chrono::steady_clock::time_point last_scroll = std::chrono::steady_clock::now();
 };
 
 struct PointerCaptureState {
@@ -1675,8 +1960,12 @@ struct StickDebugInfo {
     uint64_t trigger_action = 0;
     uint64_t dev_left = 0;
     uint64_t dev_right = 0;
+    int32_t wheel_active = 0;
     int32_t trigger_active_mask = 0;
     int32_t trigger_state_mask = 0;
+    int32_t source_error[2] = {0, 0};
+    int32_t operate = 0;
+    int32_t mask = 0;
 };
 
 struct LegacyStickRead {
@@ -1684,6 +1973,7 @@ struct LegacyStickRead {
     bool active = false;
     int axis = -1;
     int axis_type = -1;
+    int right_index = -1;
     float y = 0.0f;
 };
 
@@ -1784,6 +2074,7 @@ LegacyStickRead ReadLegacyRightStickY(vr::IVRSystem* system) {
     if (system == nullptr) return result;
     const vr::TrackedDeviceIndex_t right =
         system->GetTrackedDeviceIndexForControllerRole(vr::TrackedControllerRole_RightHand);
+    result.right_index = static_cast<int>(right);
     if (right == vr::k_unTrackedDeviceIndexInvalid) return result;
     vr::VRControllerState_t state = {};
     {
@@ -1928,20 +2219,18 @@ void PollPointerCapture(UiEngine& engine, std::vector<std::unique_ptr<EngineWind
         const auto debug_now = std::chrono::steady_clock::now();
         if (debug_now - capture.last_debug >= std::chrono::milliseconds(500)) {
             capture.last_debug = debug_now;
-            char buffer[240] = {};
+            char buffer[120] = {};
             snprintf(buffer, sizeof(buffer),
-                     "act(err=%d a=%d y=%.2f) dev(err=%d a=%d y=%.2f) leg(s=%d a=%d ax=%d t=%d y=%.2f) "
-                     "rdy=%d sub=%d set=%llu sa=%llu ta=%llu dl=%llu dr=%llu tA=%d tS=%d pick=%.2f@%d r=%.2f",
-                     stick_debug.action_error, stick_debug.action_active ? 1 : 0, stick_debug.action_y,
-                     stick_debug.dev_error, stick_debug.dev_active ? 1 : 0, stick_debug.dev_y,
-                     legacy.state_ok ? 1 : 0, legacy.active ? 1 : 0, legacy.axis, legacy.axis_type, legacy.y,
-                     stick_debug.bindings_ready ? 1 : 0, stick_debug.submit_ok ? 1 : 0,
-                     static_cast<unsigned long long>(stick_debug.action_set),
-                     static_cast<unsigned long long>(stick_debug.stick_action),
-                     static_cast<unsigned long long>(stick_debug.trigger_action),
-                     static_cast<unsigned long long>(stick_debug.dev_left),
-                     static_cast<unsigned long long>(stick_debug.dev_right), stick_debug.trigger_active_mask,
-                     stick_debug.trigger_state_mask, move_stick, move_stick_active ? 1 : 0, capture.radius_target);
+                     "op=%d mk=%d se=%d,%d dl=%d dr=%d s=%d wA=%d tA=%d tS=%d "
+                     "L(%d/%d/ri%d/%.2f) A(%d/%d/%.2f) D(%d/%d/%.2f) r=%.2f",
+                     stick_debug.operate, stick_debug.mask, stick_debug.source_error[0], stick_debug.source_error[1],
+                     stick_debug.dev_left != vr::k_ulInvalidInputValueHandle ? 1 : 0,
+                     stick_debug.dev_right != vr::k_ulInvalidInputValueHandle ? 1 : 0,
+                     stick_debug.submit_ok ? 1 : 0, stick_debug.wheel_active, stick_debug.trigger_active_mask,
+                     stick_debug.trigger_state_mask, legacy.state_ok ? 1 : 0, legacy.active ? 1 : 0,
+                     legacy.right_index, legacy.y, stick_debug.action_error,
+                     stick_debug.action_active ? 1 : 0, stick_debug.action_y, stick_debug.dev_error,
+                     stick_debug.dev_active ? 1 : 0, stick_debug.dev_y, capture.radius_target);
             keel_xr_window_event out = {};
             out.type = KEEL_XR_UI_EVENT_STICK_DEBUG;
             std::strncpy(out.key, buffer, sizeof(out.key) - 1);
@@ -1989,19 +2278,18 @@ void PollPointerCapture(UiEngine& engine, std::vector<std::unique_ptr<EngineWind
 }
 
 /**
- * 操作模式只保留「点空白退出」判定：窗口内容由 SteamVR 系统激光鼠标经 Overlay 事件驱动，
- * 不再用自建控制器射线拾取窗口（否则会与激光事件形成两套指针源、互相抢占）。
+ * 自建激光指针系统（参考 EasyVR 架构）：窗口 Overlay 全部 InputMethod_None，
+ * 不使用 SteamVR 全局激光鼠标模式（否则 IVRInput action 全失效）。
+ * 这里用控制器位姿射线做窗口命中、悬停/按下/抬起/滚轮投递与窗口外点击退出，并更新自绘激光束与命中圆点。
  */
 void PollWindowsPointer(UiEngine& engine, const std::vector<std::unique_ptr<EngineWindow>>& windows,
                         vr::IVRSystem* system, const vr::TrackedDevicePose_t& hmd_pose, bool hmd_valid,
-                        PointerPumpState& state, bool capture_active) {
-    if (system == nullptr) return;
-    if (capture_active) return;
-    if (engine.operate_mode.load() == 0) {
-        if (state.outside_down) {
-            state.outside_down = false;
-            PushPointerEvent(engine, KEEL_XR_UI_EVENT_POINTER_UP, "", -1.0f, -1.0f, 0);
-        }
+                        PointerPumpState& state, bool capture_active, const bool* trigger_held, float stick_y,
+                        bool stick_active, PointerVisuals& visuals,
+                        const vr::VRInputValueHandle_t* hand_sources,
+                        vr::TrackedDeviceIndex_t capture_hand) {
+    if (system == nullptr) {
+        visuals.Update(false, {}, hmd_pose.mDeviceToAbsoluteTracking, false, 1.0f, nullptr);
         return;
     }
     auto panelFor = [&](const EngineWindow& window, vr::HmdMatrix34_t& panel) -> bool {
@@ -2014,54 +2302,215 @@ void PollWindowsPointer(UiEngine& engine, const std::vector<std::unique_ptr<Engi
         return true;
     };
 
-    const vr::TrackedDeviceIndex_t right =
-        system->GetTrackedDeviceIndexForControllerRole(vr::TrackedControllerRole_RightHand);
-    const vr::TrackedDeviceIndex_t left =
-        system->GetTrackedDeviceIndexForControllerRole(vr::TrackedControllerRole_LeftHand);
-    vr::TrackedDeviceIndex_t candidates[2] = {right, left};
-    bool any_pressed = false;
-    bool any_over_window = false;
-    for (int i = 0; i < 2 && !any_over_window; ++i) {
-        const vr::TrackedDeviceIndex_t index = candidates[i];
-        if (index == vr::k_unTrackedDeviceIndexInvalid) continue;
-        vr::VRControllerState_t controller_state = {};
-        vr::TrackedDevicePose_t pose = {};
-        if (!system->GetControllerStateWithPose(vr::TrackingUniverseStanding, index, &controller_state,
-                                                sizeof(controller_state), &pose)) {
-            continue;
-        }
-        if (!pose.bPoseIsValid) continue;
-        const bool pressed =
-            (controller_state.ulButtonPressed & vr::ButtonMaskFromId(vr::k_EButton_SteamVR_Trigger)) != 0;
-        if (!pressed) continue;
-        any_pressed = true;
-        for (const auto& item : windows) {
-            if (item == nullptr || item->is_wheel || !item->visible || !item->surface_ready ||
-                item->handle == vr::k_ulOverlayHandleInvalid) {
-                continue;
+    vr::TrackedDevicePose_t poses[vr::k_unMaxTrackedDeviceCount] = {};
+    system->GetDeviceToAbsoluteTrackingPose(vr::TrackingUniverseStanding, 0.0f, poses, vr::k_unMaxTrackedDeviceCount);
+    const vr::TrackedDeviceIndex_t hand_indices[2] = {
+        system->GetTrackedDeviceIndexForControllerRole(vr::TrackedControllerRole_RightHand),
+        system->GetTrackedDeviceIndexForControllerRole(vr::TrackedControllerRole_LeftHand),
+    };
+    const int hand_slots[2] = {1, 0};
+    struct RayHit {
+        bool valid = false;
+        std::string key;
+        float x = 0.0f;
+        float y = 0.0f;
+        float t = 0.0f;
+    };
+    RayHit hits[2];
+    vr::HmdMatrix34_t aim_poses[2] = {};
+    bool aim_ok[2] = {false, false};
+    const bool wheel_active = engine.wheel_active_mask.load() != 0;
+    if (!wheel_active) {
+        for (int h = 0; h < 2; ++h) {
+            const vr::TrackedDeviceIndex_t index = hand_indices[h];
+            if (index == vr::k_unTrackedDeviceIndexInvalid || index >= vr::k_unMaxTrackedDeviceCount) continue;
+            const vr::TrackedDevicePose_t& pose = poses[index];
+            if (!pose.bPoseIsValid) continue;
+            const vr::VRInputValueHandle_t source =
+                hand_sources != nullptr ? hand_sources[hand_slots[h]] : vr::k_ulInvalidInputValueHandle;
+            aim_poses[h] = ResolvePointerPose(system, source, index, pose.mDeviceToAbsoluteTracking);
+            aim_ok[h] = true;
+            float best_t = 1e9f;
+            for (const auto& item : windows) {
+                if (item == nullptr || item->is_wheel || !item->visible || !item->surface_ready ||
+                    item->handle == vr::k_ulOverlayHandleInvalid) {
+                    continue;
+                }
+                if (item->scene3d && !item->receives_pointer) continue;
+                vr::HmdMatrix34_t panel = {};
+                if (!panelFor(*item, panel)) continue;
+                float t = 0.0f;
+                float nx = 0.0f;
+                float ny = 0.0f;
+                if (IntersectWindowRay(*item, panel, aim_poses[h], true, t, nx, ny) && t < best_t) {
+                    best_t = t;
+                    hits[h].valid = true;
+                    hits[h].key = item->key;
+                    hits[h].x = nx;
+                    hits[h].y = ny;
+                    hits[h].t = t;
+                }
             }
-            // 声明不接收指针的 3D Surface 不参与拾取
-            if (item->scene3d && !item->receives_pointer) continue;
-            vr::HmdMatrix34_t panel = {};
-            if (!panelFor(*item, panel)) continue;
-            float t = 0.0f;
-            float nx = 0.0f;
-            float ny = 0.0f;
-            if (IntersectWindowRay(*item, panel, pose.mDeviceToAbsoluteTracking, true, t, nx, ny)) {
-                any_over_window = true;
+        }
+    }
+    const bool operate = engine.operate_mode.load() != 0;
+    const bool trig[2] = {trigger_held != nullptr && trigger_held[0], trigger_held != nullptr && trigger_held[1]};
+    if (wheel_active) {
+        // 轮盘展开期间窗口交互完全让位：冻结 pointer_interacting_mask，避免激光扫过轮盘下方窗口时
+        // 该位翻转导致 action set 优先级变化、SteamVR 瞬时失活 X 键被误判为松开而反复开关轮盘。
+        if (state.outside_down) {
+            state.outside_down = false;
+            PushPointerEvent(engine, KEEL_XR_UI_EVENT_POINTER_UP, "", -1.0f, -1.0f, 0);
+        }
+        state.button_down = false;
+        state.down_key.clear();
+        if (!state.hover_key.empty()) {
+            PushPointerEvent(engine, KEEL_XR_UI_EVENT_POINTER_MOVE, "", -1.0f, -1.0f, 0);
+            state.hover_key.clear();
+            state.hover_x = -1.0f;
+            state.hover_y = -1.0f;
+        }
+        state.prev_trigger[0] = trig[0];
+        state.prev_trigger[1] = trig[1];
+        visuals.Update(false, {}, hmd_pose.mDeviceToAbsoluteTracking, false, 1.0f, nullptr);
+        if (!operate) engine.pointer_interacting_mask.store(0);
+        return;
+    }
+    // EasyVR 方案：仅当某只手的激光命中（或正在捕获）我们窗口时，把该手 action set 优先级提到最大，
+    // 使 SteamVR 屏蔽场景应用（VRChat）对这些源（扳机/摇杆/握持/X）的绑定；离开窗口即恢复 0。
+    int32_t interacting_mask = 0;
+    if (operate) {
+        for (int h = 0; h < 2; ++h) {
+            if (hits[h].valid) interacting_mask |= (1 << hand_slots[h]);
+            if (capture_active && capture_hand != vr::k_unTrackedDeviceIndexInvalid &&
+                hand_indices[h] == capture_hand) {
+                interacting_mask |= (1 << hand_slots[h]);
+            }
+        }
+    }
+    engine.pointer_interacting_mask.store(interacting_mask);
+    // 选活动手：按下中的手优先；否则有扳机按下的手；否则命中的手（右手优先）
+    int active = -1;
+    if (state.button_down) {
+        for (int h = 0; h < 2; ++h) {
+            if (hand_slots[h] == state.pointer_slot) active = h;
+        }
+    }
+    if (active < 0) {
+        for (int h = 0; h < 2; ++h) {
+            if (trig[hand_slots[h]]) {
+                active = h;
                 break;
             }
         }
     }
-    if (any_pressed && !any_over_window) {
-        if (!state.outside_down) {
+    if (active < 0) {
+        if (hits[0].valid) active = 0;
+        else if (hits[1].valid) active = 1;
+        else active = 0;
+    }
+    const int active_index = hand_indices[active];
+    const int active_slot = hand_slots[active];
+    const bool active_pose_ok = active_index != vr::k_unTrackedDeviceIndexInvalid &&
+                                active_index < vr::k_unMaxTrackedDeviceCount && poses[active_index].bPoseIsValid &&
+                                aim_ok[active];
+    RayHit hit = active_pose_ok ? hits[active] : RayHit{};
+    if (operate && active_pose_ok) {
+        const vr::HmdMatrix34_t& aim = aim_poses[active];
+        float hit_point[3] = {0.0f, 0.0f, 0.0f};
+        if (hit.valid) {
+            hit_point[0] = aim.m[0][3] - aim.m[0][2] * hit.t;
+            hit_point[1] = aim.m[1][3] - aim.m[1][2] * hit.t;
+            hit_point[2] = aim.m[2][3] - aim.m[2][2] * hit.t;
+        }
+        visuals.Update(true, aim, hmd_pose.mDeviceToAbsoluteTracking, hit.valid, hit.t, hit_point);
+    } else {
+        visuals.Update(false, {}, hmd_pose.mDeviceToAbsoluteTracking, false, 1.0f, nullptr);
+    }
+
+    if (!operate || capture_active) {
+        if (state.outside_down) {
+            state.outside_down = false;
+            PushPointerEvent(engine, KEEL_XR_UI_EVENT_POINTER_UP, "", -1.0f, -1.0f, 0);
+        }
+        if (capture_active) {
+            state.button_down = false;
+            state.down_key.clear();
+        }
+        if (!state.hover_key.empty()) {
+            PushPointerEvent(engine, KEEL_XR_UI_EVENT_POINTER_MOVE, "", -1.0f, -1.0f, 0);
+            state.hover_key.clear();
+            state.hover_x = -1.0f;
+            state.hover_y = -1.0f;
+        }
+        state.prev_trigger[0] = trig[0];
+        state.prev_trigger[1] = trig[1];
+        return;
+    }
+
+    if (hit.valid) {
+        if (state.hover_key != hit.key || std::fabs(hit.x - state.hover_x) > 1e-4f ||
+            std::fabs(hit.y - state.hover_y) > 1e-4f) {
+            PushPointerEvent(engine, KEEL_XR_UI_EVENT_POINTER_MOVE, hit.key, hit.x, hit.y, 0);
+            state.hover_key = hit.key;
+            state.hover_x = hit.x;
+            state.hover_y = hit.y;
+        }
+    } else if (!state.hover_key.empty()) {
+        PushPointerEvent(engine, KEEL_XR_UI_EVENT_POINTER_MOVE, "", -1.0f, -1.0f, 0);
+        state.hover_key.clear();
+        state.hover_x = -1.0f;
+        state.hover_y = -1.0f;
+    }
+
+    const bool trig_down = active_pose_ok && trig[active_slot];
+    if (trig_down && !state.prev_trigger[active_slot] && !state.button_down) {
+        state.button_down = true;
+        state.pointer_slot = active_slot;
+        if (hit.valid) {
+            state.down_key = hit.key;
+            state.down_x = hit.x;
+            state.down_y = hit.y;
+            engine.last_overlay_mouse_key = hit.key;
+            engine.last_overlay_mouse_x = hit.x;
+            engine.last_overlay_mouse_y = hit.y;
+            engine.last_overlay_mouse_device = active_index;
+            PushPointerEvent(engine, KEEL_XR_UI_EVENT_POINTER_DOWN, hit.key, hit.x, hit.y, 0);
+        } else {
+            state.down_key.clear();
             state.outside_down = true;
             PushPointerEvent(engine, KEEL_XR_UI_EVENT_POINTER_DOWN, "", -1.0f, -1.0f, 0);
         }
-    } else if (state.outside_down) {
-        state.outside_down = false;
-        PushPointerEvent(engine, KEEL_XR_UI_EVENT_POINTER_UP, "", -1.0f, -1.0f, 0);
+    } else if (!trig_down && state.button_down) {
+        state.button_down = false;
+        if (state.outside_down) {
+            state.outside_down = false;
+            PushPointerEvent(engine, KEEL_XR_UI_EVENT_POINTER_UP, "", -1.0f, -1.0f, 0);
+        } else if (!state.down_key.empty()) {
+            float ux = state.down_x;
+            float uy = state.down_y;
+            if (hit.valid && hit.key == state.down_key) {
+                ux = hit.x;
+                uy = hit.y;
+            } else if (!state.hover_key.empty() && state.hover_key == state.down_key) {
+                ux = state.hover_x;
+                uy = state.hover_y;
+            }
+            PushPointerEvent(engine, KEEL_XR_UI_EVENT_POINTER_UP, state.down_key, ux, uy, 0);
+            state.down_key.clear();
+        }
     }
+
+    // 瞄准窗口时右摇杆滚动内容（与 EasyVR 一致；拖拽捕获期间摇杆用于调半径）
+    if (hit.valid && stick_active && std::fabs(stick_y) > 0.25f) {
+        const auto now = std::chrono::steady_clock::now();
+        if (now - state.last_scroll >= std::chrono::milliseconds(60)) {
+            state.last_scroll = now;
+            PushPointerEvent(engine, KEEL_XR_UI_EVENT_WHEEL, hit.key, hit.x, hit.y, 0, -stick_y * 0.6f);
+        }
+    }
+    state.prev_trigger[0] = trig[0];
+    state.prev_trigger[1] = trig[1];
 }
 
 // ---------------------------------------------------------------------------
@@ -2177,15 +2626,15 @@ std::string EnsureWheelManifest() {
   "bindings": {
     "/actions/keelxr": {
       "sources": [
-        {"path": "/user/hand/left/input/x/click", "mode": "button",
+        {"path": "/user/hand/left/input/x", "mode": "button",
          "inputs": {"click": {"output": "/actions/keelxr/in/Wheel"}}},
-        {"path": "/user/hand/right/input/a/click", "mode": "button",
+        {"path": "/user/hand/right/input/a", "mode": "button",
          "inputs": {"click": {"output": "/actions/keelxr/in/Confirm"}}},
-        {"path": "/user/hand/right/input/grip/click", "mode": "button",
+        {"path": "/user/hand/right/input/grip", "mode": "button",
          "inputs": {"click": {"output": "/actions/keelxr/in/Modifier"}}},
-        {"path": "/user/hand/left/input/trigger/click", "mode": "button",
+        {"path": "/user/hand/left/input/trigger", "mode": "button",
          "inputs": {"click": {"output": "/actions/keelxr/in/Trigger"}}},
-        {"path": "/user/hand/right/input/trigger/click", "mode": "button",
+        {"path": "/user/hand/right/input/trigger", "mode": "button",
          "inputs": {"click": {"output": "/actions/keelxr/in/Trigger"}}},
         {"path": "/user/hand/right/input/joystick", "mode": "joystick",
          "inputs": {"position": {"output": "/actions/keelxr/in/Stick"}}}
@@ -2221,8 +2670,11 @@ struct WheelInputState {
     bool stick_active = false;
     float stick_x = 0.0f;
     float stick_y = 0.0f;
+    int32_t source_error[2] = {0, 0};
     StickDebugInfo stick_debug;
     vr::VRInputValueHandle_t devices[2] = {vr::k_ulInvalidInputValueHandle, vr::k_ulInvalidInputValueHandle};
+    vr::TrackedDeviceIndex_t right_index = vr::k_unTrackedDeviceIndexInvalid;
+    int32_t right_joystick_axis = 0;
     keel_xr::HandActionBinding hands[2] = {};
     bool bindings_ready = false;
     bool held_prev = false;
@@ -2379,15 +2831,10 @@ void PollWheelInput(UiEngine& engine, vr::IVRSystem* system, vr::IVRInput* input
         input->GetActionHandle("/actions/keelxr/in/Modifier", &state.modifier_action);
         input->GetActionHandle("/actions/keelxr/in/Trigger", &state.trigger_action);
         input->GetActionHandle("/actions/keelxr/in/Stick", &state.stick_action);
-        input->GetInputSourceHandle("/user/hand/left", &state.devices[0]);
-        input->GetInputSourceHandle("/user/hand/right", &state.devices[1]);
+        state.source_error[0] = static_cast<int32_t>(input->GetInputSourceHandle("/user/hand/left", &state.devices[0]));
+        state.source_error[1] = static_cast<int32_t>(input->GetInputSourceHandle("/user/hand/right", &state.devices[1]));
         state.bindings_ready = state.action_set != vr::k_ulInvalidActionSetHandle &&
                                state.wheel_action != vr::k_ulInvalidActionHandle;
-        for (int i = 0; i < 2; ++i) {
-            state.hands[i].action_set = state.action_set;
-            state.hands[i].digital_action = state.wheel_action;
-            state.hands[i].device = state.devices[i];
-        }
         state.held_prev = false;
         state.confirm_prev = false;
         state.modifier_prev = false;
@@ -2400,20 +2847,87 @@ void PollWheelInput(UiEngine& engine, vr::IVRSystem* system, vr::IVRInput* input
     state.stick_x = 0.0f;
     state.stick_y = 0.0f;
     state.stick_debug = StickDebugInfo{};
-    state.stick_debug.action_valid = state.stick_action != vr::k_ulInvalidActionHandle;
+    state.stick_debug.operate = engine.operate_mode.load();
+    state.stick_debug.mask = engine.wheel_active_mask.load() | (engine.operate_mode.load() != 0 ? 3 : 0);
     state.stick_debug.bindings_ready = state.bindings_ready;
     state.stick_debug.action_set = static_cast<uint64_t>(state.action_set);
     state.stick_debug.stick_action = static_cast<uint64_t>(state.stick_action);
     state.stick_debug.trigger_action = static_cast<uint64_t>(state.trigger_action);
     state.stick_debug.dev_left = static_cast<uint64_t>(state.devices[0]);
     state.stick_debug.dev_right = static_cast<uint64_t>(state.devices[1]);
+    state.stick_debug.source_error[0] = state.source_error[0];
+    state.stick_debug.source_error[1] = state.source_error[1];
     if (input != nullptr && state.bindings_ready) {
-        // 操作模式期间双手 action set 保持激活：窗口内容点击需要持续读取扳机
-        const int32_t mask = engine.wheel_active_mask.load() | (engine.operate_mode.load() != 0 ? 3 : 0);
-        const bool active[2] = {(mask & 1) != 0, (mask & 2) != 0};
-        // 轮盘展开/操作模式下把对应手的 action set 优先级提到全局最大（关闭即回到 0）
+        // 与 EasyVR 一致：同一 action set 按左右手各提交一条（不限定设备读取拿不到分手指针按键）
+        vr::VRActiveActionSet_t sets[2] = {};
+        const int32_t interacting = engine.pointer_interacting_mask.load();
+        sets[0].ulActionSet = state.action_set;
+        sets[0].ulRestrictedToDevice = state.devices[0];
+        sets[0].ulSecondaryActionSet = vr::k_ulInvalidActionSetHandle;
+        sets[0].nPriority = (interacting & 1) != 0 ? vr::k_nActionSetOverlayGlobalPriorityMax : 0;
+        sets[1].ulActionSet = state.action_set;
+        sets[1].ulRestrictedToDevice = state.devices[1];
+        sets[1].ulSecondaryActionSet = vr::k_ulInvalidActionSetHandle;
+        sets[1].nPriority = (interacting & 2) != 0 ? vr::k_nActionSetOverlayGlobalPriorityMax : 0;
         state.stick_debug.submit_ok =
-            keel_xr::SubmitHandActionStates(input, state.hands, 2, active, vr::k_ulInvalidActionSetHandle);
+            input->UpdateActionState(sets, sizeof(sets[0]), 2) == vr::VRInputError_None;
+        auto queryDigital = [&](vr::VRActionHandle_t handle, vr::VRInputValueHandle_t restrict, bool& active,
+                                bool& pressed) {
+            active = false;
+            pressed = false;
+            if (handle == vr::k_ulInvalidActionHandle) return;
+            vr::InputDigitalActionData_t data = {};
+            if (input->GetDigitalActionData(handle, &data, sizeof(data), restrict) == vr::VRInputError_None &&
+                data.bActive) {
+                active = true;
+                pressed = data.bState;
+            }
+        };
+        auto queryAny = [&](vr::VRActionHandle_t handle, bool& active, bool& pressed) {
+            active = false;
+            pressed = false;
+            queryDigital(handle, vr::k_ulInvalidInputValueHandle, active, pressed);
+            if (pressed) return;
+            for (int i = 0; i < 2; ++i) {
+                bool a = false;
+                bool p = false;
+                queryDigital(handle, state.devices[i], a, p);
+                if (a) active = true;
+                if (p) pressed = true;
+            }
+        };
+        bool wheel_active = false;
+        queryAny(state.wheel_action, wheel_active, held);
+        state.stick_debug.wheel_active = wheel_active ? 1 : 0;
+        bool any_trigger_active = false;
+        for (int i = 0; i < 2; ++i) {
+            bool a = false;
+            bool p = false;
+            queryDigital(state.trigger_action, state.devices[i], a, p);
+            if (a) {
+                any_trigger_active = true;
+                state.stick_debug.trigger_active_mask |= (1 << i);
+                state.trigger_held[i] = p;
+            } else {
+                state.trigger_held[i] = false;
+            }
+            if (state.trigger_held[i]) state.stick_debug.trigger_state_mask |= (1 << i);
+        }
+        if (!any_trigger_active) {
+            bool a = false;
+            bool p = false;
+            queryDigital(state.trigger_action, vr::k_ulInvalidInputValueHandle, a, p);
+            if (a) {
+                state.stick_debug.trigger_active_mask = 3;
+                state.trigger_held[0] = p;
+                state.trigger_held[1] = p;
+                if (p) state.stick_debug.trigger_state_mask = 3;
+            }
+        }
+        bool confirm_active = false;
+        queryAny(state.confirm_action, confirm_active, confirm);
+        bool modifier_active = false;
+        queryAny(state.modifier_action, modifier_active, modifier);
         if (state.stick_action != vr::k_ulInvalidActionHandle) {
             state.stick_debug.action_valid = true;
             vr::InputAnalogActionData_t stick = {};
@@ -2422,67 +2936,32 @@ void PollWheelInput(UiEngine& engine, vr::IVRSystem* system, vr::IVRInput* input
             state.stick_debug.action_error = static_cast<int32_t>(error);
             state.stick_debug.action_active = error == vr::VRInputError_None && stick.bActive;
             state.stick_debug.action_y = stick.y;
-            if (error == vr::VRInputError_None && stick.bActive) {
+            if (state.stick_debug.action_active) {
                 state.stick_active = true;
                 state.stick_x = stick.x;
                 state.stick_y = stick.y;
             }
-            vr::InputAnalogActionData_t dev_stick = {};
-            const vr::EVRInputError dev_error =
-                input->GetAnalogActionData(state.stick_action, &dev_stick, sizeof(dev_stick), state.devices[1]);
-            state.stick_debug.dev_error = static_cast<int32_t>(dev_error);
-            state.stick_debug.dev_active = dev_error == vr::VRInputError_None && dev_stick.bActive;
-            state.stick_debug.dev_y = dev_stick.y;
-            if (dev_error == vr::VRInputError_None && dev_stick.bActive) {
-                state.stick_active = true;
-                state.stick_x = dev_stick.x;
-                state.stick_y = dev_stick.y;
-            }
-        }
-        for (int i = 0; i < 2; ++i) {
-            bool hand_held = false;
-            if (keel_xr::ReadHandDigitalAction(input, state.hands[i], &hand_held, nullptr) && hand_held) held = true;
-            if (state.trigger_action != vr::k_ulInvalidActionHandle) {
-                vr::InputDigitalActionData_t trigger = {};
-                const vr::EVRInputError terr =
-                    input->GetDigitalActionData(state.trigger_action, &trigger, sizeof(trigger), state.devices[i]);
-                if (terr == vr::VRInputError_None && trigger.bActive) {
-                    state.stick_debug.trigger_active_mask |= (1 << i);
-                    if (trigger.bState) state.stick_debug.trigger_state_mask |= (1 << i);
+            for (int i = 1; i >= 0; --i) {
+                vr::InputAnalogActionData_t dev_stick = {};
+                const vr::EVRInputError dev_error = input->GetAnalogActionData(state.stick_action, &dev_stick,
+                                                                               sizeof(dev_stick), state.devices[i]);
+                if (i == 1) {
+                    state.stick_debug.dev_error = static_cast<int32_t>(dev_error);
+                    state.stick_debug.dev_active = dev_error == vr::VRInputError_None && dev_stick.bActive;
+                    state.stick_debug.dev_y = dev_stick.y;
                 }
-                state.trigger_held[i] = terr == vr::VRInputError_None && trigger.bActive && trigger.bState;
-            } else {
-                state.trigger_held[i] = false;
-            }
-            if (state.confirm_action != vr::k_ulInvalidActionHandle) {
-                vr::InputDigitalActionData_t data = {};
-                if (input->GetDigitalActionData(state.confirm_action, &data, sizeof(data), state.devices[i]) ==
-                        vr::VRInputError_None &&
-                    data.bActive && data.bState) {
-                    confirm = true;
-                }
-            }
-            if (state.modifier_action != vr::k_ulInvalidActionHandle) {
-                vr::InputDigitalActionData_t data = {};
-                if (input->GetDigitalActionData(state.modifier_action, &data, sizeof(data), state.devices[i]) ==
-                        vr::VRInputError_None &&
-                    data.bActive && data.bState) {
-                    modifier = true;
+                if (dev_error == vr::VRInputError_None && dev_stick.bActive) {
+                    state.stick_active = true;
+                    state.stick_x = dev_stick.x;
+                    state.stick_y = dev_stick.y;
+                    break;
                 }
             }
         }
     } else if (system != nullptr) {
-        // 未加载 action 清单的旧运行时：回退到传统按键（菜单键按住 = 轮盘，左手 A/X = 确认）
-        const vr::ETrackedControllerRole roles[2] = {vr::TrackedControllerRole_LeftHand,
-                                                     vr::TrackedControllerRole_RightHand};
-        for (int i = 0; i < 2; ++i) {
-            const vr::TrackedDeviceIndex_t index = system->GetTrackedDeviceIndexForControllerRole(roles[i]);
-            if (index == vr::k_unTrackedDeviceIndexInvalid) continue;
-            vr::VRControllerState_t cs = {};
-            if (!system->GetControllerState(index, &cs, sizeof(cs))) continue;
-            if ((cs.ulButtonPressed & vr::ButtonMaskFromId(vr::k_EButton_ApplicationMenu)) != 0) held = true;
-            if (i == 0 && (cs.ulButtonPressed & vr::ButtonMaskFromId(vr::k_EButton_A)) != 0) confirm = true;
-        }
+        // action 清单未就绪时的兜底：仍无法读取时保持静默
+        state.trigger_held[0] = false;
+        state.trigger_held[1] = false;
     }
 
     if (held && !state.held_prev) CaptureWheelCursorOrigin(system, state);
@@ -2749,6 +3228,7 @@ void EngineThreadMain() {
     engine.cv.notify_all();
 
     PointerPumpState pointer_state;
+    PointerVisuals pointer_visuals;
     PointerCaptureState pointer_capture;
     WheelInputState wheel_state;
     bool wheel_key_down = false;
@@ -3231,15 +3711,22 @@ void EngineThreadMain() {
         // ---- 事件泵 ----
         for (auto& item : windows) {
             if (item != nullptr) {
-                PollWindowOverlayEvents(engine, *item, pointer_capture.active,
-                                        pointer_capture.active && !pointer_capture.button_was_down);
+                PollWindowOverlayEvents(
+                    engine, *item, pointer_capture.active, pointer_capture.active && !pointer_capture.button_was_down,
+                    pointer_capture.active ? &pointer_capture.key : nullptr,
+                    pointer_capture.active ? &pointer_capture.radius_target : nullptr);
             }
         }
-        PollPointerCapture(engine, windows, system, pointer_capture, wheel_state.trigger_held, wheel_state.stick_y,
-                           wheel_state.stick_active, wheel_state.stick_debug);
-        PollWindowsPointer(engine, windows, system, hmd_pose, hmd_valid, pointer_state, pointer_capture.active);
         PollWheelInput(engine, system, input, native_ok ? native.generation : 0, wheel_state, wheel_key_down,
                        mock_take_wheel);
+        PollPointerCapture(engine, windows, system, pointer_capture, wheel_state.trigger_held, wheel_state.stick_y,
+                           wheel_state.stick_active, wheel_state.stick_debug);
+        if (native_ok && native.vr_overlay != nullptr) {
+            pointer_visuals.Ensure(static_cast<vr::IVROverlay*>(native.vr_overlay), native.generation);
+        }
+        PollWindowsPointer(engine, windows, system, hmd_pose, hmd_valid, pointer_state, pointer_capture.active,
+                           wheel_state.trigger_held, wheel_state.stick_y, wheel_state.stick_active, pointer_visuals,
+                           wheel_state.devices, pointer_capture.hand);
         if (mock_take_operate != nullptr) {
             const int32_t request = mock_take_operate();
             if (request != 0) {
@@ -3295,6 +3782,7 @@ void EngineThreadMain() {
     }
     windows.clear();
     engine.wheel_active_mask.store(0);
+    engine.pointer_interacting_mask.store(0);
     engine.operate_mode.store(0);
     {
         std::lock_guard<std::mutex> lock(engine.mutex);

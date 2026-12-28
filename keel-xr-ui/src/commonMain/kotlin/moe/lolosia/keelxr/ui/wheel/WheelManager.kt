@@ -68,7 +68,7 @@ class WheelManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defau
         if (!value && opened) close(0L, "hidden")
     }
 
-    /** 系统内置右扇区（操作模式）开关；关闭后该扇区空出可供插件注册。 */
+    /** 系统内置左扇区（只读模式）开关；关闭后该扇区空出可供插件注册。 */
     fun setSystemOperateEnabled(enabled: Boolean) {
         registry.systemOperateEnabled = enabled
         validateHover()
@@ -109,7 +109,7 @@ class WheelManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defau
         hoveredSlotId = outerHoveredSlot?.id ?: rootHoveredSlot?.id
     }
 
-    /** 根菜单解析后的槽位（含系统内置右扇区操作模式）。 */
+    /** 根菜单解析后的槽位（含系统内置左扇区只读模式）。 */
     fun resolvedSlots(): List<WheelSlot> = registry.resolved()
 
     fun rootSlots(): List<WheelSlot> = registry.resolved()
@@ -169,10 +169,10 @@ class WheelManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defau
 
     // ------------------------------------------------------------------ 展开 / 收起
 
-    /** 展开轮盘；操作模式内默认不展开（轮盘与窗口操作互斥）。 */
+    /** 展开轮盘；只读模式下同样允许展开，用于再次选中「只读模式」恢复交互。 */
     fun open(nowMs: Long, operateMode: Boolean = false): Boolean {
         if (!wheelVisible) return false
-        if (opened || operateMode) return false
+        if (opened) return false
         opened = true
         openedByHold = false
         resetHoverState()
@@ -222,12 +222,7 @@ class WheelManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defau
     fun onWheelKey(pressed: Boolean, nowMs: Long, operateMode: Boolean = false) {
         if (pressed) {
             if (!wheelKeyHeld && !opened) {
-                if (operateMode) {
-                    val target = registry.externalPluginId() ?: WheelDefaults.SYSTEM_PLUGIN_ID
-                    pendingEvents += WheelEvent.OperateToggle(seq = nextSeq(), pluginId = target, enter = false)
-                } else if (wheelVisible) {
-                    if (open(nowMs, operateMode)) openedByHold = true
-                }
+                if (wheelVisible && open(nowMs, operateMode)) openedByHold = true
             }
             wheelKeyHeld = true
             return
@@ -276,17 +271,12 @@ class WheelManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defau
     /**
      * X 键（确认/切换）：
      * - 轮盘展开时确认当前悬停槽位/外层子项；
-     * - 操作模式内请求退出操作模式（发出 [WheelEvent.OperateToggle] enter=false）；
-     * - 空闲时展开轮盘（按 X 唤起习惯）。
+     * - 空闲时展开轮盘（按 X 唤起习惯）；只读/交互切换只走轮盘槽位，不再用 X 直接退出。
      */
+    @Suppress("UNUSED_PARAMETER")
     fun onXKey(nowMs: Long, operateMode: Boolean = false): Boolean {
         if (opened) {
             if (hoveredSlotId != null) confirm(nowMs) else if (!back(nowMs)) cancel(nowMs)
-            return true
-        }
-        if (operateMode) {
-            val target = registry.externalPluginId() ?: WheelDefaults.SYSTEM_PLUGIN_ID
-            pendingEvents += WheelEvent.OperateToggle(seq = nextSeq(), pluginId = target, enter = false)
             return true
         }
         return open(nowMs, operateMode)

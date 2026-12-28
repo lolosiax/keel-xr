@@ -49,12 +49,12 @@ object WheelDefaults {
     const val HUB_TITLE_FONT = 16f
     const val HINT_FONT = 11.5f
 
-    /** 系统内置的「操作模式」槽位：固定在右扇区（0°）。 */
+    /** 系统内置的「只读模式」槽位：固定在左扇区（180°），默认交互态下选中切入只读，再选恢复交互。 */
     fun operateSlot(): WheelSlot = WheelSlot(
         id = OPERATE_SLOT_ID,
         pluginId = SYSTEM_PLUGIN_ID,
-        title = "操作模式",
-        sector = WheelSector.RIGHT,
+        title = "只读模式",
+        sector = WheelSector.LEFT,
         iconId = OPERATE_ICON,
         order = 0,
         action = OPERATE_ACTION,

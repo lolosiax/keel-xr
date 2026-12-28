@@ -55,7 +55,7 @@ class WheelSystemTest {
             WheelDeclaration(
                 pluginId = "keel-plugin-xr-ui",
                 slots = listOf(
-                    demoSlot("keel-plugin-xr-ui.mute", sector = WheelSector.LEFT, payload = "on"),
+                    demoSlot("keel-plugin-xr-ui.mute", sector = WheelSector.RIGHT, payload = "on"),
                     demoSlot("keel-plugin-xr-ui.reset", title = "复位", sector = WheelSector.UP, action = "reset", order = 1),
                 ),
             ),
@@ -69,14 +69,14 @@ class WheelSystemTest {
             (WheelGeometry.slotCenterY(slot) / WheelDefaults.SURFACE_HEIGHT_DP)
 
     @Test
-    fun registryKeepsSystemRightSectorAndAssignsFreeSectors() {
+    fun registryKeepsSystemLeftSectorAndAssignsFreeSectors() {
         val registry = WheelRegistry()
         registry.update(
             WheelDeclaration(
                 pluginId = "p1",
                 slots = listOf(
-                    WheelSlot(id = "p1.operate", pluginId = "p1", title = "抢占右", sector = WheelSector.RIGHT, order = 0),
-                    WheelSlot(id = "p1.mute", pluginId = "p1", title = "静音", sector = WheelSector.LEFT, order = 0),
+                    WheelSlot(id = "p1.operate", pluginId = "p1", title = "抢占左", sector = WheelSector.LEFT, order = 0),
+                    WheelSlot(id = "p1.mute", pluginId = "p1", title = "静音", sector = WheelSector.RIGHT, order = 0),
                     WheelSlot(id = "p1.auto1", pluginId = "p1", title = "自动一", order = 1),
                     WheelSlot(id = "p1.auto2", pluginId = "p1", title = "自动二", order = 2),
                     WheelSlot(id = "p1.hidden", pluginId = "p1", title = "隐藏", sector = WheelSector.DOWN, visible = false, order = 0),
@@ -86,11 +86,12 @@ class WheelSystemTest {
         val resolved = registry.resolved()
         val ids = resolved.map { it.id }
         assertEquals(WheelDefaults.OPERATE_SLOT_ID, ids.first())
-        assertEquals(WheelSector.RIGHT, resolved.first().sector)
-        // 冲突的右扇区被拒绝，不抢系统内置槽位
+        assertEquals(WheelSector.LEFT, resolved.first().sector)
+        assertEquals("只读模式", resolved.first().title)
+        // 冲突的左扇区被拒绝，不抢系统内置槽位
         assertTrue("p1.operate" in registry.lastRejected())
-        assertEquals(WheelSector.LEFT, resolved.first { it.id == "p1.mute" }.sector)
-        // 自动分配按 LEFT→UP→DOWN…，LEFT 已被占，auto 得到 UP/DOWN；隐藏槽位不占位
+        assertEquals(WheelSector.RIGHT, resolved.first { it.id == "p1.mute" }.sector)
+        // 自动分配按 LEFT→UP→DOWN…，LEFT 已被系统占用，auto 得到 UP/DOWN；隐藏槽位不占位
         assertEquals(WheelSector.UP, resolved.first { it.id == "p1.auto1" }.sector)
         assertEquals(WheelSector.DOWN, resolved.first { it.id == "p1.auto2" }.sector)
         assertFalse(ids.contains("p1.hidden"))
@@ -102,7 +103,7 @@ class WheelSystemTest {
         manager.updateDeclaration(
             WheelDeclaration(
                 pluginId = "p",
-                slots = listOf(demoSlot("p.mute", sector = WheelSector.LEFT, enabled = false)),
+                slots = listOf(demoSlot("p.mute", sector = WheelSector.RIGHT, enabled = false)),
             ),
         )
         manager.open(0)
@@ -160,7 +161,7 @@ class WheelSystemTest {
     }
 
     @Test
-    fun rightSectorSelectRequestsOperateModeToggle() {
+    fun systemSlotSelectRequestsReadOnlyToggle() {
         val manager = managerWithDemoSlots()
         manager.onWheelKey(true, 0)
         val operate = manager.resolvedSlots().first { it.id == WheelDefaults.OPERATE_SLOT_ID }
@@ -176,7 +177,7 @@ class WheelSystemTest {
     }
 
     @Test
-    fun xKeySemanticsInIdleOpenAndOperateMode() {
+    fun xKeyAndWheelKeyOpenWheelRegardlessOfOperateMode() {
         val manager = managerWithDemoSlots()
         // 空闲按 X → 展开轮盘
         assertTrue(manager.onXKey(0, operateMode = false))
@@ -187,18 +188,17 @@ class WheelSystemTest {
         assertFalse(manager.opened)
         assertTrue(manager.drainEvents().any { it is WheelEvent.Cancel })
 
-        // 操作模式内按 X → 请求退出操作模式，不展开轮盘
+        // 交互态按 X 同样只展开轮盘，不再直接请求退出交互态
         manager.drainEvents()
         assertTrue(manager.onXKey(20, operateMode = true))
-        assertFalse(manager.opened)
-        val toggle = manager.drainEvents().filterIsInstance<WheelEvent.OperateToggle>().single()
-        assertFalse(toggle.enter)
+        assertTrue(manager.opened)
+        assertFalse(manager.drainEvents().any { it is WheelEvent.OperateToggle })
 
-        // 操作模式内按轮盘键不展开
-        manager.onWheelKey(true, 30, operateMode = true)
-        assertFalse(manager.opened)
-        manager.onWheelKey(false, 40, operateMode = true)
-        assertFalse(manager.opened)
+        // 交互态/只读态下按住轮盘键都能展开轮盘
+        manager.onWheelKey(false, 30, operateMode = true)
+        manager.close(35)
+        manager.onWheelKey(true, 40, operateMode = true)
+        assertTrue(manager.opened)
     }
 
     @Test
@@ -212,7 +212,7 @@ class WheelSystemTest {
 
         // 按扇区注入选择（mock /wheel select）：自动展开并触发
         manager.drainEvents()
-        assertEquals("keel-plugin-xr-ui.mute", manager.selectSector(WheelSector.LEFT, 20))
+        assertEquals("keel-plugin-xr-ui.mute", manager.selectSector(WheelSector.RIGHT, 20))
         assertFalse(manager.opened)
         assertEquals("keel-plugin-xr-ui.mute", manager.lastSelectedSlotId)
         assertEquals(20L, manager.lastSelectionMs)
@@ -225,7 +225,7 @@ class WheelSystemTest {
             WheelDeclaration(
                 pluginId = "vrc-panel",
                 mode = WheelHostMode.EXTERNAL,
-                slots = listOf(demoSlot("ext.mute", sector = WheelSector.LEFT, payload = "x")),
+                slots = listOf(demoSlot("ext.mute", sector = WheelSector.RIGHT, payload = "x")),
             ),
         )
         manager.updateDeclaration(WheelDeclaration(pluginId = "keel-plugin-xr-ui", slots = listOf(demoSlot("other.up", sector = WheelSector.UP))))
@@ -253,7 +253,7 @@ class WheelSystemTest {
         assertEquals(WheelDefaults.SURFACE_WIDTH_DP, list.width)
         assertEquals(WheelDefaults.SURFACE_HEIGHT_DP, list.height)
         assertTrue(list.commands.any { it is DrawCommand.Text && it.text == "轮盘" })
-        assertTrue(list.commands.any { it is DrawCommand.Text && it.text == "操作模式" })
+        assertTrue(list.commands.any { it is DrawCommand.Text && it.text == "只读模式" })
         assertTrue(list.commands.any { it is DrawCommand.Text && it.text == "静音" })
         val idleCount = list.commands.size
 
@@ -290,7 +290,7 @@ class WheelSystemTest {
         manager.updateDeclaration(
             WheelDeclaration(
                 pluginId = "keel-plugin-xr-ui",
-                slots = listOf(demoSlot("keel-plugin-xr-ui.mute", sector = WheelSector.LEFT, visible = false)),
+                slots = listOf(demoSlot("keel-plugin-xr-ui.mute", sector = WheelSector.RIGHT, visible = false)),
             ),
         )
         assertTrue(manager.visualSignature() != hovered)
@@ -313,7 +313,7 @@ class WheelSystemTest {
             WheelDeclaration(
                 pluginId = "keel-plugin-xr-ui",
                 slots = listOf(
-                    demoSlot("keel-plugin-xr-ui.mute", sector = WheelSector.LEFT),
+                    demoSlot("keel-plugin-xr-ui.mute", sector = WheelSector.RIGHT),
                     demoSlot(
                         "keel-plugin-xr-ui.more",
                         title = "更多",
@@ -404,16 +404,16 @@ class WheelSystemTest {
         assertFalse(manager.opened)
         assertNull(manager.renderList(20))
 
-        // 关闭系统内置右扇区后，右扇区可被插件注册占用
+        // 关闭系统内置左扇区后，左扇区可被插件注册占用
         manager.setSystemOperateEnabled(false)
         manager.updateDeclaration(
             WheelDeclaration(
                 pluginId = "vrc-panel",
-                slots = listOf(demoSlot("vrcp.mute", title = "静音", sector = WheelSector.RIGHT, action = "toggleMute")),
+                slots = listOf(demoSlot("vrcp.mute", title = "静音", sector = WheelSector.LEFT, action = "toggleMute")),
             ),
         )
-        val right = manager.resolvedSlots().firstOrNull { it.id == "vrcp.mute" }
-        assertNotNull(right)
-        assertEquals(WheelSector.RIGHT, right.sector)
+        val left = manager.resolvedSlots().firstOrNull { it.id == "vrcp.mute" }
+        assertNotNull(left)
+        assertEquals(WheelSector.LEFT, left.sector)
     }
 }

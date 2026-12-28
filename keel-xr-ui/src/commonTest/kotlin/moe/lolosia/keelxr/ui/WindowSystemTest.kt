@@ -125,7 +125,7 @@ class WindowSystemTest {
     }
 
     @Test
-    fun operateModeGatesContentAndBlankClickExits() {
+    fun operateModeGatesContentAndBlankClickDoesNotExit() {
         val (manager, entry) = managerWithWindow()
         val layout = entry.layout()
         // 只读态：内容区事件被丢弃
@@ -140,27 +140,25 @@ class WindowSystemTest {
         assertTrue(manager.drainEvents().any { it.type == WindowEventType.ACTIVE_CHANGED && it.state.activeKey == entry.key })
         assertEquals(WindowPointerAction.CHROME, manager.onPointerUp(entry.key, 0.2f, 0.3f, 210))
 
-        // 透明操作区空白按下并抬起 → 退出操作模式并清空激活
+        // 透明操作区空白按下并抬起：保持交互态与当前激活窗口（只读切换只走轮盘）
         val blankX = manager.normX(entry, layout.capsule.x - 30f)
         val blankY = manager.normY(entry, layout.strip.centerY)
         assertEquals(WindowPointerAction.BLANK, manager.onPointerDown(entry.key, blankX, blankY, 300))
         assertEquals(WindowPointerAction.BLANK, manager.onPointerUp(entry.key, blankX, blankY, 320))
-        assertFalse(manager.operateMode)
-        assertNull(manager.activeKey)
-        val exitEvents = manager.drainEvents()
-        assertTrue(exitEvents.any { it.type == WindowEventType.OPERATE_MODE_CHANGED && !it.state.operateMode })
-        assertTrue(exitEvents.any { it.type == WindowEventType.ACTIVE_CHANGED && it.state.activeKey == null })
+        assertTrue(manager.operateMode)
+        assertEquals(entry.key, manager.activeKey)
+        assertTrue(manager.drainEvents().isEmpty())
     }
 
     @Test
-    fun outsidePointerAlsoExitsOperateMode() {
+    fun outsidePointerDoesNotExitOperateMode() {
         val (manager, _) = managerWithWindow()
         manager.setOperateMode(true, 0)
         manager.drainEvents()
         assertEquals(WindowPointerAction.BLANK, manager.onOutsidePointerDown(10))
         assertEquals(WindowPointerAction.BLANK, manager.onOutsidePointerUp(20))
-        assertFalse(manager.operateMode)
-        assertTrue(manager.drainEvents().any { it.type == WindowEventType.OPERATE_MODE_CHANGED })
+        assertTrue(manager.operateMode)
+        assertTrue(manager.drainEvents().isEmpty())
     }
 
     @Test
@@ -235,9 +233,9 @@ class WindowSystemTest {
         val deltaW = 103f / layout.surfaceWidth
         val deltaH = 57f / layout.surfaceHeight
         manager.onPointerMove(entry.key, startX + deltaW, startY + deltaH, 20)
-        // 默认 DPI 1.25 × MEDIUM LOD(0.75×2.0=1.5) 受 2560 纹理上限约束，宽夹到 1336dp
-        assertEquals(1336f, entry.logicalWidthDp)
-        assertEquals(776f, entry.logicalHeightDp)
+        // 窗口以中心为锚点，右下角位移按宽高增量的两倍换算后吸附到 4dp：1280+206→1488、720+114→836
+        assertEquals(1488f, entry.logicalWidthDp)
+        assertEquals(836f, entry.logicalHeightDp)
         manager.onPointerUp(entry.key, startX + deltaW, startY + deltaH, 30)
         assertNull(entry.drag)
         val events = manager.drainEvents()
@@ -245,7 +243,7 @@ class WindowSystemTest {
         val effects = manager.drainEffects()
         val geometry = effects.filterIsInstance<WindowEffect.Geometry>().lastOrNull()
         assertNotNull(geometry)
-        assertEquals(1336f, geometry.cardWidthDp)
+        assertEquals(1488f, geometry.cardWidthDp)
 
         // 大幅向左上拖 → 夹到最小 320×240
         manager.onPointerDown(entry.key, startX, startY, 40)

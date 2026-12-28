@@ -12,7 +12,7 @@ import moe.lolosia.keelxr.api.WindowPlacementMode
  * 布局/绘制只读本对象，不直接依赖原生后端。
  */
 class WindowEntry(
-    val declaration: WindowDeclaration,
+    var declaration: WindowDeclaration,
     initialPose: WindowPose,
     initialLocked: Boolean = false,
     initialOpacity: Float = declaration.opacity,

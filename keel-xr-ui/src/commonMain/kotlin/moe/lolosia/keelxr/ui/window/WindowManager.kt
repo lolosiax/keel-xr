@@ -8,6 +8,7 @@ import moe.lolosia.keelxr.api.WindowDeclaration
 import moe.lolosia.keelxr.api.WindowEvent
 import moe.lolosia.keelxr.api.WindowEventSource
 import moe.lolosia.keelxr.api.WindowEventType
+import moe.lolosia.keelxr.api.WindowFrame
 import moe.lolosia.keelxr.api.WindowLodState
 import moe.lolosia.keelxr.api.WindowPlacementMode
 import moe.lolosia.keelxr.api.WindowSize
@@ -16,7 +17,7 @@ import moe.lolosia.keelxr.ui.theme.VrcColorSchemePresets
 import moe.lolosia.keelxr.ui.theme.VrcTheme
 
 /**
- * 窗口管理器：全局操作模式 / 唯一激活窗口 / 每窗口的锁定、DPI、尺寸、缩放与极坐标移动、tooltip、
+ * 窗口管理器：全局交互/只读模式 / 唯一激活窗口 / 每窗口的锁定、DPI、尺寸、缩放与极坐标移动、tooltip、
  * 扩展工具栏计时以及 LOD 评估；输出快照事件（[WindowEvent]）与宿主副作用（[WindowEffect]）。
  *
  * 所有时间由调用方传入 `nowMs`，状态机无内部时钟，便于确定性单测与预览。
@@ -292,7 +293,7 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
             updateDrag(entry, drag, layout, normX, normY, nowMs)
             return WindowPointerAction.CHROME
         }
-        val hit = layout.hitTest(x, y, entry.expandedToolbar, entry.locked, operate = true)
+        val hit = hitTestWindow(entry, layout, x, y)
         val nextHover = hit.button?.takeIf { entry.isButtonEnabled(it) }
         if (nextHover != entry.hoveredButton) {
             entry.hoveredButton = nextHover
@@ -332,7 +333,7 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
         val layout = entry.layout()
         val x = normX * layout.surfaceWidth
         val y = normY * layout.surfaceHeight
-        val hit = layout.hitTest(x, y, entry.expandedToolbar, entry.locked, operate = true)
+        val hit = hitTestWindow(entry, layout, x, y)
         if (hit.kind == WindowHitKind.BLANK) {
             blankDown = true
             return WindowPointerAction.BLANK
@@ -405,7 +406,7 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
         }
         if (blankDown) {
             blankDown = false
-            if (operateMode) setOperateMode(false, nowMs, WindowEventSource.USER)
+            // 窗口内空白区点击不再退出交互态：只读/交互切换只由轮盘槽位控制
             return WindowPointerAction.BLANK
         }
         val entry = windowKey?.let { window(it) } ?: return WindowPointerAction.IGNORE
@@ -423,7 +424,7 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
         entry.pressedButton = null
         if (!operateMode) return WindowPointerAction.IGNORE
         if (pressed != null) {
-            val hit = layout.hitTest(x, y, entry.expandedToolbar, entry.locked, operate = true)
+            val hit = hitTestWindow(entry, layout, x, y)
             if ((hit.kind == WindowHitKind.CAPSULE_BUTTON || hit.kind == WindowHitKind.EXT_BUTTON) &&
                 hit.button == pressed && entry.isButtonEnabled(pressed)
             ) {
@@ -434,7 +435,7 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
         return WindowPointerAction.CHROME
     }
 
-    /** 指针在全部窗口之外按下（控制器射线未命中任何窗口）；操作态下抬起即退出操作模式。 */
+    /** 指针在全部窗口之外按下（控制器射线未命中任何窗口）；点击窗口外不再退出交互态。 */
     fun onOutsidePointerDown(nowMs: Long): WindowPointerAction {
         if (!operateMode || isSettingsModalOpen()) return WindowPointerAction.IGNORE
         blankDown = true
@@ -444,7 +445,6 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
     fun onOutsidePointerUp(nowMs: Long): WindowPointerAction {
         if (!blankDown || isSettingsModalOpen()) return WindowPointerAction.IGNORE
         blankDown = false
-        if (operateMode) setOperateMode(false, nowMs, WindowEventSource.USER)
         return WindowPointerAction.BLANK
     }
 
@@ -572,11 +572,14 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
         val entry = window(key) ?: return false
         if (!force && (entry.locked || !entry.capabilities.resizable)) return false
         val layout = entry.layout()
+        // 逻辑尺寸上限只按 DPI 与物理宽度上限计算，不随 LOD/基础增益变化：
+        // 否则同一窗口在 HIGH 档会被夹得比初始尺寸还小（拖拽松手瞬移变小、无法再放大）。
+        // 实际栅格超出 2560×1600 时由 WindowLodMath.textureSize 统一降采样兜底。
         val maxCardW = minOf(
-            WindowChromeMetrics.maxTextureWidth / (entry.dpi * entry.lodScale).coerceAtLeast(0.01f) - WindowChromeMetrics.dpiColumnWidth,
+            WindowChromeMetrics.maxTextureWidth / entry.dpi.coerceAtLeast(0.01f) - WindowChromeMetrics.dpiColumnWidth,
             WindowChromeMetrics.maxPhysicalWidthMeters * entry.baseDpPerMeter / entry.dpi.coerceAtLeast(0.01f),
         )
-        val maxCardH = WindowChromeMetrics.maxTextureHeight / (entry.dpi * entry.lodScale).coerceAtLeast(0.01f) - WindowChromeMetrics.stripHeight
+        val maxCardH = WindowChromeMetrics.maxTextureHeight / entry.dpi.coerceAtLeast(0.01f) - WindowChromeMetrics.stripHeight
         val width = snapSize(widthDp.coerceIn(WindowChromeMetrics.minLogicalWidth, maxCardW.coerceAtLeast(WindowChromeMetrics.minLogicalWidth)))
         val height = snapSize(heightDp.coerceIn(WindowChromeMetrics.minLogicalHeight, maxCardH.coerceAtLeast(WindowChromeMetrics.minLogicalHeight)))
         if (width == entry.logicalWidthDp && height == entry.logicalHeightDp) return false
@@ -655,6 +658,11 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
             h = h * 31 + entry.settingsOpen.hashCode()
             h = h * 31 + (entry.hoveredSettings?.ordinal ?: -1)
             h = h * 31 + (entry.forceLodTierOverride?.ordinal ?: -1)
+            h = h * 31 + entry.declaration.frame.ordinal
+            h = h * 31 + entry.declaration.background.ordinal
+            h = h * 31 + entry.declaration.themeId.hashCode()
+            h = h * 31 + ((entry.declaration.backgroundOpacity ?: -1f) * 100f).roundToInt()
+            h = h * 31 + entry.capabilities.hashCode()
             h = h * 31 + (entry.widthMetersAtDpi1 * 100f).roundToInt()
             h = h * 31 + (entry.opacity * 100f).roundToInt()
             h = h * 31 + (entry.resolutionScale * 100f).roundToInt()
@@ -680,6 +688,18 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
             emit(WindowEventType.ACTIVE_CHANGED, entry, source)
         }
     }
+
+    /** 非 BASELINE 边框不参与控件命中（无控件纯表面只响应内容/卡片，避免透明控件被误点）。 */
+    private fun hitTestWindow(entry: WindowEntry, layout: WindowLayout, x: Float, y: Float): WindowHit =
+        if (entry.declaration.frame == WindowFrame.BASELINE) {
+            layout.hitTest(x, y, entry.expandedToolbar, entry.locked, operate = true)
+        } else {
+            when {
+                layout.content.contains(x, y) -> WindowHit.Content
+                layout.card.contains(x, y) -> WindowHit.Card
+                else -> WindowHit.None
+            }
+        }
 
     private fun leavePointer(entry: WindowEntry, nowMs: Long) {
         entry.hoveredButton = null
@@ -1058,16 +1078,18 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
                 }
             }
             is WindowDrag.Resize -> {
-                drag.accumWidthDp += (normX - drag.lastNormX) * drag.startSurfaceWidthDp
-                drag.accumHeightDp += (normY - drag.lastNormY) * drag.startSurfaceHeightDp
+                // 窗口以中心为锚点，右下角位移只有窗口宽高变化量的一半；
+                // 乘 2 后抓取角才能 1:1 跟随激光在冻结面板上的移动距离。
+                drag.accumWidthDp += (normX - drag.lastNormX) * drag.startSurfaceWidthDp * 2f
+                drag.accumHeightDp += (normY - drag.lastNormY) * drag.startSurfaceHeightDp * 2f
                 drag.lastNormX = normX
                 drag.lastNormY = normY
                 val maxCardW = minOf(
-                    WindowChromeMetrics.maxTextureWidth / (entry.dpi * entry.lodScale).coerceAtLeast(0.01f) -
+                    WindowChromeMetrics.maxTextureWidth / entry.dpi.coerceAtLeast(0.01f) -
                         WindowChromeMetrics.dpiColumnWidth,
                     WindowChromeMetrics.maxPhysicalWidthMeters * entry.baseDpPerMeter / entry.dpi.coerceAtLeast(0.01f),
                 )
-                val maxCardH = WindowChromeMetrics.maxTextureHeight / (entry.dpi * entry.lodScale).coerceAtLeast(0.01f) -
+                val maxCardH = WindowChromeMetrics.maxTextureHeight / entry.dpi.coerceAtLeast(0.01f) -
                     WindowChromeMetrics.stripHeight
                 val width = snapSize(
                     (drag.startWidthDp + drag.accumWidthDp)
@@ -1151,11 +1173,11 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
         entry.dpi = clamped
         // 最小宽度（Android sw）式语义：物理宽度不变，DPI 升高则屏幕能容纳的 dp 减少、界面元素变大
         val maxCardW = minOf(
-            WindowChromeMetrics.maxTextureWidth / (clamped * entry.lodScale).coerceAtLeast(0.01f) -
+            WindowChromeMetrics.maxTextureWidth / clamped.coerceAtLeast(0.01f) -
                 WindowChromeMetrics.dpiColumnWidth,
             WindowChromeMetrics.maxPhysicalWidthMeters * entry.baseDpPerMeter / clamped.coerceAtLeast(0.01f),
         )
-        val maxCardH = WindowChromeMetrics.maxTextureHeight / (clamped * entry.lodScale).coerceAtLeast(0.01f) -
+        val maxCardH = WindowChromeMetrics.maxTextureHeight / clamped.coerceAtLeast(0.01f) -
             WindowChromeMetrics.stripHeight
         val width = snapSize(
             (entry.widthMetersAtDpi1 * entry.baseDpPerMeter / clamped)

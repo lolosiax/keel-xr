@@ -33,6 +33,10 @@ data class WindowDeclaration(
     val rollDeg: Float = 0f,
     /** 初始 Overlay 不透明度（0.3~1.0，宿主夹取）。 */
     val opacity: Float = 1f,
+    /** 窗口配色：空串跟随宿主系统主题；否则取 VrcColorSchemePresets 中的配色 id。 */
+    val themeId: String = "",
+    /** 卡片背景不透明度（0..1）；null 使用默认材质。只影响面板背景，不改变整体 Overlay 不透明度。 */
+    val backgroundOpacity: Float? = null,
 ) {
     companion object {
         /** 生成指定纵横比预设对应的默认逻辑尺寸。 */
