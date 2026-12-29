@@ -487,6 +487,14 @@ class ImeDemoController(
                 message = "语音输入尚未接入；当前可使用系统输入法、实体键盘或屏幕键盘。"
             }
             VirtualKeyboardAction.MODIFIER -> Unit
+            VirtualKeyboardAction.TOGGLE_WINDOW_CHROME -> {
+                keyboardState = keyboardState.copy(windowChromeVisible = !keyboardState.windowChromeVisible)
+                message = if (keyboardState.windowChromeVisible) {
+                    "已显示键盘窗口控件按键。"
+                } else {
+                    "已隐藏键盘窗口控件按键。"
+                }
+            }
             VirtualKeyboardAction.BACKSPACE -> {
                 if (isComposingState()) {
                     if (ImeHostNative.loaded && nativeFocused) {

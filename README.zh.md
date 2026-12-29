@@ -10,7 +10,7 @@
 
 中文 · [English](README.md)
 
-[模块](#模块) · [核心能力](#核心能力) · [构建与测试](#构建与测试) · [上游协议](#上游协议) · [第三方与许可](#第三方与许可) · [文档](#文档)
+[界面预览](#界面预览) · [模块](#模块) · [核心能力](#核心能力) · [构建与测试](#构建与测试) · [上游协议](#上游协议) · [第三方与许可](#第三方与许可) · [文档](#文档)
 
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.4.20-7F52FF?logo=kotlin&logoColor=white)](https://kotlinlang.org)
 [![Kotlin/Native](https://img.shields.io/badge/Kotlin%2FNative-mingwX64-7F52FF)](https://kotlinlang.org/docs/native-overview.html)
@@ -27,6 +27,25 @@
 - **VR 宿主**：`keel-plugin-xr-ui` 以 Keel 插件形式承载外部窗口、系统轮盘、窗口控件、主题与虚拟键盘 IME。
 - **桌面宿主**：`keel-plugin-xr-desktop` 在桌面主面板中承载各业务插件提交的 KXDL 页面帧，并转发键鼠 / 方向键 / 文本输入。
 - **OpenVR 原生层**：`keel-xr-openvr` 封装 OpenVR 会话、overlay、轮盘与输入事件；开发用 `ovr-mock-plugin` 提供无头 mock 运行时。
+
+## 界面预览
+
+> 以下图片由 `keel-xr-ui-preview` 的 JVM 预览器直接执行 DisplayList 生成，与 VR / 桌面后端渲染同源。
+
+| 声明式 UI 画廊 | 组件库 × 尺寸 × 主题 |
+| --- | --- |
+| ![声明式 UI 画廊](assets/screenshots/ui-gallery.png) | ![组件库 × 尺寸 × 主题](assets/screenshots/components-themes.png) |
+| 约束布局、云母卡片、按钮 / 输入 / 进度等基础控件 | 同一组件库在紧凑 / 宽屏、浅色云母 / VRC 暗色下的一致渲染 |
+
+| 窗口外壳与设置 | 系统轮盘 |
+| --- | --- |
+| ![窗口外壳与设置](assets/screenshots/window-settings.png) | ![系统轮盘](assets/screenshots/system-wheel.png) |
+| 标题栏、胶囊工具栏、DPI 与窗口设置弹窗 | 槽位扇区、中心提示与悬停高亮 |
+
+| 虚拟键盘与 IME | 整屏候选词面板 |
+| --- | --- |
+| ![虚拟键盘与 IME](assets/screenshots/keyboard-ime.png) | ![整屏候选词面板](assets/screenshots/keyboard-candidates.png) |
+| 传统五排布局、组合预编辑气泡与候选条 | 展开整屏候选面板，支持翻页与选词 |
 
 ## 模块
 
