@@ -34,7 +34,7 @@ class ImeDemoScreen(
                 column(modifier = Modifier().weight(1f), spacing = 1f) {
                     text("IME 与虚拟键盘演示", fontSize = style.fontSizeTitle, weight = style.weightSemiBold)
                     text(
-                        "传统布局 · 符号大全 · Shift 中英文 · Tab 切换输入框 · 输入框亲和性（文本/数字/密码/邮箱）",
+                        "虚拟键盘 · 符号大全 · Shift 中英文 · Tab 切换输入框 · 输入框亲和性（文本/数字/密码/邮箱）",
                         fontSize = style.fontSizeCaption,
                         color = colors.textSecondary,
                     )

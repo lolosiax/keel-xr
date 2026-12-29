@@ -290,10 +290,11 @@ RECT FitRect(const RECT& client, int width, int height) {
 // 预览默认 2:1（1280x640），方便在单目视图与左右眼并排的双目调试视图之间切换
 constexpr int kDefaultSceneWidth = 1280;
 constexpr int kDefaultSceneHeight = 640;
-constexpr int kMaxSceneWidth = 1600;
-constexpr int kMaxSceneHeight = 1000;
-constexpr int kMaxOutputWidth = 2560;
-constexpr int kMaxOutputHeight = 1600;
+// 输出/场景上限按物理像素放宽，高 DPI（150%/200%）下客户端物理像素与缓冲保持 1:1，不做二次缩放。
+constexpr int kMaxSceneWidth = 3840;
+constexpr int kMaxSceneHeight = 2400;
+constexpr int kMaxOutputWidth = 3840;
+constexpr int kMaxOutputHeight = 2400;
 int g_scene_width = kDefaultSceneWidth;
 int g_scene_height = kDefaultSceneHeight;
 int g_output_width = kDefaultSceneWidth;
@@ -1343,6 +1344,16 @@ LRESULT CALLBACK PreviewWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM l
             }
             return 0;
         }
+        case WM_DPICHANGED: {
+            const RECT* suggested = reinterpret_cast<const RECT*>(lparam);
+            if (suggested != nullptr) {
+                SetWindowPos(hwnd, nullptr, suggested->left, suggested->top, suggested->right - suggested->left,
+                             suggested->bottom - suggested->top, SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+            if (state != nullptr) ReleaseBackBuffer(*state);
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        }
         case WM_CAPTURECHANGED: {
             if (state != nullptr && state->captured && reinterpret_cast<HWND>(lparam) != hwnd) {
                 state->captured = false;
@@ -1553,7 +1564,8 @@ LRESULT CALLBACK PreviewWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM l
                         scene_info.bmiHeader.biPlanes = 1;
                         scene_info.bmiHeader.biBitCount = 32;
                         scene_info.bmiHeader.biCompression = BI_RGB;
-                        SetStretchBltMode(state->back_dc, HALFTONE);
+                        const bool scene_one_to_one = view.out_w == target.width && view.out_h == target.height;
+                        SetStretchBltMode(state->back_dc, scene_one_to_one ? COLORONCOLOR : HALFTONE);
                         StretchDIBits(state->back_dc, view.out_x, view.out_y, view.out_w, view.out_h, 0, 0, target.width,
                                       target.height, target.pixels.data(), &scene_info, DIB_RGB_COLORS, SRCCOPY);
                     }
@@ -1574,26 +1586,34 @@ LRESULT CALLBACK PreviewWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM l
 
                     SetBkMode(state->back_dc, TRANSPARENT);
                     SetTextColor(state->back_dc, RGB(196, 216, 232));
-                    HFONT hint_font = CreateFontW(-20, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                    // 提示文字和标注随物理像素密度缩放，避免高 DPI 下显得过小。
+                    const float ui_scale = std::max(1.0f, static_cast<float>(g_output_height) / 640.0f);
+                    const int hint_font_px = std::max(12, static_cast<int>(std::lround(20.0f * ui_scale)));
+                    const int margin = static_cast<int>(std::lround(12.0f * ui_scale));
+                    HFONT hint_font = CreateFontW(-hint_font_px, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
                                                   OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
                                                   DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei UI");
                     HGDIOBJ old_font = hint_font != nullptr ? SelectObject(state->back_dc, hint_font) : nullptr;
                     if (view_count == 2) {
                         // 双目调试：中缝 + 左右眼标注
-                        HPEN divider = CreatePen(PS_SOLID, 2, RGB(90, 112, 144));
+                        HPEN divider = CreatePen(PS_SOLID, std::max(1, static_cast<int>(std::lround(2.0f * ui_scale))),
+                                                 RGB(90, 112, 144));
                         HGDIOBJ old_pen = SelectObject(state->back_dc, divider);
                         MoveToEx(state->back_dc, g_output_width / 2, 0, nullptr);
                         LineTo(state->back_dc, g_output_width / 2, g_output_height);
                         SelectObject(state->back_dc, old_pen);
                         DeleteObject(divider);
-                        RECT left_label = {12, 8, g_output_width / 2 - 12, 36};
-                        RECT right_label = {g_output_width / 2 + 12, 8, g_output_width - 12, 36};
+                        const int label_h = static_cast<int>(std::lround(36.0f * ui_scale));
+                        RECT left_label = {margin, 8, g_output_width / 2 - margin, label_h};
+                        RECT right_label = {g_output_width / 2 + margin, 8, g_output_width - margin, label_h};
                         DrawTextW(state->back_dc, L"左眼 · 天蓝物体 · 按 B 切单目", -1, &left_label,
                                   DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
                         DrawTextW(state->back_dc, L"右眼 · 淡紫物体 · 按 B 切单目", -1, &right_label,
                                   DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
                     }
-                    RECT hint_rect = {12, g_output_height - 34, g_output_width - 12, g_output_height - 8};
+                    const int hint_h = static_cast<int>(std::lround(34.0f * ui_scale));
+                    RECT hint_rect = {margin, g_output_height - hint_h, g_output_width - margin,
+                                      g_output_height - static_cast<int>(std::lround(8.0f * ui_scale))};
                     DrawTextW(state->back_dc,
                               view_count == 2
                                   ? L"双目调试视图（左右眼并排） · B 切单目 · WASD 移动 · 左键空白处锁定鼠标后移动鼠标转视角 · Esc 解除锁定/取消 · 按住 R/Alt 打开轮盘"
@@ -1603,7 +1623,7 @@ LRESULT CALLBACK PreviewWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM l
                     if (hint_font != nullptr) DeleteObject(hint_font);
                     if (GetTickCount64() < g_rt.haptic_until_ms.load()) {
                         HBRUSH haptic_brush = CreateSolidBrush(RGB(255, 180, 60));
-                        RECT bar = {0, 0, g_output_width, 6};
+                        RECT bar = {0, 0, g_output_width, std::max(3, static_cast<int>(std::lround(6.0f * ui_scale)))};
                         FillRect(state->back_dc, &bar, haptic_brush);
                         DeleteObject(haptic_brush);
                     }
@@ -1624,7 +1644,53 @@ LRESULT CALLBACK PreviewWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM l
     return DefWindowProcW(hwnd, message, wparam, lparam);
 }
 
+// ---- 预览窗口 DPI 感知：按物理像素 1:1 渲染与呈现，避免 Windows 对 DPI 虚拟化位图做二次拉伸 ----
+// 通过动态 GetProcAddress 兼容不同 Windows SDK / MinGW 头文件，仅对预览窗口线程启用 Per-Monitor V2。
+constexpr LONG_PTR kPreviewDpiAwareV2 = -4;
+constexpr LONG_PTR kPreviewDpiAwareV1 = -3;
+
+void EnablePreviewThreadDpiAwareness() {
+    HMODULE user32 = GetModuleHandleW(L"user32.dll");
+    if (user32 == nullptr) return;
+    using SetThreadDpiAwarenessContextFn = HANDLE(WINAPI*)(HANDLE);
+    auto set_context = reinterpret_cast<SetThreadDpiAwarenessContextFn>(
+        GetProcAddress(user32, "SetThreadDpiAwarenessContext"));
+    if (set_context == nullptr) return;
+    if (set_context(reinterpret_cast<HANDLE>(kPreviewDpiAwareV2)) == nullptr) {
+        set_context(reinterpret_cast<HANDLE>(kPreviewDpiAwareV1));
+    }
+}
+
+UINT QueryPreviewSystemDpi() {
+    HMODULE user32 = GetModuleHandleW(L"user32.dll");
+    if (user32 != nullptr) {
+        using GetDpiForSystemFn = UINT(WINAPI*)();
+        auto get_dpi = reinterpret_cast<GetDpiForSystemFn>(GetProcAddress(user32, "GetDpiForSystem"));
+        if (get_dpi != nullptr) {
+            const UINT dpi = get_dpi();
+            if (dpi >= 96) return dpi;
+        }
+    }
+    HDC dc = GetDC(nullptr);
+    if (dc == nullptr) return 96;
+    const int dpi = GetDeviceCaps(dc, LOGPIXELSX);
+    ReleaseDC(nullptr, dc);
+    return dpi >= 96 ? static_cast<UINT>(dpi) : 96;
+}
+
+void AdjustPreviewWindowRect(RECT* rect, UINT dpi) {
+    HMODULE user32 = GetModuleHandleW(L"user32.dll");
+    if (user32 != nullptr) {
+        using AdjustWindowRectExForDpiFn = BOOL(WINAPI*)(LPRECT, DWORD, BOOL, DWORD, UINT);
+        auto adjust = reinterpret_cast<AdjustWindowRectExForDpiFn>(
+            GetProcAddress(user32, "AdjustWindowRectExForDpi"));
+        if (adjust != nullptr && adjust(rect, WS_OVERLAPPEDWINDOW, FALSE, 0, dpi)) return;
+    }
+    AdjustWindowRect(rect, WS_OVERLAPPEDWINDOW, FALSE);
+}
+
 void PreviewWindowThreadMain() {
+    EnablePreviewThreadDpiAwareness();
     HINSTANCE instance = GetModuleHandleW(nullptr);
     WNDCLASSEXW wc = {};
     wc.cbSize = sizeof(wc);
@@ -1633,9 +1699,13 @@ void PreviewWindowThreadMain() {
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wc.lpszClassName = L"OvrMockPreviewWindow";
     RegisterClassExW(&wc);
-    // 默认 2:1（1280x640），方便在单目画面与左右眼并排的双目调试视图间切换
-    RECT window_rect = {0, 0, 1280, 640};
-    AdjustWindowRect(&window_rect, WS_OVERLAPPEDWINDOW, FALSE);
+    // 默认 2:1（1280×640 逻辑像素），按系统 DPI 换算为物理像素客户区，保证 1 逻辑像素 = 1/96 英寸、1 缓冲像素 = 1 物理像素。
+    const UINT system_dpi = QueryPreviewSystemDpi();
+    const float dpi_scale = static_cast<float>(system_dpi) / 96.0f;
+    const int initial_client_w = std::max(1, static_cast<int>(std::lround(1280.0f * dpi_scale)));
+    const int initial_client_h = std::max(1, static_cast<int>(std::lround(640.0f * dpi_scale)));
+    RECT window_rect = {0, 0, initial_client_w, initial_client_h};
+    AdjustPreviewWindowRect(&window_rect, system_dpi);
     HWND hwnd = CreateWindowExW(0, L"OvrMockPreviewWindow", L"OVR Mock 预览", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
                                 CW_USEDEFAULT, CW_USEDEFAULT, window_rect.right - window_rect.left,
                                 window_rect.bottom - window_rect.top, nullptr, nullptr, instance, nullptr);

@@ -28,6 +28,7 @@ import moe.lolosia.keelxr.ui.preview.Java2dRenderer
 class ImeDemoController(
     private val width: Int = DEFAULT_WIDTH,
     private val height: Int = DEFAULT_HEIGHT,
+    private val keyboardVariant: VirtualKeyboardVariant = VirtualKeyboardVariant.TRADITIONAL,
     private val onExit: () -> Unit = {},
 ) {
 
@@ -60,7 +61,7 @@ class ImeDemoController(
         resize(width.toFloat(), height.toFloat())
     }
 
-    private var keyboardState: VirtualKeyboardState = VirtualKeyboardState()
+    private var keyboardState: VirtualKeyboardState = VirtualKeyboardState(variant = keyboardVariant)
     private var candidates: List<String> = emptyList()
     private var hoveredKeyboardId: String? = null
     private var pressedKeyboardId: String? = null
@@ -445,6 +446,7 @@ class ImeDemoController(
         when (key.action) {
             VirtualKeyboardAction.SHIFT -> handleShiftTap()
             VirtualKeyboardAction.SYMBOLS, VirtualKeyboardAction.SWITCH_PAGE -> toggleSymbolPalette()
+            VirtualKeyboardAction.NUMBER_PAGE -> toggleNumberPage()
             VirtualKeyboardAction.TOGGLE_SYMBOL_LOCK -> toggleSymbolLock()
             VirtualKeyboardAction.SWITCH_LANGUAGE -> switchLanguage()
             VirtualKeyboardAction.SWITCH_INPUT_METHOD -> switchInputMethod()
@@ -563,6 +565,25 @@ class ImeDemoController(
             candidatePage = 0,
         )
         message = "已打开 Unicode 符号大全；顶部选择分类，点击符号后按锁定状态决定是否自动返回。"
+    }
+
+    private fun toggleNumberPage() {
+        if (keyboardState.page == VirtualKeyboardPage.NUMBER) {
+            keyboardState = keyboardState.copy(page = VirtualKeyboardPage.LETTERS, shifted = false)
+            message = "已返回字母键盘页。"
+        } else {
+            if (isComposingState()) cancelCompositionByUser()
+            keyboardState = keyboardState.copy(
+                page = VirtualKeyboardPage.NUMBER,
+                shifted = false,
+                candidateExpanded = false,
+                candidatePage = 0,
+                selectedIndex = 0,
+            )
+            message = "已打开数字/符号页。"
+        }
+        syncStatusState(rebuild = true)
+        markDirty()
     }
 
     private fun toggleSymbolLock() {
@@ -1022,7 +1043,7 @@ class ImeDemoController(
 
     private fun resetKeyboardState() {
         keyboardState = VirtualKeyboardState(
-            variant = VirtualKeyboardVariant.TRADITIONAL,
+            variant = keyboardVariant,
             language = userLanguage,
             inputMethodLabel = shortImeLabel(imeName),
             symbolLocked = keyboardState.symbolLocked,

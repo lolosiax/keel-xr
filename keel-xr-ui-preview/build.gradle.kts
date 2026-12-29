@@ -114,3 +114,17 @@ tasks.register<JavaExec>("imeDemo") {
         nativeReleaseDir.map { it.file(dllName).asFile.absolutePath }.get(),
     )
 }
+
+tasks.register<JavaExec>("androidImeDemo") {
+    group = "verification"
+    description = "启动 Android 风格普通 UI 键盘演示（Windows，需本机系统输入法）"
+    dependsOn(imeNativeBuild)
+    mainClass.set("moe.lolosia.keelxr.ui.preview.ime.ImeDemoMainKt")
+    classpath = sourceSets["main"].runtimeClasspath
+    workingDir = rootProject.projectDir
+    environment("KEEL_XR_IME_VARIANT", "android")
+    systemProperty(
+        "keel.ime.native",
+        nativeReleaseDir.map { it.file("keel_xr_ime_host.dll").asFile.absolutePath }.get(),
+    )
+}

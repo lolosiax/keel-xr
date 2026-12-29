@@ -16,10 +16,17 @@ fun main() {
         System.err.println("加载 IME 宿主失败：${ImeHostNative.lastError}")
     }
 
+    val androidStyle = (System.getenv("KEEL_XR_IME_VARIANT") ?: "").equals("android", ignoreCase = true)
+    val variant = if (androidStyle) {
+        moe.lolosia.keelxr.ui.ime.VirtualKeyboardVariant.ANDROID
+    } else {
+        moe.lolosia.keelxr.ui.ime.VirtualKeyboardVariant.TRADITIONAL
+    }
     SwingUtilities.invokeLater {
-        val frame = JFrame("Keel XR · IME 与虚拟键盘演示")
+        val frame = JFrame(if (androidStyle) "Keel XR · Android 风格普通 UI 键盘" else "Keel XR · IME 与虚拟键盘演示")
         frame.defaultCloseOperation = JFrame.DO_NOTHING_ON_CLOSE
         val controller = ImeDemoController(
+            keyboardVariant = variant,
             onExit = { frame.dispatchEvent(WindowEvent(frame, WindowEvent.WINDOW_CLOSING)) },
         )
         val panel = ImeDemoPanel(controller)

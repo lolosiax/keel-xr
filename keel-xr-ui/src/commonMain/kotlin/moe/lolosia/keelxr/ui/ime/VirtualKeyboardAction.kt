@@ -9,6 +9,7 @@ enum class VirtualKeyboardAction {
     SPACE,
     SWITCH_PAGE,
     SYMBOLS,
+    NUMBER_PAGE,
     TOGGLE_SYMBOL_LOCK,
     SWITCH_LANGUAGE,
     SWITCH_INPUT_METHOD,

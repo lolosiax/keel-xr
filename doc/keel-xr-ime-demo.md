@@ -213,3 +213,22 @@ C ABI（`keel_xr_ime_host.h`）：
 ## 10. 交付后同步
 
 已在 [路线图与待办.md](路线图与待办.md) 记录本轮改动、验证命令与后续待办。
+
+## 11. Android 风格普通 UI 版本与 XR 3D 方案
+
+- 在 `VirtualKeyboardVariant` 新增 `ANDROID`：四排 10 列 QWERTY（无独立数字行），第二排左右缩进半键，第三排 Shift/7 字母/退格，底排 `符 / 123 / ， / 空格 / 。 / 中/EN / 回车`（符号页增加锁定/解锁，数字页通过 `ABC` 返回）。
+- 新增 `VirtualKeyboardAction.NUMBER_PAGE` 与控制器数字页切换；Android 样式使用浅灰面板、白色圆角键帽、细描边、蓝色强调回车，浅色/暗色主题均由现有 `VrcTheme` 派生；传统/平板布局与预览不受影响。
+- 新增交互任务 `:keel-xr-ui-preview:androidImeDemo`（可通过 `KEEL_XR_IME_VARIANT=android` 复用 `ImeDemoController` 全部 IME/候选/亲和性能力），预览快照为 `ime-android.png`、`ime-android-symbols.png`、`ime-android-dark.png`。
+- XR 3D 键盘规划独立成文：[keel-xr-xr-keyboard-design.md](keel-xr-xr-keyboard-design.md)，覆盖长键程按压状态机、浮空防误触与 activeKey 锁定、曲率/人体工学布局、视觉/触觉反馈、2.5D→3D 渲染分层与分期实施；本轮不实现 3D 代码。
+
+## 12. XR 空间悬浮键盘弹窗（ovr-mock 实测）
+
+- 新增 `keel-xr-ui/ime/XrKeyboardPopup.kt`：把传统五排虚拟键盘（候选条、数字行、QWERTY、底部功能排、符号分类页、数字页）直接复用到 XR 宿主；负责指针悬停/按下/抬起命中、键位动作转发到目标 `UiRuntime`，以及输出 `DisplayList`。
+- `keel-plugin-xr-ui` 中宿主窗口输入框聚焦时不再调用 SteamVR 系统键盘，而是注册独立 Overlay `keel-xr.ui.keyboard`（1120×450dp，物理宽 0.82m）：
+  - 弹窗固定在用户正前下方（极坐标方位 0°、半径 1.20m、高度 0.95m），位于窗口前下方；相比系统键盘更符合 VR 内悬浮弹出的交互。
+  - 通过 `VirtualKeyboardCompositor` 渲染传统五排键盘；点选字符/退格/空格/回车/Tab/方向键/删除/Esc/Shift/Caps/语言/符号分类/符号锁定都会作用于当前聚焦窗口的 `UiRuntime`。
+  - 输入框失焦、Esc、回车提交或切换激活窗口后自动注销弹窗 Overlay；指针事件通过 Overlay key 路由到弹窗控制器，不进入窗口边框逻辑。
+- 使用 `ovr-mock-plugin` 实测：
+  - 启动：`KEEL_XR_DEMO_WINDOWS=1 KEEL_XR_RUNTIME=mock .\gradlew.bat :keel-plugin-xr-ui:keelRun "-Pkeel.run.serveMs=180000" "-Pkeel.run.port=off"`（默认只读，需先注入 `POST /operate {"mode":"enter"}`）。
+  - 点击通知窗口输入框后 `/state.overlays` 出现 `keel-xr.ui.keyboard`，预览截图可见键盘位于窗口前下方；点击键盘 `i` 后通知窗口输入框写入 `i`，点击 `Esc` 后弹窗注销且输入框失焦。
+  - 说明：当前 XR 弹窗走本地按键直插 `UiRuntime`（不依赖 Windows 隐藏 IME 宿主），用于验证 3D 弹出方式与按键命中；真正 VR 内系统输入法/CJK 组合链路后续再接。

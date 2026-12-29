@@ -368,6 +368,50 @@ class ImeDemoTest {
     }
 
     @Test
+    fun xrKeyboardPopupUsesTraditionalLayoutAndPointerInput() {
+        val popup = moe.lolosia.keelxr.ui.ime.XrKeyboardPopup(VrcTheme(VrcColorSchemePresets.BlueWhite))
+        fun clickKey(id: String) {
+            val layout = VirtualKeyboardGeometry.layout(
+                popup.surfaceWidthDp,
+                popup.surfaceHeightDp,
+                popup.state,
+                emptyList(),
+            )
+            val key = layout.keys.first { it.key.id == id }
+            val nx = key.rect.centerX / popup.surfaceWidthDp
+            val ny = key.rect.centerY / popup.surfaceHeightDp
+            popup.onPointerMove(nx, ny)
+            assertTrue(popup.onPointerDown(nx, ny))
+            assertTrue(popup.onPointerUp(nx, ny, null))
+        }
+        val initial = VirtualKeyboardGeometry.layout(
+            popup.surfaceWidthDp,
+            popup.surfaceHeightDp,
+            popup.state,
+            emptyList(),
+        )
+        // 复用传统五排布局：存在数字行、QWERTY 与底部功能排
+        assertTrue(initial.keys.any { it.key.id == "vk.digit.1" })
+        assertTrue(initial.keys.any { it.key.id == "vk.letter.r1.q" })
+
+        // 语言键切到 English
+        clickKey("vk.language")
+        assertEquals(VirtualKeyboardLanguage.ENGLISH, popup.state.language)
+
+        // 符号页：切到符号页并可用符号键返回
+        clickKey("vk.symbols")
+        assertEquals(VirtualKeyboardPage.SYMBOLS, popup.state.page)
+        clickKey("vk.symbols")
+        assertEquals(VirtualKeyboardPage.LETTERS, popup.state.page)
+
+        // Shift 点击切换上档；渲染输出非空 DisplayList
+        clickKey("vk.shift.left")
+        assertTrue(popup.state.shifted)
+        assertTrue(popup.render().commands.isNotEmpty())
+        assertTrue(popup.version > 0)
+    }
+
+    @Test
     fun textMetricsProviderOverridesHeuristicForWideGlyphs() {
         val previous = UiTextMetrics.widthProvider
         try {
@@ -472,6 +516,51 @@ class ImeDemoTest {
         assertTrue(symbolList.commands.any { it is DrawCommand.RoundRect })
         // 平板常量仍保留在模型中，但当前 UI 不再暴露切换按钮
         assertNotNull(VirtualKeyboardGeometry.layout(1280f, 800f, state.copy(variant = VirtualKeyboardVariant.TABLET), emptyList()))
+    }
+
+    @Test
+    fun androidFlatKeyboardLayoutAndControls() {
+        val state = VirtualKeyboardState(variant = VirtualKeyboardVariant.ANDROID, inputMethodLabel = "搜狗")
+        val layout = VirtualKeyboardGeometry.layout(1280f, 800f, state, emptyList())
+        // 10 列 QWERTY，四排：两排字母、一排 Shift/字母/退格、一排手机功能键
+        assertEquals(4, layout.keys.groupBy { it.rect.y }.size)
+        val row1 = layout.keys.filter { it.key.id.startsWith("vk.letter.r1.") }
+        assertEquals(10, row1.size)
+        assertTrue(layout.keys.none { it.key.id == "vk.digit.1" })
+        val shift = layout.keys.first { it.key.id == "vk.shift.left" }
+        assertEquals(VirtualKeyboardAction.SHIFT, shift.key.action)
+        val symbol = layout.keys.first { it.key.id == "vk.symbols" }
+        assertEquals("符", symbol.key.label)
+        val numberPage = layout.keys.first { it.key.id == "vk.android.123" }
+        assertEquals(VirtualKeyboardAction.NUMBER_PAGE, numberPage.key.action)
+        assertEquals("123", numberPage.key.label)
+        val language = layout.keys.first { it.key.id == "vk.language" }
+        assertEquals("中/EN", language.key.label)
+        val comma = layout.keys.first { it.key.id == "vk.android.comma" }
+        assertEquals("，", comma.key.text)
+        // 数字页可通过 ABC 返回字母页
+        val number = VirtualKeyboardGeometry.layout(
+            1280f,
+            800f,
+            state.copy(page = VirtualKeyboardPage.NUMBER),
+            emptyList(),
+        )
+        assertTrue(number.keys.any { it.key.action == VirtualKeyboardAction.NUMBER_PAGE && it.key.label == "ABC" })
+        // 符号页仍复用分类与锁定语义
+        val symbols = VirtualKeyboardGeometry.layout(1280f, 800f, state.copy(page = VirtualKeyboardPage.SYMBOLS), emptyList())
+        assertEquals(SymbolCategory.entries.size, symbols.categoryTabs.size)
+        assertTrue(symbols.keys.any { it.key.id == "vk.symbol_lock" })
+        val list = VirtualKeyboardCompositor.compose(
+            width = 1280f,
+            height = 800f,
+            theme = VrcTheme(VrcColorSchemePresets.BlueWhite),
+            state = state,
+            candidates = listOf("你好", "拟好"),
+            preedit = "ni",
+            focused = true,
+        )
+        assertEquals(0u, list.backgroundColor.argb)
+        assertTrue(list.commands.isNotEmpty())
     }
 
     @Test

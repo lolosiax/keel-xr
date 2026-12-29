@@ -15,10 +15,104 @@ object VirtualKeyboardLayout {
         VirtualKeyboardPage.LETTERS -> when (state.variant) {
             VirtualKeyboardVariant.TRADITIONAL -> traditionalLetterRows(state)
             VirtualKeyboardVariant.TABLET -> tabletLetterRows(state)
+            VirtualKeyboardVariant.ANDROID -> androidLetterRows(state)
         }
         VirtualKeyboardPage.SYMBOLS -> symbolCatalogRows(state)
         VirtualKeyboardPage.NUMBER -> numberRows(state)
     }
+
+    /** Android 普通 UI 风格：四排 10 列 QWERTY + 手机底排，无独立数字行。 */
+    private fun androidLetterRows(state: VirtualKeyboardState): List<VirtualKeyboardRow> {
+        val shifted = state.shifted || state.capsLocked
+        return listOf(
+            VirtualKeyboardRow(keys = letterRow("qwertyuiop", shifted, "letter.r1")),
+            VirtualKeyboardRow(
+                keys = letterRow("asdfghjkl", shifted, "letter.r2"),
+                leadingInset = 0.5f,
+                trailingInset = 0.5f,
+            ),
+            VirtualKeyboardRow(
+                keys = listOf(
+                    VirtualKey("vk.shift.left", "", VirtualKeyboardAction.SHIFT, weight = 1.5f, icon = VirtualKeyIcon.SHIFT),
+                    *letterRow("zxcvbnm", shifted, "letter.r3").toTypedArray(),
+                    backspaceKey(weight = 1.5f),
+                ),
+            ),
+            VirtualKeyboardRow(keys = androidBottomRow(state)),
+        )
+    }
+
+    private fun androidBottomRow(state: VirtualKeyboardState): List<VirtualKey> {
+        val symbolPage = state.page == VirtualKeyboardPage.SYMBOLS
+        val chinese = state.language == VirtualKeyboardLanguage.CHINESE
+        val comma = if (chinese) "，" else ","
+        val period = if (chinese) "。" else "."
+        val spaceWeight = if (symbolPage) 1.6f else 2.8f
+        return buildList {
+            add(androidSymbolKey(state, weight = 1.2f))
+            if (symbolPage) add(lockKey(state, weight = 1.2f))
+            add(
+                functionKey(
+                    id = "vk.android.123",
+                    label = if (state.page == VirtualKeyboardPage.NUMBER) "ABC" else "123",
+                    action = VirtualKeyboardAction.NUMBER_PAGE,
+                    weight = 1.2f,
+                ),
+            )
+            add(characterKey("vk.android.comma", comma, weight = 1f))
+            add(VirtualKey("vk.space", "空格", VirtualKeyboardAction.SPACE, text = " ", weight = spaceWeight))
+            add(characterKey("vk.android.period", period, weight = 1f))
+            add(
+                VirtualKey(
+                    id = "vk.language",
+                    label = state.language.switchLabel,
+                    action = VirtualKeyboardAction.SWITCH_LANGUAGE,
+                    weight = 1.4f,
+                ),
+            )
+            add(
+                VirtualKey(
+                    id = "vk.enter",
+                    label = "",
+                    action = VirtualKeyboardAction.ENTER,
+                    weight = 1.4f,
+                    icon = VirtualKeyIcon.ENTER,
+                ),
+            )
+        }
+    }
+
+    private fun androidNumberBottomRow(state: VirtualKeyboardState): VirtualKeyboardRow = VirtualKeyboardRow(
+        listOf(
+            androidSymbolKey(state, weight = 1.2f),
+            functionKey("vk.android.123", "ABC", VirtualKeyboardAction.NUMBER_PAGE, weight = 1.2f),
+            VirtualKey("vk.space", "空格", VirtualKeyboardAction.SPACE, text = " ", weight = 5.1f),
+            VirtualKey(
+                id = "vk.enter",
+                label = "",
+                action = VirtualKeyboardAction.ENTER,
+                weight = 2.5f,
+                icon = VirtualKeyIcon.ENTER,
+            ),
+        ),
+    )
+
+    private fun androidSymbolKey(state: VirtualKeyboardState, weight: Float): VirtualKey = VirtualKey(
+        id = "vk.symbols",
+        label = "符",
+        action = VirtualKeyboardAction.SYMBOLS,
+        weight = weight,
+        hint = if (state.page == VirtualKeyboardPage.SYMBOLS) "返回" else "",
+        hintCorner = true,
+    )
+
+    private fun characterKey(id: String, text: String, weight: Float): VirtualKey = VirtualKey(
+        id = id,
+        label = text,
+        action = VirtualKeyboardAction.CHARACTER,
+        text = text,
+        weight = weight,
+    )
 
     private fun traditionalLetterRows(state: VirtualKeyboardState): List<VirtualKeyboardRow> {
         // CapsLock 只影响字母大小写，不改变数字/符号键的上档符号；Shift 同时影响两者。
@@ -126,7 +220,7 @@ object VirtualKeyboardLayout {
 
     private fun symbolCatalogRows(state: VirtualKeyboardState): List<VirtualKeyboardRow> {
         val category = SymbolCategory.entries[state.symbolCategory.coerceIn(0, SymbolCategory.entries.lastIndex)]
-        val weight = VirtualKeyboardMetrics.TRADITIONAL_ROW_WEIGHT / SYMBOL_COLUMNS
+        val weight = VirtualKeyboardMetrics.rowWeight(state.variant) / SYMBOL_COLUMNS
         val keys = category.symbols.mapIndexed { index, symbol ->
             VirtualKey(
                 id = "vk.symbol_catalog.${category.name.lowercase()}.$index",
@@ -136,11 +230,16 @@ object VirtualKeyboardLayout {
                 weight = weight,
             )
         }
-        return keys.chunked(SYMBOL_COLUMNS).map { VirtualKeyboardRow(it) } + VirtualKeyboardRow(traditionalBottomRow(state))
+        val bottom = if (state.variant == VirtualKeyboardVariant.ANDROID) {
+            androidBottomRow(state)
+        } else {
+            traditionalBottomRow(state)
+        }
+        return keys.chunked(SYMBOL_COLUMNS).map { VirtualKeyboardRow(it) } + VirtualKeyboardRow(bottom)
     }
 
     private fun numberRows(state: VirtualKeyboardState): List<VirtualKeyboardRow> {
-        val weight = VirtualKeyboardMetrics.TRADITIONAL_ROW_WEIGHT / NUMBER_COLUMNS
+        val weight = VirtualKeyboardMetrics.rowWeight(state.variant) / NUMBER_COLUMNS
         fun digitKey(digit: String, id: String = "vk.number.$digit"): VirtualKey = VirtualKey(
             id = id,
             label = digit,
@@ -181,7 +280,7 @@ object VirtualKeyboardLayout {
                     functionKey("vk.delete", "Del", VirtualKeyboardAction.DELETE, weight = weight),
                 ),
             ),
-        )
+        ) + if (state.variant == VirtualKeyboardVariant.ANDROID) listOf(androidNumberBottomRow(state)) else emptyList()
     }
 
     private fun traditionalBottomRow(state: VirtualKeyboardState): List<VirtualKey> {

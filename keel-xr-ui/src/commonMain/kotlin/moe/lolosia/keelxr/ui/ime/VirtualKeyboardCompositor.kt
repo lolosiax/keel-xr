@@ -53,14 +53,15 @@ object VirtualKeyboardCompositor {
         val m = VirtualKeyboardMetrics
         val colors = theme.colors
         val panel = layout.panel
+        val android = variant == VirtualKeyboardVariant.ANDROID
         out += DrawCommand.RoundRect(
             x = panel.x,
             y = panel.y,
             width = panel.width,
             height = panel.height,
             radius = m.panelRadius(variant),
-            fill = colors.surface.withAlpha(0.97f),
-            border = colors.outline.withAlpha(0.7f),
+            fill = (if (android) colors.surfaceAlt else colors.surface).withAlpha(if (android) 0.99f else 0.97f),
+            border = colors.outline.withAlpha(if (android) 0.5f else 0.7f),
             borderWidth = 1.2f,
             shadowColor = colors.shadow,
             shadowBlur = 24f,
@@ -84,14 +85,15 @@ object VirtualKeyboardCompositor {
         val colors = theme.colors
         val style = theme.style
         val strip = layout.strip
+        val android = state.variant == VirtualKeyboardVariant.ANDROID
         out += DrawCommand.RoundRect(
             x = strip.x,
             y = strip.y,
             width = strip.width,
             height = strip.height,
             radius = 14f,
-            fill = colors.surfaceAlt.withAlpha(0.72f),
-            border = colors.outline.withAlpha(0.35f),
+            fill = (if (android) colors.surface else colors.surfaceAlt).withAlpha(if (android) 0.92f else 0.72f),
+            border = colors.outline.withAlpha(if (android) 0.3f else 0.35f),
             borderWidth = 1f,
         )
 
@@ -360,6 +362,7 @@ object VirtualKeyboardCompositor {
                 state.page == VirtualKeyboardPage.SYMBOLS
             val lockActive = key.action == VirtualKeyboardAction.TOGGLE_SYMBOL_LOCK && state.symbolLocked
             val capsActive = key.action == VirtualKeyboardAction.CAPS_LOCK && state.capsLocked
+            val androidVariant = variant == VirtualKeyboardVariant.ANDROID
             val accentKey = key.action == VirtualKeyboardAction.SWITCH_LANGUAGE ||
                 key.action == VirtualKeyboardAction.SWITCH_INPUT_METHOD ||
                 symbolActive || lockActive || capsActive
@@ -370,8 +373,8 @@ object VirtualKeyboardCompositor {
                 VirtualKeyboardAction.SHIFT -> if (state.shifted) colors.accent else colors.surfaceAlt
                 VirtualKeyboardAction.CAPS_LOCK -> if (state.capsLocked) colors.accentSoft else colors.surfaceAlt
                 VirtualKeyboardAction.SWITCH_LANGUAGE, VirtualKeyboardAction.SWITCH_INPUT_METHOD ->
-                    colors.accentSoft.withAlpha(0.55f)
-                VirtualKeyboardAction.SYMBOLS, VirtualKeyboardAction.TOGGLE_SYMBOL_LOCK ->
+                    if (androidVariant) colors.surfaceAlt else colors.accentSoft.withAlpha(0.55f)
+                VirtualKeyboardAction.SYMBOLS, VirtualKeyboardAction.NUMBER_PAGE, VirtualKeyboardAction.TOGGLE_SYMBOL_LOCK ->
                     if (symbolActive || lockActive) colors.accentSoft else colors.surfaceAlt
                 else -> colors.surfaceAlt
             }
@@ -389,8 +392,8 @@ object VirtualKeyboardCompositor {
                 key.action == VirtualKeyboardAction.ENTER -> UiColor.Transparent
                 hovered || pressed -> colors.accent
                 symbolActive || lockActive || capsActive -> colors.accent.withAlpha(0.55f)
-                accentKey -> colors.accent.withAlpha(0.35f)
-                else -> colors.outline.withAlpha(0.55f)
+                accentKey -> colors.accent.withAlpha(if (androidVariant) 0.25f else 0.35f)
+                else -> colors.outline.withAlpha(if (androidVariant) 0.28f else 0.55f)
             }
             val contentColor = when {
                 key.action == VirtualKeyboardAction.ENTER -> colors.onAccent

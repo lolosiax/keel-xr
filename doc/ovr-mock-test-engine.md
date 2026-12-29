@@ -8,6 +8,7 @@
 - 预览窗口默认 2:1（1280×640），是程序化 3D 场景（天空/地板网格/方块/光晕）+ 模拟 HMD 相机：
   - **单目视图**（默认）：整窗一块视角，按左眼内容显示（调试物体天蓝、SBS 贴图取左半）。
   - **双目 SBS 调试视图**：按 `B` 键或 `POST /view {"stereo":true}` 切换。左右半屏各渲染一眼：相机按 IPD（0.064m）水平偏移，场景内“双目调试标记”立方体按眼着色（左眼天蓝、右眼淡紫，等价 shader 用 eye uniform），用于核对左右眼独立渲染、IPD 视差与 SBS overlay 每眼半边采样。画面中缝与左右眼标注只在窗口显示，不写入 `/screenshot`。
+- **DPI 与 1:1 像素渲染**：预览窗口线程启用 Per-Monitor V2 DPI 感知，默认逻辑 1280×640 按系统 DPI 换算为物理客户区（150% 缩放时为 1920×960）；输出缓冲、场景缓冲与悬浮窗合成均按物理像素 1:1 生成，`/screenshot` 返回物理像素尺寸，呈现时不再经过 Windows DPI 虚拟化或二次拉伸。场景/输出上限提升到 3840×2400，跨不同 DPI 显示器移动时处理 `WM_DPICHANGED` 重建缓冲；预览提示文字与标注随物理像素密度缩放。
 - Overlay 贴图按三维四边形投影合成，支持遮挡、alpha 混合与每眼投影；`SideBySide_Parallel/Crossed` 贴图在双目下按对应眼取左右半边（`Crossed` 交换），单目视图取左半；SBS 的物理宽高比按单眼逻辑尺寸计算。
 - **毛玻璃模拟**：合成时对 overlay 未完全覆盖处的背景先做背景模糊（可分离盒式模糊两遍，近似高斯）。overlay 默认 `backdrop_blur=16`（输出像素），仅在贴图存在透明/半透明像素时启用；`/overlay {"backdrop_blur":0}` 可关闭做对照。它模拟平台合成期可按背景模糊的效果（对应设计文档第 4 节真机 `CompositorMirror` 采样），每眼视图各自模糊本眼背景。
 - 合成遵守 `VROverlayFlags_IsPremultiplied`：D2D 预乘 alpha 纹理不再二次乘 alpha。
@@ -75,7 +76,9 @@
   # 退出操作模式（点击操作条透明空白）
   curl -s -X POST http://127.0.0.1:17171/operate -d '{"mode":"exit"}'
   ```
-- 键盘/IME（模拟 SteamVR 系统键盘）：点击某窗口内容区输入框（如通知窗口 `keel-xr.ui.notes` 的快捷输入框，约表面归一化 `x=0.47, y=0.365`）→ 该窗口成为激活窗口且插件调用 `keel_xr_window_show_keyboard`（`ShowKeyboardForOverlay`），`/state.keyboard.open` 变 `true` 且 `overlay` 为该窗口 handle；随后注入文本与退格/回车：
+- 键盘/IME（宿主窗口现使用 `keel-xr.ui.keyboard` 3D 悬浮弹窗，传统五排键盘；旧系统键盘路径仅保留给外部窗口/兼容测试）：
+  - 先 `POST /operate {"mode":"enter"}`（当前默认只读启动），再点击通知窗口 `keel-xr.ui.notes` 快捷输入框（约表面归一化 `x=0.47, y=0.365`）→ 该窗口激活并聚焦，`/state.overlays` 出现 `keel-xr.ui.keyboard`（1120×450dp，宽 0.82m，正前下方），预览截图可见传统五排虚拟键盘；通过 `POST /mouse {"overlay":"keel-xr.ui.keyboard","type":"click","x":...,"y":...}` 点击键帽直接写入激活输入框，按 Esc/回车/点击外部失焦后弹窗自动注销。
+  - 旧 SteamVR 系统键盘路径：点击某窗口内容区输入框 → 插件调用 `keel_xr_window_show_keyboard`（`ShowKeyboardForOverlay`），`/state.keyboard.open` 变 `true` 且 `overlay` 为该窗口 handle；随后注入文本与退格/回车：
   ```bash
   curl -s -X POST http://127.0.0.1:17171/key --data-binary $'{"text":"\xe4\xbd\xa0\xe5\xa5\xbdVR"}'   # 你好VR
   curl -s -X POST http://127.0.0.1:17171/key -d '{"type":"backspace"}'

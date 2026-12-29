@@ -8,10 +8,13 @@ package moe.lolosia.keelxr.ui.ime
 object VirtualKeyboardMetrics {
     const val TRADITIONAL_MAX_WIDTH = 1080f
     const val TABLET_MAX_WIDTH = 1100f
+    const val ANDROID_MAX_WIDTH = 840f
     const val TRADITIONAL_PANEL_PADDING = 20f
     const val TABLET_PANEL_PADDING = 24f
+    const val ANDROID_PANEL_PADDING = 8f
     const val PANEL_RADIUS = 22f
     const val TABLET_PANEL_RADIUS = 26f
+    const val ANDROID_PANEL_RADIUS = 18f
     const val BOTTOM_MARGIN = 18f
 
     const val CANDIDATE_HEIGHT = 52f
@@ -53,6 +56,15 @@ object VirtualKeyboardMetrics {
     const val TABLET_FUNCTION_FONT_SIZE = 15f
     const val TABLET_HINT_FONT_SIZE = 12f
 
+    // Android 普通 UI 键盘：10 列 QWERTY、圆角键帽、较紧凑的面板与更明显的键高。
+    const val ANDROID_ROW_WEIGHT = 10f
+    const val ANDROID_KEY_GAP_RATIO = 0.09f
+    const val ANDROID_KEY_HEIGHT_RATIO = 1.05f
+    const val ANDROID_KEY_RADIUS = 10f
+    const val ANDROID_KEY_FONT_SIZE = 22f
+    const val ANDROID_FUNCTION_FONT_SIZE = 14f
+    const val ANDROID_HINT_FONT_SIZE = 11f
+
     const val EXPANDED_COLUMNS = 8
     const val EXPANDED_ROWS = 6
     const val EXPANDED_PAGE_SIZE = EXPANDED_COLUMNS * EXPANDED_ROWS
@@ -68,50 +80,60 @@ object VirtualKeyboardMetrics {
     fun maxWidth(variant: VirtualKeyboardVariant): Float = when (variant) {
         VirtualKeyboardVariant.TRADITIONAL -> TRADITIONAL_MAX_WIDTH
         VirtualKeyboardVariant.TABLET -> TABLET_MAX_WIDTH
+        VirtualKeyboardVariant.ANDROID -> ANDROID_MAX_WIDTH
     }
 
     fun panelPadding(variant: VirtualKeyboardVariant): Float = when (variant) {
         VirtualKeyboardVariant.TRADITIONAL -> TRADITIONAL_PANEL_PADDING
         VirtualKeyboardVariant.TABLET -> TABLET_PANEL_PADDING
+        VirtualKeyboardVariant.ANDROID -> ANDROID_PANEL_PADDING
     }
 
     fun panelRadius(variant: VirtualKeyboardVariant): Float = when (variant) {
         VirtualKeyboardVariant.TRADITIONAL -> PANEL_RADIUS
         VirtualKeyboardVariant.TABLET -> TABLET_PANEL_RADIUS
+        VirtualKeyboardVariant.ANDROID -> ANDROID_PANEL_RADIUS
     }
 
     fun rowWeight(variant: VirtualKeyboardVariant): Float = when (variant) {
         VirtualKeyboardVariant.TRADITIONAL -> TRADITIONAL_ROW_WEIGHT
         VirtualKeyboardVariant.TABLET -> TABLET_ROW_WEIGHT
+        VirtualKeyboardVariant.ANDROID -> ANDROID_ROW_WEIGHT
     }
 
     fun keyGapRatio(variant: VirtualKeyboardVariant): Float = when (variant) {
         VirtualKeyboardVariant.TRADITIONAL -> TRADITIONAL_KEY_GAP_RATIO
         VirtualKeyboardVariant.TABLET -> TABLET_KEY_GAP_RATIO
+        VirtualKeyboardVariant.ANDROID -> ANDROID_KEY_GAP_RATIO
     }
 
     fun keyHeightRatio(variant: VirtualKeyboardVariant): Float = when (variant) {
         VirtualKeyboardVariant.TRADITIONAL -> TRADITIONAL_KEY_HEIGHT_RATIO
         VirtualKeyboardVariant.TABLET -> TABLET_KEY_HEIGHT_RATIO
+        VirtualKeyboardVariant.ANDROID -> ANDROID_KEY_HEIGHT_RATIO
     }
 
     fun keyRadius(variant: VirtualKeyboardVariant): Float = when (variant) {
         VirtualKeyboardVariant.TRADITIONAL -> TRADITIONAL_KEY_RADIUS
         VirtualKeyboardVariant.TABLET -> TABLET_KEY_RADIUS
+        VirtualKeyboardVariant.ANDROID -> ANDROID_KEY_RADIUS
     }
 
     fun keyFontSize(variant: VirtualKeyboardVariant): Float = when (variant) {
         VirtualKeyboardVariant.TRADITIONAL -> TRADITIONAL_KEY_FONT_SIZE
         VirtualKeyboardVariant.TABLET -> TABLET_KEY_FONT_SIZE
+        VirtualKeyboardVariant.ANDROID -> ANDROID_KEY_FONT_SIZE
     }
 
     fun functionFontSize(variant: VirtualKeyboardVariant): Float = when (variant) {
         VirtualKeyboardVariant.TRADITIONAL -> TRADITIONAL_FUNCTION_FONT_SIZE
         VirtualKeyboardVariant.TABLET -> TABLET_FUNCTION_FONT_SIZE
+        VirtualKeyboardVariant.ANDROID -> ANDROID_FUNCTION_FONT_SIZE
     }
 
     fun hintFontSize(variant: VirtualKeyboardVariant): Float = when (variant) {
         VirtualKeyboardVariant.TRADITIONAL -> TRADITIONAL_HINT_FONT_SIZE
         VirtualKeyboardVariant.TABLET -> TABLET_HINT_FONT_SIZE
+        VirtualKeyboardVariant.ANDROID -> ANDROID_HINT_FONT_SIZE
     }
 }

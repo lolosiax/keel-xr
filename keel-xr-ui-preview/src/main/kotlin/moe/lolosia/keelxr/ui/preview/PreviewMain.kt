@@ -273,6 +273,43 @@ private fun renderImePreview(outDir: File, lint: StringBuilder) {
         shownCandidates = emptyList(),
         hoveredId = "vk.number.7",
     )
+    // Android 普通 UI 风格键盘：10 列 QWERTY 与手机底排
+    render(
+        VirtualKeyboardState(
+            variant = VirtualKeyboardVariant.ANDROID,
+            selectedIndex = 0,
+            inputMethodLabel = "搜狗",
+        ),
+        VrcColorSchemePresets.BlueWhite,
+        "ime-android.png",
+        "你好，keel-xr",
+        hoveredId = "vk.letter.r2.d",
+    )
+    render(
+        VirtualKeyboardState(
+            variant = VirtualKeyboardVariant.ANDROID,
+            page = VirtualKeyboardPage.SYMBOLS,
+            symbolCategory = 0,
+            inputMethodLabel = "搜狗",
+        ),
+        VrcColorSchemePresets.BlueWhite,
+        "ime-android-symbols.png",
+        "你好，keel-xr",
+        preedit = "",
+        shownCandidates = emptyList(),
+        hoveredId = "category:0",
+    )
+    render(
+        VirtualKeyboardState(
+            variant = VirtualKeyboardVariant.ANDROID,
+            selectedIndex = 0,
+            inputMethodLabel = "搜狗",
+        ),
+        VrcColorSchemePresets.VrcBlueBlack,
+        "ime-android-dark.png",
+        "Hello 123",
+        hoveredId = "vk.android.123",
+    )
 }
 
 private fun renderGizmoPreview(outDir: File) {
