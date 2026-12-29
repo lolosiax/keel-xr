@@ -107,8 +107,10 @@ tasks.register<JavaExec>("imeDemo") {
     mainClass.set("moe.lolosia.keelxr.ui.preview.ime.ImeDemoMainKt")
     classpath = sourceSets["main"].runtimeClasspath
     workingDir = rootProject.projectDir
+    val backend = (System.getenv("KEEL_XR_IME_BACKEND") ?: "imm32").lowercase()
+    val dllName = if (backend == "tsf") "keel_xr_ime_tsf_host.dll" else "keel_xr_ime_host.dll"
     systemProperty(
         "keel.ime.native",
-        nativeReleaseDir.map { it.file("keel_xr_ime_host.dll").asFile.absolutePath }.get(),
+        nativeReleaseDir.map { it.file(dllName).asFile.absolutePath }.get(),
     )
 }
