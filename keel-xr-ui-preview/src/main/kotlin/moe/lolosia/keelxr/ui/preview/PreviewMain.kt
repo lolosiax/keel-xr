@@ -16,6 +16,7 @@ import moe.lolosia.keelxr.ui.gallery.WidgetGalleryScreen
 import moe.lolosia.keelxr.ui.ime.VirtualKeyboardCompositor
 import moe.lolosia.keelxr.ui.ime.VirtualKeyboardPage
 import moe.lolosia.keelxr.ui.ime.VirtualKeyboardState
+import moe.lolosia.keelxr.ui.ime.VirtualKeyboardVariant
 import moe.lolosia.keelxr.ui.preview.ime.ImeDemoScreen
 import moe.lolosia.keelxr.ui.runtime.UiLint
 import moe.lolosia.keelxr.ui.runtime.UiRuntime
@@ -39,6 +40,7 @@ private data class Tile(
 )
 
 fun main() {
+    Java2dRenderer.installTextMeasurement()
     val outDir = File(System.getProperty("preview.out") ?: "build/preview")
     outDir.mkdirs()
 
@@ -144,10 +146,12 @@ private fun renderImePreview(outDir: File, lint: StringBuilder) {
         rt.state.setFlag("ime.nativeFocus", true)
         rt.state.setFlag("ime.chinese", true)
         rt.state.setText("ime.imeName", "搜狗拼音输入法")
+        rt.state.setText("ime.language", state.language.displayName)
+        rt.state.setText("ime.layout", state.variant.displayName)
         rt.state.setFlag("ime.composing", true)
         rt.state.setText("ime.preedit", "nihao")
         rt.state.setNumber("ime.candidateCount", candidates.size.toFloat())
-        rt.state.setText("ime.message", "已接管系统 IME 焦点；实体键盘或屏幕键盘输入交给系统输入法。")
+        rt.state.setText("ime.message", "已接管系统 IME 焦点；候选条“${state.variant.displayName}布局”可切换传统/平板键盘。")
         rt.invalidate()
         val field = rt.findInteractive("ime.input") ?: error("IME 演示输入框缺失")
         rt.onPointerDown(field.x + field.width - 12f, field.y + field.height / 2f)
@@ -162,7 +166,7 @@ private fun renderImePreview(outDir: File, lint: StringBuilder) {
             state = state,
             candidates = candidates,
             preedit = "nihao",
-            chineseMode = true,
+            chineseMode = state.language == moe.lolosia.keelxr.ui.ime.VirtualKeyboardLanguage.CHINESE,
             focused = true,
             hoveredId = "vk.letter.r2.d",
             pressedId = null,
@@ -174,21 +178,41 @@ private fun renderImePreview(outDir: File, lint: StringBuilder) {
     }
 
     render(
-        VirtualKeyboardState(selectedIndex = 0),
+        VirtualKeyboardState(selectedIndex = 0, inputMethodLabel = "搜狗"),
         VrcColorSchemePresets.BlueWhite,
         "ime-keyboard.png",
         "你好，keel-xr",
     )
     render(
-        VirtualKeyboardState(candidateExpanded = true, candidatePage = 0, selectedIndex = 2),
+        VirtualKeyboardState(
+            variant = VirtualKeyboardVariant.TABLET,
+            selectedIndex = 0,
+            inputMethodLabel = "搜狗",
+        ),
+        VrcColorSchemePresets.BlueWhite,
+        "ime-keyboard-tablet.png",
+        "你好，keel-xr",
+    )
+    render(
+        VirtualKeyboardState(candidateExpanded = true, candidatePage = 0, selectedIndex = 2, inputMethodLabel = "搜狗"),
         VrcColorSchemePresets.BlueWhite,
         "ime-keyboard-expanded.png",
         "你好，keel-xr",
     )
     render(
-        VirtualKeyboardState(page = VirtualKeyboardPage.SYMBOLS, selectedIndex = 1),
+        VirtualKeyboardState(page = VirtualKeyboardPage.SYMBOLS, selectedIndex = 1, inputMethodLabel = "搜狗"),
         VrcColorSchemePresets.VrcBlueBlack,
         "ime-keyboard-dark.png",
+        "Hello 123",
+    )
+    render(
+        VirtualKeyboardState(
+            variant = VirtualKeyboardVariant.TABLET,
+            selectedIndex = 2,
+            inputMethodLabel = "搜狗",
+        ),
+        VrcColorSchemePresets.VrcBlueBlack,
+        "ime-keyboard-tablet-dark.png",
         "Hello 123",
     )
 }

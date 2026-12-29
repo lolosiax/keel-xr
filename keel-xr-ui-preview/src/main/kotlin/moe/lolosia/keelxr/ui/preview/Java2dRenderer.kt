@@ -20,9 +20,34 @@ import moe.lolosia.keelxr.ui.graphics.DrawCommand
 import moe.lolosia.keelxr.ui.graphics.ImageResource
 import moe.lolosia.keelxr.ui.graphics.UiColor
 import moe.lolosia.keelxr.ui.runtime.ImageFit
+import moe.lolosia.keelxr.ui.runtime.UiTextMetrics
 
 /** JVM 预览/接触表用 Java2D 光栅后端；只执行 DisplayList，与原生 D2D 后端语义对齐。 */
 object Java2dRenderer {
+
+    private val measureImage = BufferedImage(1, 1, BufferedImage.TYPE_INT_ARGB)
+    private val measureGraphics: Graphics2D = measureImage.createGraphics()
+
+    /** 让 UiTextMetrics 使用与 Java2D 渲染完全相同的字体度量，避免 m 等宽字符导致光标累计偏移。 */
+    fun installTextMeasurement() {
+        UiTextMetrics.widthProvider = { text, fontSize, weight, monospace ->
+            measureTextWidth(text, fontSize, weight, monospace)
+        }
+    }
+
+    private fun fontFor(fontSize: Float, weight: Int, monospace: Boolean): Font {
+        val style = if (weight >= 600) Font.BOLD else Font.PLAIN
+        val family = if (monospace) "Consolas" else "Microsoft YaHei UI"
+        return Font(family, style, fontSize.toInt().coerceAtLeast(8))
+    }
+
+    private fun measureTextWidth(text: String, fontSize: Float, weight: Int, monospace: Boolean): Float {
+        if (text.isEmpty()) return 0f
+        synchronized(measureGraphics) {
+            measureGraphics.font = fontFor(fontSize, weight, monospace)
+            return measureGraphics.fontMetrics.stringWidth(text).toFloat()
+        }
+    }
 
     fun render(list: DisplayList, width: Int, height: Int): BufferedImage {
         val image = BufferedImage(max(1, width), max(1, height), BufferedImage.TYPE_INT_ARGB)
@@ -225,13 +250,7 @@ object Java2dRenderer {
 
     private fun drawText(g: Graphics2D, c: DrawCommand.Text) {
         if (c.text.isEmpty() || c.fontSize <= 0f || c.color.alpha <= 0.001f) return
-        val style = when {
-            c.weight >= 600 -> Font.BOLD
-            c.weight >= 500 -> Font.PLAIN
-            else -> Font.PLAIN
-        }
-        val family = if (c.monospace) "Consolas" else "Microsoft YaHei UI"
-        val font = Font(family, style, c.fontSize.toInt().coerceAtLeast(8))
+        val font = fontFor(c.fontSize, c.weight, c.monospace)
         g.font = font
         g.color = awt(c.color)
         val fm = g.fontMetrics

@@ -3,6 +3,12 @@ package moe.lolosia.keelxr.ui.runtime
 /** 文本测量启发式（CJK 按 1em、拉丁按 ~0.56em，等宽按 0.6em），与 DirectWrite/Java2D 实际排版大致对齐。 */
 object UiTextMetrics {
 
+    /**
+     * 可选平台精确测量回调（JVM 预览用 Java2D FontMetrics 安装到此处）；
+     * 为空时回退到启发式字符宽度。原生/VR 后端后续可注入 DirectWrite 测量。
+     */
+    var widthProvider: ((text: String, fontSize: Float, weight: Int, monospace: Boolean) -> Float)? = null
+
     data class Result(val width: Float, val height: Float, val lines: Int)
 
     fun measure(
@@ -24,6 +30,7 @@ object UiTextMetrics {
 
     /** 单行不换行的宽度。 */
     fun lineWidth(text: String, fontSize: Float, weight: Int, monospace: Boolean = false): Float {
+        widthProvider?.let { provider -> return maxOf(0f, provider(text, fontSize, weight, monospace)) }
         val boldFactor = if (weight >= 600) 1.03f else 1.0f
         var width = 0f
         var i = 0
@@ -45,7 +52,6 @@ object UiTextMetrics {
         monospace: Boolean = false,
     ): List<String> {
         if (text.isEmpty()) return listOf("")
-        val boldFactor = if (weight >= 600) 1.03f else 1.0f
         val out = mutableListOf<String>()
         val paragraphs = text.split('\n')
         for (paragraph in paragraphs) {
@@ -64,7 +70,7 @@ object UiTextMetrics {
                 val cp = paragraph.codePointAt(i)
                 val chars = if (cp > 0xFFFF) 2 else 1
                 val piece = paragraph.substring(i, i + chars)
-                val w = charWidth(cp, fontSize, monospace) * boldFactor
+                val w = lineWidth(piece, fontSize, weight, monospace)
                 if (builder.isNotEmpty() && lineWidth + w > maxWidth + 0.01f) {
                     if (piece == " ") {
                         out += builder.toString()

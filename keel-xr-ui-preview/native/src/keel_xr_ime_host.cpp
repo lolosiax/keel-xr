@@ -64,6 +64,8 @@ struct HostState {
     bool composing = false;
     std::wstring composition;
     int composition_cursor = 0;
+    // 部分输入法（如搜狗 IMM32 兼容层）不提供 GCS_COMPSTR；此时按注入字母本地重建拼音串，供 UI 显示与删除计数。
+    std::wstring local_preedit;
     std::vector<std::wstring> candidates;
     int candidate_selection = 0;
     bool suppress_result = false;
@@ -207,10 +209,11 @@ void RefreshImeName() {
 
 void PushStatus() {
     int32_t flags = 0;
+    const bool composing = g.composing || !g.local_preedit.empty();
     if (g.chinese_mode.load()) flags |= static_cast<int32_t>(KEEL_XR_IME_STATUS_CHINESE);
-    if (g.composing) flags |= static_cast<int32_t>(KEEL_XR_IME_STATUS_COMPOSING);
+    if (composing) flags |= static_cast<int32_t>(KEEL_XR_IME_STATUS_COMPOSING);
     if (g.focused.load()) flags |= static_cast<int32_t>(KEEL_XR_IME_STATUS_FOCUSED);
-    PushEvent(KEEL_XR_IME_EVENT_STATUS, g.ime_description, flags, 0, g.composing ? 1 : 0);
+    PushEvent(KEEL_XR_IME_EVENT_STATUS, g.ime_description, flags, 0, composing ? 1 : 0);
 }
 
 void HideSystemImeWindows() {
@@ -391,6 +394,12 @@ int ReadCompositionCursor(int fallback) {
 
 void ReadComposition() {
     std::wstring text = ReadCompositionString();
+    if (text.empty() && !g.local_preedit.empty()) {
+        // 系统输入法未给出组合串时保留本地重建的拼音串，避免空组合事件把拼音提示清掉。
+        RefreshCandidates();
+        return;
+    }
+    if (!text.empty()) g.local_preedit.clear();
     const int cursor = std::min(ReadCompositionCursor(static_cast<int>(text.size())), static_cast<int>(text.size()));
     const bool now_composing = !text.empty();
     const bool changed =
@@ -404,10 +413,11 @@ void ReadComposition() {
 }
 
 void ClearCompositionAndCandidates() {
-    const bool had_composition = g.composing || !g.composition.empty();
+    const bool had_composition = g.composing || !g.composition.empty() || !g.local_preedit.empty();
     g.composing = false;
     g.composition.clear();
     g.composition_cursor = 0;
+    g.local_preedit.clear();
     if (had_composition && !g.suppress_events) PushComposition({}, 0);
     UpdateCandidates({}, 0);
 }
@@ -475,7 +485,7 @@ void PumpMessagesUntilSelectionSettled(const std::vector<std::wstring>& before_c
 
 void CancelCompositionOnHostThread(bool notify_ime) {
     if (g.hwnd == nullptr) return;
-    const bool had_state = g.composing || !g.composition.empty() || !g.candidates.empty();
+    const bool had_state = g.composing || !g.composition.empty() || !g.local_preedit.empty() || !g.candidates.empty();
     if (!had_state) return;
     g.suppress_result = true;
     if (notify_ime) {
@@ -495,7 +505,7 @@ void CancelCompositionOnHostThread(bool notify_ime) {
             g.suppress_escape_key_event = false;
         }
     }
-    const bool still_had_state = g.composing || !g.composition.empty() || !g.candidates.empty();
+    const bool still_had_state = g.composing || !g.composition.empty() || !g.local_preedit.empty() || !g.candidates.empty();
     g.suppress_events = true;
     ClearCompositionAndCandidates();
     g.suppress_events = false;
@@ -648,11 +658,21 @@ void HandleCharMessage(uint32_t codepoint) {
         PushTextCodePoint(g.pending_high_surrogate);
         g.pending_high_surrogate = 0u;
     }
+    if (!g.local_preedit.empty()) {
+        // 直接收到上屏字符时清理本地拼音组合态，避免残留。
+        g.local_preedit.clear();
+        const bool had = g.composing || !g.composition.empty();
+        g.composing = false;
+        g.composition.clear();
+        g.composition_cursor = 0;
+        if (had) PushComposition({}, 0);
+        UpdateCandidates({}, 0);
+    }
     PushTextCodePoint(codepoint);
 }
 
 bool IsComposingForInput() {
-    return g.composing || !g.composition.empty() || !g.candidates.empty();
+    return g.composing || !g.composition.empty() || !g.local_preedit.empty() || !g.candidates.empty();
 }
 
 // IME 接管键盘后 WM_KEYDOWN 的 wParam 是 VK_PROCESSKEY，需要用 ImmGetVirtualKey 还原原虚拟键。
@@ -668,8 +688,27 @@ int ResolveVirtualKey(HWND hwnd, WPARAM wParam, LPARAM lParam) {
 // 组合态下由 UI 接管选词/翻页/取消键，避免系统 IME 先一步处理；返回 true 表示拦截且不再 Translate/Dispatch。
 bool InterceptKeyMessage(const MSG& msg) {
     if (msg.message != WM_KEYDOWN && msg.message != WM_SYSKEYDOWN) return false;
-    if (!IsComposingForInput()) return false;
     const int vk = ResolveVirtualKey(msg.hwnd, msg.wParam, msg.lParam);
+    // 搜狗等 TSF 兼容层不提供 GCS_COMPSTR：按输入字母本地重建拼音串，供 UI 预编辑显示与退格计数。
+    if (!g.suppress_events && g.chinese_mode.load() && g.composition.empty() && vk >= 'A' && vk <= 'Z' &&
+        GetKeyState(VK_CONTROL) >= 0 && GetKeyState(VK_MENU) >= 0) {
+        g.local_preedit.push_back(static_cast<wchar_t>(vk + ('a' - 'A')));
+        PushStatus();
+        PushComposition(g.local_preedit, static_cast<int>(g.local_preedit.size()));
+    }
+    if (vk == VK_BACK && !g.local_preedit.empty() && g.composition.empty()) {
+        g.local_preedit.pop_back();
+        if (g.local_preedit.empty()) {
+            PushStatus();
+            PushComposition({}, 0);
+            UpdateCandidates({}, 0);
+        } else {
+            PushStatus();
+            PushComposition(g.local_preedit, static_cast<int>(g.local_preedit.size()));
+        }
+        return false;
+    }
+    if (!IsComposingForInput()) return false;
     if (vk == VK_ESCAPE && g.bypass_escape_once) {
         g.bypass_escape_once = false;
         return false;
@@ -965,6 +1004,7 @@ int32_t keel_xr_ime_start(void) {
     g.composing = false;
     g.composition.clear();
     g.composition_cursor = 0;
+    g.local_preedit.clear();
     g.candidates.clear();
     g.candidate_selection = 0;
     g.suppress_result = false;
@@ -1043,6 +1083,13 @@ int32_t keel_xr_ime_inject_key(uint32_t vk) {
     inputs[0].ki.wVk = static_cast<WORD>(vk);
     inputs[0].ki.wScan = static_cast<WORD>(MapVirtualKeyW(vk, MAPVK_VK_TO_VSC));
     inputs[0].ki.dwFlags = 0;
+    if (vk == VK_SHIFT || vk == VK_LSHIFT || vk == VK_RSHIFT) {
+        // 搜狗等输入法需要可感知的 Shift 按压时长才会切换中文/英文输入模式。
+        if (SendInput(1, &inputs[0], sizeof(INPUT)) != 1) return KEEL_XR_IME_E_FAILED;
+        Sleep(70);
+        inputs[0].ki.dwFlags = KEYEVENTF_KEYUP;
+        return SendInput(1, &inputs[0], sizeof(INPUT)) == 1 ? KEEL_XR_IME_OK : KEEL_XR_IME_E_FAILED;
+    }
     inputs[1] = inputs[0];
     inputs[1].ki.dwFlags = KEYEVENTF_KEYUP;
     const UINT sent = SendInput(2, inputs, sizeof(INPUT));

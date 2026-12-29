@@ -13,7 +13,8 @@
 1. **`keel-xr-ui` 文本编辑与 IME 组合态**
    - `TextField` 支持光标位置、按光标插入/删除、光标移动、组合串（预编辑）显示、下划线/高亮与组合光标，过长时横向滚动保持光标可见。
    - 新增 IME 相关只读状态：`caretIndex`/`compositionText`/`compositionCursor`/`isComposing`，以及 `insertText`/`setImeComposition`/`clearImeComposition`/`commitImeText`/`moveCaretTo`/`onKeyDelete` 等接口。
-   - 新增 Windows 11 OSK 风格虚拟键盘与候选条：Android 式 QWERTY（字母/数字符号两页、Shift、退格、回车、空格、收起键盘）、顶部横向候选条（最多 6 个 + 更多/收起）、展开多行候选面板（8 列 × 最多 4 行、页码与上下页）。
+   - 新增 Windows 11 OSK 风格虚拟键盘与候选条：按微软两张键盘截图重做为 **传统（五排指针/鼠标）与平板（四排触屏）双布局**，支持双标签键帽（符号上档/平板数字角标）、矢量图标、语言/输入法/Shift 模式键、布局切换控件；顶部横向候选条（最多 6 个 + 更多/收起）、展开多行候选面板（8 列 × 最多 4 行、页码与上下页）。测量与设计详见第 8 节。
+   - `UiTextMetrics` 新增可选平台宽度回调 `widthProvider`；JVM 演示与预览安装 Java2D `FontMetrics` 精确测量（字体与渲染一致），修复连续 `m` 等宽字符下光标/点击位置累计偏移；未安装回调的原生后端仍回退到启发式宽度。
    - 全部由 Kotlin 生成透明背景 `DisplayList`，后续可直接被 D2D 后端渲染进 Overlay。
 2. **Windows 系统 IME 捕获桥（隐藏 Win32 宿主窗口 + IMM32）**
    - 原生 DLL 创建屏幕外隐藏窗口并临时接管 Windows 前台焦点，通过 IMM32（`WM_IME_*`、`ImmGetCompositionStringW`、`ImmGetCandidateListW`）读取系统输入法的预编辑串、候选列表和提交文本。
@@ -24,6 +25,7 @@
    - 更多候选通过 `keel_xr_ime_prefetch_candidates(max_pages)` 按需预取：向 IME 发送 `VK_NEXT` 翻页并收集后续页，再用 `VK_PRIOR` 翻回原页，结果以单条扁平 `CANDIDATES` 事件回传；全局候选序号会按页映射到目标页后发送数字键选词。实测搜狗拼音支持 `VK_NEXT`/`VK_PRIOR` 翻页，最多预取 6 页共 54 条候选。
    - 选词可能出现“整词提交”或“只提交第一个音节后继续组合”（如 `nihao` 的第 2 页选“你”后继续给出 `hao` 的候选），宿主以是否产生 `TEXT` 或候选变化判断已处理成功，不误触发兜底重复上屏。
    - 取消组合先调用 `NI_COMPOSITIONSTR/CPS_CANCEL`，对搜狗这类 TSF 兼容层不响应的情况再注入真实 Esc 作为兜底。
+   - 搜狗等 IMM32 兼容层不发送 `GCS_COMPSTR` 时，原生宿主在中文模式下按 A-Z 键本地重建 `local_preedit` 拼音串，并以 `COMPOSITION` 事件回传到输入框内联显示（高亮/下划线）与状态卡；退格同步删减拼音，删空最后一个字母后由搜狗自动结束组合并清除候选（宿主同步清空本地组合与候选缓存）；若输入法本身提供真实组合串则优先使用系统 `GCS_COMPSTR`，不显示本地重建。
    - 原生事件为定长二进制结构体（C ABI），JVM 演示通过 JNA 轮询；不走 JSON。
 3. **虚拟键盘与候选条交互**
    - 点击输入框唤起键盘并让隐藏宿主接管焦点；输入框失焦、收起键盘、回车提交或按 Esc 时收起键盘并归还焦点。
@@ -31,7 +33,7 @@
    - 虚拟键盘字母键在中文模式下通过原生 `SendInput` 注入当前隐藏宿主，与实体键盘走同一套系统 IME 组合。
 4. **JVM 交互式演示入口**
    - `keel-xr-ui-preview` 新增 `imeDemo` 任务与 JNA 依赖，启动 1280×800 的逻辑窗口，用现有 `Java2dRenderer` 执行 `DisplayList`。
-   - 预览生成新增 `ime-keyboard.png`、`ime-keyboard-expanded.png`、`ime-keyboard-dark.png` 三张快照并接入 `UiLint`。
+   - 预览生成新增 `ime-keyboard.png`（传统）、`ime-keyboard-tablet.png`（平板）、`ime-keyboard-expanded.png`、`ime-keyboard-dark.png`、`ime-keyboard-tablet-dark.png` 快照并接入 `UiLint`。
 
 ## 2. 本次没做什么
 
@@ -51,11 +53,14 @@
 
 - 启动后点击页面输入框（或“打开键盘”）：底部弹出虚拟键盘，隐藏宿主窗口接管系统键盘焦点；“输入链路状态”会显示识别到的输入法名称（如“输入法：搜狗拼音输入法”）、模式（中文/English）、原生宿主/焦点/候选数。
 - 直接用实体键盘打字：系统输入法为中文时，候选横向出现在键盘顶部；英文/数字/符号直接上屏。
-- 用鼠标点击虚拟键盘字母、功能键、候选条和“更多”：鼠标即测试环境里的指针。
+- 用鼠标点击虚拟键盘字母、功能键、候选条、“传统布局/平板布局”切换钮和“更多”：鼠标即测试环境里的指针。
+- 键盘新增三个语义按钮：语言键（传统右下角、平板底排的“中/EN”/“EN/中”）、输入法键（显示当前输入法简称，如“搜狗”，提示“输入法”）、Shift 键（提示“中/英”）。中文语言下点击 Shift 由原生宿主发送一次带 70ms 按压时长的 Shift 轻敲，让搜狗切换中文/英文字母输入模式；English 布局或无原生 IME 时 Shift 切换大写。语言与输入法按钮不合并：桌面 Windows 用 `Win+Space` 合并是因为只有一个组合手势，VR/指针点击没有这个成本，分开更易发现，也为后续多输入法 profile 与东亚布局保留独立语义。
 - 候选多于 6 个时点“更多”：先按需发送翻页键预取多页候选，再展开多行候选面板（8 列 × 最多 4 行，按 32 条/页分页）；实测搜狗下可预取 6 个 IME 页共约 54 条候选，展开面板显示页码（如 `1 / 2`）和上/下一页按钮。再点“收起”回到单行。点击候选后由系统 IME 自己选词提交（可能整词提交，也可能先提交一个音节继续组合）并保留键盘。
 - Esc：组合态下取消组合；非组合态收起键盘并归还焦点。回车：单行输入框提交并收起键盘（组合态下先提交当前候选）。
 - 点击输入框外区域、“收起键盘”或关闭窗口：收起键盘并尝试恢复先前前台窗口。
-- 页面状态里的“系统 IME 未暴露预编辑串”说明当前搜狗输入法只通过 IMM32 暴露了候选列表；候选条与选词仍正常。搜狗系统候选窗不再出现在屏幕左上角，候选内容只由演示窗口绘制。
+- 输入框内会内联显示当前拼音串（搜狗不暴露系统预编辑时由宿主本地重建），状态卡“预编辑”同步显示；每按一次退格会删掉一个拼音字母，删空后系统输入法组合自动结束，不再担心不知道删多少个字符才能关闭输入法。
+- 语言键与 Shift 模式键：切到 English 后按键直接输入 ASCII；切回中文时会自动确保隐藏宿主焦点与系统输入法中文模式（若之前被 Shift 切到英文会自动用 Shift 轻敲恢复）；也可随时点击 Shift 在中文/英文字母输入模式间切换。
+- 搜狗系统候选窗不再出现在屏幕左上角，候选内容只由演示窗口绘制。
 
 ## 4. 架构与代码落点
 
@@ -72,7 +77,8 @@
 
 - `keel-xr-ui/src/commonMain/.../runtime/UiRuntime.kt`：光标/组合态状态与输入编辑接口。
 - `keel-xr-ui/src/commonMain/.../runtime/UiPainter.kt`：按光标绘制文本、组合串高亮/下划线/组合光标、横向滚动。
-- `keel-xr-ui/src/commonMain/.../ime/`：`VirtualKeyboardPage`、`VirtualKeyboardAction`、`VirtualKey`、`VirtualKeyboardState`、`VirtualKeyboardLayout`、`VirtualKeyboardMetrics`、`VirtualKeyboardGeometry`、`KeyboardControl`、`VirtualKeyboardHit`、`VirtualKeyboardCompositor`。
+- `keel-xr-ui/src/commonMain/.../ime/`：`VirtualKeyboardPage`、`VirtualKeyboardVariant`、`VirtualKeyboardLanguage`、`VirtualKeyboardRow`、`VirtualKeyboardAction`、`VirtualKeyIcon`、`VirtualKey`、`VirtualKeyboardState`、`VirtualKeyboardLayout`、`VirtualKeyboardMetrics`、`VirtualKeyboardGeometry`、`KeyboardControl`、`VirtualKeyboardHit`、`VirtualKeyboardCompositor`。
+- `keel-xr-ui-preview/native/src/keel_xr_ime_tsf_host.cpp`：TSF 实验后端（与 IMM32 宿主同 ABI，可选 `KEEL_XR_IME_BACKEND=tsf` 构建/runs；实测候选/提交可用，搜狗内联预编辑受进程兼容名单限制）。
 - `keel-xr-ui-preview/native/`：`keel_xr_ime_host.cpp` / `keel_xr_ime_host.h` / `CMakeLists.txt`，构建 `keel_xr_ime_host.dll`。
 - `keel-xr-ui-preview/src/main/kotlin/.../preview/ime/`：`ImeHostLibrary`、`ImeHostNative`、`NativeImeEvent`、`ImeDemoScreen`、`ImeDemoController`、`ImeDemoMain`、`ImeDemoPanel`。
 - `keel-xr-ui-preview/build.gradle.kts`：`imeNativeConfigure`/`imeNativeBuild` 与 `imeDemo` 任务；JNA 通过 catalog 依赖引入。
@@ -137,13 +143,47 @@ C ABI（`keel_xr_ime_host.h`）：
 
 已知限制/风险（后续处理）：
 
-- **搜狗拼音的 TSF/IMM32 兼容层不发送 `WM_IME_COMPOSITION` / 不暴露 `GCS_COMPSTR`**，只通过 `IMN_CHANGECANDIDATE`/`ImmGetCandidateListW` 暴露当前页候选（9 条）。因此演示里组合态没有内联拼音预编辑（状态显示“系统 IME 未暴露预编辑串”）；提供组合串的旧式 IMM32 IME 会正常显示预编辑与下划线。
+- **搜狗拼音的 TSF/IMM32 兼容层不发送 `WM_IME_COMPOSITION` / 不暴露 `GCS_COMPSTR`**，只通过 `IMN_CHANGECANDIDATE`/`ImmGetCandidateListW` 暴露当前页候选（9 条）。演示通过宿主本地按键重建 `local_preedit` 显示拼音与退格计数；它不是系统输入法的权威组合串，若发生跨页单字部分提交等复杂编辑，剩余拼音可能与输入法内部状态不完全一致（提供真实 `GCS_COMPSTR` 的输入法不受影响）。
 - IMM32 只暴露当前页候选；更多候选依赖发送 `VK_NEXT`/`VK_PRIOR` 预取（已实测搜狗可用，最多 6 页 54 条）。若其他输入法不响应翻页键或当前页超过 9 条，展开面板只显示当前页或走兜底取消组合后直接插入候选文本。
 - 搜狗系统候选/组合窗口类 `SoPY_Comp` 在隐藏宿主屏幕外时仍会回落到屏幕左上角，当前用焦点期间定时隐藏该窗口类解决；其他输入法若也强制显示自身候选窗，需要后续 TSF UI-less 适配器或无窗口 UI 模式处理。
 - 搜狗后续页单字候选可能是逐字组合模式：选中只提交第一个音节并继续组合剩余拼音，属于输入法正常行为，不是重复上屏；当前交互已按事件流处理。
+- 输入法按钮当前仅切换演示标签，真正枚举并激活系统输入法 profile 的宿主接口待接入；日/韩/繁体中文键盘布局按用户要求先记录为低优先级待办。
+- 虚拟 Shift 的搜狗中文/英文模式切换使用可感知按压时长（70ms）的轻敲，已实测可往返切换；其他输入法对合成 Shift 的响应未测。
 - 未验证真机 VR 游戏内抢焦点/归还焦点对双 CCD 的性能影响；当前演示已经保证所有收起路径同步归还焦点，便于后续直接复用到 VR 宿主。
 - 演示使用 `setFocusableWindowState(false)` 依赖 Windows 对非激活窗口的鼠标事件投递；已在本机验证。
 
-## 8. 交付后同步
+## 8. 现代化键盘重设计（微软 OSK 截图测量）
+
+### 8.1 OpenCV 测量结果
+
+使用 OpenCV 对用户提供的两张微软 Windows 11 OSK 截图做连通域/透视校正测量：
+
+- **传统布局（第一张，1974×748 px）**
+  - 共 68 个键，五排键数分别为 15 / 15 / 13 / 13 / 12；每排宽度权重和均为 **15.5**。
+  - 标准键 **107×106 px（方形）**，水平/垂直键间隙 **16 px（0.15 键宽）**；宽键公式 `width(w) = w × (107 + 16) − 16`：Tab/Backspace≈1.5、Caps≈2.0、Shift≈2.5/2.0、Enter≈2.5、Space≈4.5。
+  - 数字行高 **73 px = 主键的 0.70**；其余行 106 px。
+  - 采样配色：键帽灰约 `#3B3C3E`，面板/缝隙约 `#1D1E20`；演示保留 keel-xr 主题色而不是照搬深色。
+  - 布局：Esc + 数字/符号行 + Backspace；Tab + QWERTY + `[ {`/`] }`/`\ |` + Del；Caps + 字母 + `; :`/`' "` + 回车；Shift + 字母 + `, <`/`. >`/`/ ?` + 上方向键 + Shift；Ctrl/Fn/输入法/Alt/麦克风/空格/Alt/Ctrl/←/↓/→/语言。
+  - 对截图做了两处适配：原 `Win` 键位置改为**输入法键**，右下角 `简体` 键改为**语言键**（`中/EN`），Fn 键改为符号页入口（提示“符号”）；其余几何严格按测量比例实现。
+- **平板布局（第二张照片，4096×3458 px，键盘区近似透视校正到 1800×545）**
+  - 四排触屏布局，行权重和约 **11.6**；键间隙约 **0.08 键宽**，键高约 **0.88 键宽**（比传统更宽更扁），圆角约 13 px（传统 7 px）。
+  - 布局：`qwertyuiop`（角标数字 1~0）+ 退格；缩进 0.5 键宽的 `asdfghjkl` + 引号 + 回车；Shift（空心箭头）+ `zxcvbnm` + `, <`/`. >`/`? /` + Shift；底排 `&123`/Ctrl/麦克风/语言/输入法/宽空格/←/→。
+  - 平板键宽约是传统键宽的 1.4 倍、键高约 1.27 倍，适合触摸目标；候选条保持在上方。
+  - 照片透视和反光使像素测量为近似值，代码中以行权重和比例实现，后续真机可按实际 DPI 微调。
+
+### 8.2 按钮与模式设计
+
+- **语言键**：`VirtualKeyboardAction.SWITCH_LANGUAGE`，循环中文/English 布局；English 布局下屏幕键盘直接输出 ASCII，不经中文输入法。
+- **输入法键**：`VirtualKeyboardAction.SWITCH_INPUT_METHOD`，显示当前系统输入法简称（来自 `STATUS` 的 `imeName`，如“搜狗”）；本轮演示仅做标签切换占位，系统 TSF/IMM32 profile 枚举与激活留待后续宿主接口。
+- **Shift 模式键**：`VirtualKeyboardAction.SHIFT`，键帽提示“中/英”；中文语言且原生 IME 聚焦时调用 `keel_xr_ime_inject_key(VK_SHIFT)`，原生宿主对 Shift 使用按下 70ms 再抬起的轻敲时序（搜狗需要可感知按压时长才切换中文/英文模式），English 布局下则切换大写。已实测搜狗中文→英文→中文可往返切换并恢复候选。
+- **布局切换控件**：候选条右侧新增 `传统布局/平板布局` 按钮（`KeyboardControl.TOGGLE_LAYOUT`），演示中可实时切换两套键盘；状态卡同步显示“键盘：传统/平板、语言：中文/English”。
+- **不合并语言和输入法**：保留独立按钮，原因见 3 节说明；Windows 上的 `Win+Space` 仍可作为未来实体快捷键映射，不阻塞当前按钮语义。
+
+### 8.3 低优先级记录
+
+- 日文、韩文、繁体中文地区键盘布局尚未设计/实现（用户明确先记住、不作为本轮高优先级）；`VirtualKeyboardLanguage` 已预留扩展点，后续需要各自的行列骨架、候选页与输入法组合行为。
+- 搜狗内联预编辑仍未在任意进程拿到：DLL 字符串/对照实验发现搜狗按进程可执行名启用 `chromium_preedit` 兼容（`Chrome.exe`/`Code.exe`/`Trae.exe`/`QQ.exe` 等有效，`java.exe` 无效）；TSF 实验后端（`keel_xr_ime_tsf_host.dll`）已能获取候选与提交，但预编辑受搜狗进程名单限制。后续可考虑本地按键回显拼音，或继续做 TSF 适配与输入法 profile 切换。
+
+## 9. 交付后同步
 
 已在 [路线图与待办.md](路线图与待办.md) 记录本轮改动、验证命令与后续待办。

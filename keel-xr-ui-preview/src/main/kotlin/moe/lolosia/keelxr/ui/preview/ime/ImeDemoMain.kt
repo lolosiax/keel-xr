@@ -9,6 +9,7 @@ import javax.swing.SwingUtilities
 import javax.swing.Timer
 
 fun main() {
+    moe.lolosia.keelxr.ui.preview.Java2dRenderer.installTextMeasurement()
     val dllPath = System.getProperty("keel.ime.native").orEmpty()
     val loaded = ImeHostNative.load(dllPath)
     if (!loaded) {

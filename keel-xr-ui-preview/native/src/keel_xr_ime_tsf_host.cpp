@@ -1649,6 +1649,12 @@ int32_t keel_xr_ime_inject_key(uint32_t vk) {
     inputs[0].ki.wVk = static_cast<WORD>(vk);
     inputs[0].ki.wScan = static_cast<WORD>(MapVirtualKeyW(vk, MAPVK_VK_TO_VSC));
     inputs[0].ki.dwFlags = 0;
+    if (vk == VK_SHIFT || vk == VK_LSHIFT || vk == VK_RSHIFT) {
+        if (SendInput(1, &inputs[0], sizeof(INPUT)) != 1) return KEEL_XR_IME_E_FAILED;
+        Sleep(70);
+        inputs[0].ki.dwFlags = KEYEVENTF_KEYUP;
+        return SendInput(1, &inputs[0], sizeof(INPUT)) == 1 ? KEEL_XR_IME_OK : KEEL_XR_IME_E_FAILED;
+    }
     inputs[1] = inputs[0];
     inputs[1].ki.dwFlags = KEYEVENTF_KEYUP;
     const UINT sent = SendInput(2, inputs, sizeof(INPUT));

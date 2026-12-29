@@ -33,7 +33,7 @@ object VirtualKeyboardCompositor {
         }
         val layout = VirtualKeyboardGeometry.layout(safeWidth, safeHeight, state, candidates)
         val out = mutableListOf<DrawCommand>()
-        drawPanel(out, layout, theme)
+        drawPanel(out, layout, theme, state.variant)
         drawStrip(out, layout, theme, state, candidates, preedit, focused, hoveredId, pressedId)
         drawKeys(out, layout, theme, state, chineseMode, focused, hoveredId, pressedId)
         drawExpandedPanel(out, layout, theme, state, candidates, hoveredId, pressedId)
@@ -44,6 +44,7 @@ object VirtualKeyboardCompositor {
         out: MutableList<DrawCommand>,
         layout: VirtualKeyboardGeometry.Layout,
         theme: VrcTheme,
+        variant: VirtualKeyboardVariant,
     ) {
         val m = VirtualKeyboardMetrics
         val colors = theme.colors
@@ -53,7 +54,7 @@ object VirtualKeyboardCompositor {
             y = panel.y,
             width = panel.width,
             height = panel.height,
-            radius = m.PANEL_RADIUS,
+            radius = m.panelRadius(variant),
             fill = colors.surface.withAlpha(0.97f),
             border = colors.outline.withAlpha(0.7f),
             borderWidth = 1.2f,
@@ -96,7 +97,7 @@ object VirtualKeyboardCompositor {
                 else -> "点击输入框唤起键盘"
             }
             val fs = 14f
-            val label = UiTextMetrics.ellipsize(hint, fs, style.weightRegular, max(0f, strip.width - 32f))
+            val label = UiTextMetrics.ellipsize(hint, fs, style.weightRegular, max(0f, strip.width - 280f))
             out += DrawCommand.Text(
                 x = strip.x + 16f,
                 y = strip.y + (strip.height - fs * 1.45f) / 2f,
@@ -163,6 +164,16 @@ object VirtualKeyboardCompositor {
                 chevronUp = state.candidateExpanded,
             )
         }
+        val layoutId = "control:${KeyboardControl.TOGGLE_LAYOUT.name}"
+        drawStripButton(
+            out = out,
+            rect = layout.layoutButton,
+            label = "${state.variant.displayName}布局",
+            theme = theme,
+            hovered = hoveredId == layoutId,
+            pressed = pressedId == layoutId,
+            chevronUp = null,
+        )
         val hideId = "control:${KeyboardControl.HIDE_KEYBOARD.name}"
         drawStripButton(
             out = out,
@@ -240,120 +251,85 @@ object VirtualKeyboardCompositor {
         val m = VirtualKeyboardMetrics
         val colors = theme.colors
         val style = theme.style
+        val variant = state.variant
+        val keyRadius = m.keyRadius(variant)
+        val keyFontSize = m.keyFontSize(variant)
+        val functionFontSize = m.functionFontSize(variant)
+        val hintFontSize = m.hintFontSize(variant)
         for (keyRect in layout.keys) {
             val key = keyRect.key
             val rect = keyRect.rect
             val hovered = hoveredId == key.id
             val pressed = pressedId == key.id
+            val accentKey = key.action == VirtualKeyboardAction.SWITCH_LANGUAGE ||
+                key.action == VirtualKeyboardAction.SWITCH_INPUT_METHOD
 
-            var fill: UiColor
-            var border: UiColor
-            var borderWidth = 1f
-            var contentColor: UiColor
-            when (key.action) {
-                VirtualKeyboardAction.CHARACTER -> {
-                    fill = when {
-                        pressed -> colors.accentSoft
-                        hovered -> colors.accentSoft.withAlpha(0.65f)
-                        else -> colors.surface
-                    }
-                    border = if (hovered || pressed) colors.accent else colors.outline.withAlpha(0.55f)
-                    borderWidth = if (hovered || pressed) 1.4f else 1f
-                    contentColor = colors.textPrimary
+            val baseFill = when (key.action) {
+                VirtualKeyboardAction.CHARACTER, VirtualKeyboardAction.SPACE -> colors.surface
+                VirtualKeyboardAction.ENTER -> colors.accent
+                VirtualKeyboardAction.SHIFT -> if (state.shifted) colors.accent else colors.surfaceAlt
+                VirtualKeyboardAction.SWITCH_LANGUAGE, VirtualKeyboardAction.SWITCH_INPUT_METHOD ->
+                    colors.accentSoft.withAlpha(0.55f)
+                else -> colors.surfaceAlt
+            }
+            val fill = when {
+                key.action == VirtualKeyboardAction.ENTER -> when {
+                    pressed -> colors.accent.mix(colors.inkStrong, 0.12f)
+                    hovered -> colors.accent.mix(colors.accentSecondary, 0.35f)
+                    else -> colors.accent
                 }
-                VirtualKeyboardAction.SHIFT -> {
-                    fill = when {
-                        state.shifted -> colors.accent
-                        pressed -> colors.accentSoft
-                        hovered -> colors.accentSoft.withAlpha(0.65f)
-                        else -> colors.surfaceAlt
-                    }
-                    border = if (hovered || pressed) colors.accent else colors.outline.withAlpha(0.55f)
-                    contentColor = if (state.shifted) colors.onAccent else colors.textPrimary
-                }
-                VirtualKeyboardAction.BACKSPACE, VirtualKeyboardAction.SWITCH_PAGE -> {
-                    fill = when {
-                        pressed -> colors.accentSoft
-                        hovered -> colors.accentSoft.withAlpha(0.65f)
-                        else -> colors.surfaceAlt
-                    }
-                    border = if (hovered || pressed) colors.accent else colors.outline.withAlpha(0.55f)
-                    contentColor = colors.textPrimary
-                }
-                VirtualKeyboardAction.ENTER -> {
-                    fill = when {
-                        pressed -> colors.accent.mix(colors.inkStrong, 0.12f)
-                        hovered -> colors.accent.mix(colors.accentSecondary, 0.35f)
-                        else -> colors.accent
-                    }
-                    border = UiColor.Transparent
-                    contentColor = colors.onAccent
-                }
-                VirtualKeyboardAction.SPACE -> {
-                    fill = when {
-                        pressed -> colors.accentSoft
-                        hovered -> colors.accentSoft.withAlpha(0.65f)
-                        else -> colors.surface
-                    }
-                    border = if (hovered || pressed) colors.accent else colors.outline.withAlpha(0.55f)
-                    contentColor = colors.textPrimary
-                }
+                pressed -> colors.accentSoft
+                hovered -> colors.accentSoft.withAlpha(0.65f)
+                else -> baseFill
+            }
+            val border = when {
+                key.action == VirtualKeyboardAction.ENTER -> UiColor.Transparent
+                hovered || pressed -> colors.accent
+                accentKey -> colors.accent.withAlpha(0.35f)
+                else -> colors.outline.withAlpha(0.55f)
+            }
+            val contentColor = when {
+                key.action == VirtualKeyboardAction.ENTER -> colors.onAccent
+                key.action == VirtualKeyboardAction.SHIFT && state.shifted -> colors.onAccent
+                else -> colors.textPrimary
+            }
+            val hintColor = if (key.action == VirtualKeyboardAction.SHIFT && state.shifted) {
+                colors.onAccent.withAlpha(0.82f)
+            } else {
+                colors.textSecondary
             }
             out += DrawCommand.RoundRect(
                 x = rect.x,
                 y = rect.y,
                 width = rect.width,
                 height = rect.height,
-                radius = m.KEY_RADIUS,
+                radius = keyRadius,
                 fill = fill,
                 border = border,
-                borderWidth = borderWidth,
+                borderWidth = if (hovered || pressed) 1.4f else 1f,
             )
-            when (key.action) {
-                VirtualKeyboardAction.SHIFT -> drawShiftIcon(out, rect, contentColor)
-                VirtualKeyboardAction.BACKSPACE -> drawBackspaceIcon(out, rect, contentColor)
-                VirtualKeyboardAction.ENTER -> drawEnterIcon(out, rect, contentColor)
-                VirtualKeyboardAction.SPACE -> {
-                    val fs = 14f
-                    val weight = style.weightMedium
-                    val labelWidth = UiTextMetrics.lineWidth("空格", fs, weight)
-                    out += DrawCommand.Text(
-                        x = rect.centerX - labelWidth / 2f,
-                        y = rect.centerY - fs * 1.45f / 2f,
-                        text = "空格",
-                        fontSize = fs,
-                        color = contentColor,
-                        weight = weight,
-                        maxWidth = 0f,
-                        maxHeight = 0f,
-                    )
-                    if (focused) {
-                        val modeText = if (chineseMode) "中文" else "EN"
-                        val modeSize = 12f
-                        val modeWidth = UiTextMetrics.lineWidth(modeText, modeSize, style.weightMedium)
-                        out += DrawCommand.Text(
-                            x = rect.right - 14f - modeWidth,
-                            y = rect.centerY - modeSize * 1.45f / 2f,
-                            text = modeText,
-                            fontSize = modeSize,
-                            color = colors.textSecondary,
-                            weight = style.weightMedium,
-                            maxWidth = 0f,
-                            maxHeight = 0f,
-                        )
-                    }
-                }
+            if (key.hint.isNotEmpty()) {
+                drawKeyHint(out, key, rect, hintFontSize, hintColor, style.weightMedium)
+            }
+            when {
+                key.icon != VirtualKeyIcon.NONE -> drawKeyIcon(out, key.icon, rect, contentColor)
+                key.action == VirtualKeyboardAction.SPACE -> Unit
                 else -> {
-                    val fs = when (key.action) {
-                        VirtualKeyboardAction.SWITCH_PAGE -> 15f
-                        else -> m.KEY_FONT_SIZE
-                    }
-                    val weight = style.weightMedium
+                    val isFunction = key.action != VirtualKeyboardAction.CHARACTER
+                    val fs = if (isFunction) functionFontSize else keyFontSize
+                    val weight = if (isFunction || accentKey) style.weightMedium else style.weightMedium
                     val label = UiTextMetrics.ellipsize(key.label, fs, weight, max(0f, rect.width - 8f))
                     val labelWidth = UiTextMetrics.lineWidth(label, fs, weight)
+                    val lineHeight = fs * 1.45f
+                    val hasTopHint = key.hint.isNotEmpty() && !key.hintCorner
+                    val y = if (hasTopHint) {
+                        rect.y + rect.height * 0.63f - lineHeight / 2f
+                    } else {
+                        rect.centerY - lineHeight / 2f
+                    }
                     out += DrawCommand.Text(
                         x = rect.centerX - labelWidth / 2f,
-                        y = rect.centerY - fs * 1.45f / 2f,
+                        y = y,
                         text = label,
                         fontSize = fs,
                         color = contentColor,
@@ -363,6 +339,51 @@ object VirtualKeyboardCompositor {
                     )
                 }
             }
+        }
+    }
+
+    private fun drawKeyHint(
+        out: MutableList<DrawCommand>,
+        key: VirtualKey,
+        rect: VirtualKeyboardGeometry.Rect,
+        fontSize: Float,
+        color: UiColor,
+        weight: Int,
+    ) {
+        val fs = if (key.hintCorner) fontSize * 0.9f else fontSize
+        val label = UiTextMetrics.ellipsize(key.hint, fs, weight, max(0f, rect.width - 8f))
+        val width = UiTextMetrics.lineWidth(label, fs, weight)
+        val lineHeight = fs * 1.45f
+        val x = if (key.hintCorner) rect.x + 6f else rect.centerX - width / 2f
+        val y = if (key.hintCorner) rect.y + 4f else rect.y + rect.height * 0.30f - lineHeight / 2f
+        out += DrawCommand.Text(
+            x = x,
+            y = y,
+            text = label,
+            fontSize = fs,
+            color = color,
+            weight = weight,
+            maxWidth = 0f,
+            maxHeight = 0f,
+        )
+    }
+
+    private fun drawKeyIcon(
+        out: MutableList<DrawCommand>,
+        icon: VirtualKeyIcon,
+        rect: VirtualKeyboardGeometry.Rect,
+        color: UiColor,
+    ) {
+        when (icon) {
+            VirtualKeyIcon.SHIFT -> drawShiftIcon(out, rect, color)
+            VirtualKeyIcon.BACKSPACE -> drawBackspaceIcon(out, rect, color)
+            VirtualKeyIcon.ENTER -> drawEnterIcon(out, rect, color)
+            VirtualKeyIcon.MIC -> drawMicIcon(out, rect, color)
+            VirtualKeyIcon.ARROW_LEFT -> drawArrowChevron(out, rect, color, -1f, 0f)
+            VirtualKeyIcon.ARROW_RIGHT -> drawArrowChevron(out, rect, color, 1f, 0f)
+            VirtualKeyIcon.ARROW_UP -> drawArrowChevron(out, rect, color, 0f, -1f)
+            VirtualKeyIcon.ARROW_DOWN -> drawArrowChevron(out, rect, color, 0f, 1f)
+            VirtualKeyIcon.NONE -> Unit
         }
     }
 
@@ -405,6 +426,45 @@ object VirtualKeyboardCompositor {
         out += DrawCommand.Line(cx + 7f, cy + 2f, cx - 7f, cy + 2f, color, 2f)
         out += DrawCommand.Line(cx - 3f, cy - 2f, cx - 7f, cy + 2f, color, 2f)
         out += DrawCommand.Line(cx - 7f, cy + 2f, cx - 3f, cy + 6f, color, 2f)
+    }
+
+    private fun drawMicIcon(
+        out: MutableList<DrawCommand>,
+        rect: VirtualKeyboardGeometry.Rect,
+        color: UiColor,
+    ) {
+        val cx = rect.centerX
+        val cy = rect.centerY
+        out += DrawCommand.RoundRect(
+            x = cx - 3f,
+            y = cy - 9f,
+            width = 6f,
+            height = 12f,
+            radius = 3f,
+            border = color,
+            borderWidth = 1.6f,
+        )
+        out += DrawCommand.Line(cx, cy + 3f, cx, cy + 7f, color, 1.6f)
+        out += DrawCommand.Line(cx - 5f, cy + 7f, cx + 5f, cy + 7f, color, 1.6f)
+    }
+
+    private fun drawArrowChevron(
+        out: MutableList<DrawCommand>,
+        rect: VirtualKeyboardGeometry.Rect,
+        color: UiColor,
+        dx: Float,
+        dy: Float,
+    ) {
+        val cx = rect.centerX
+        val cy = rect.centerY
+        val size = 5f
+        if (dx != 0f) {
+            out += DrawCommand.Line(cx - dx * size, cy - size, cx + dx * size, cy, color, 1.8f)
+            out += DrawCommand.Line(cx + dx * size, cy, cx - dx * size, cy + size, color, 1.8f)
+        } else {
+            out += DrawCommand.Line(cx - size, cy - dy * size, cx, cy + dy * size, color, 1.8f)
+            out += DrawCommand.Line(cx, cy + dy * size, cx + size, cy - dy * size, color, 1.8f)
+        }
     }
 
     private fun drawExpandedPanel(

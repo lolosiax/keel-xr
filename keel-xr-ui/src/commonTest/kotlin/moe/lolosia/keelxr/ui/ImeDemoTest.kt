@@ -13,6 +13,8 @@ import moe.lolosia.keelxr.ui.ime.VirtualKeyboardCompositor
 import moe.lolosia.keelxr.ui.ime.VirtualKeyboardGeometry
 import moe.lolosia.keelxr.ui.ime.VirtualKeyboardHit
 import moe.lolosia.keelxr.ui.ime.VirtualKeyboardState
+import moe.lolosia.keelxr.ui.ime.VirtualKeyboardVariant
+import moe.lolosia.keelxr.ui.runtime.UiTextMetrics
 import moe.lolosia.keelxr.ui.runtime.Modifier
 import moe.lolosia.keelxr.ui.runtime.UiRuntime
 import moe.lolosia.keelxr.ui.runtime.UiScope
@@ -125,9 +127,9 @@ class ImeDemoTest {
     @Test
     fun virtualKeyboardGeometryAndHitTesting() {
         val candidates = (0 until 20).map { "候选$it" }
-        val state = VirtualKeyboardState()
+        val state = VirtualKeyboardState(inputMethodLabel = "搜狗")
         val layout = VirtualKeyboardGeometry.layout(1280f, 800f, state, candidates)
-        assertEquals(4, layout.keys.groupBy { it.rect.y }.size)
+        assertEquals(5, layout.keys.groupBy { it.rect.y }.size)
         assertTrue(layout.hasMoreCandidates)
         assertNotNull(layout.expandButton)
         val q = layout.keys.first { it.key.id == "vk.letter.r1.q" }
@@ -147,6 +149,10 @@ class ImeDemoTest {
             layout.hit(expand.centerX, expand.centerY),
         )
         assertEquals(
+            VirtualKeyboardHit.Control(KeyboardControl.TOGGLE_LAYOUT),
+            layout.hit(layout.layoutButton.centerX, layout.layoutButton.centerY),
+        )
+        assertEquals(
             VirtualKeyboardHit.Control(KeyboardControl.HIDE_KEYBOARD),
             layout.hit(layout.hideButton.centerX, layout.hideButton.centerY),
         )
@@ -154,6 +160,8 @@ class ImeDemoTest {
         assertTrue(layout.keys.any { it.key.action == VirtualKeyboardAction.BACKSPACE })
         assertTrue(layout.keys.any { it.key.action == VirtualKeyboardAction.ENTER })
         assertTrue(layout.keys.any { it.key.action == VirtualKeyboardAction.SHIFT })
+        assertTrue(layout.keys.any { it.key.action == VirtualKeyboardAction.SWITCH_LANGUAGE })
+        assertTrue(layout.keys.any { it.key.action == VirtualKeyboardAction.SWITCH_INPUT_METHOD })
 
         // Shift 切换只改变字母输出，不改变键位 id
         val shifted = VirtualKeyboardGeometry.layout(1280f, 800f, state.copy(shifted = true), candidates)
@@ -163,6 +171,77 @@ class ImeDemoTest {
         val symbols = VirtualKeyboardGeometry.layout(1280f, 800f, state.copy(page = moe.lolosia.keelxr.ui.ime.VirtualKeyboardPage.SYMBOLS), candidates)
         assertTrue(symbols.keys.any { it.key.text == "1" })
         assertTrue(symbols.keys.any { it.key.action == VirtualKeyboardAction.SWITCH_PAGE && it.key.label == "ABC" })
+    }
+
+    @Test
+    fun textMetricsProviderOverridesHeuristicForWideGlyphs() {
+        val previous = UiTextMetrics.widthProvider
+        try {
+            UiTextMetrics.widthProvider = { text, _, _, _ -> text.length * 13.5f }
+            assertEquals(40.5f, UiTextMetrics.lineWidth("mmm", 16f, 400))
+        } finally {
+            UiTextMetrics.widthProvider = previous
+        }
+        // 未安装平台回调时仍使用启发式宽度
+        assertTrue(UiTextMetrics.lineWidth("mmm", 16f, 400) > 0f)
+    }
+
+    @Test
+    fun modernMicrosoftLayoutsAndExtraKeys() {
+        val state = VirtualKeyboardState(inputMethodLabel = "搜狗")
+        val traditional = VirtualKeyboardGeometry.layout(1280f, 800f, state, emptyList())
+        val tablet = VirtualKeyboardGeometry.layout(1280f, 800f, state.copy(variant = VirtualKeyboardVariant.TABLET), emptyList())
+
+        // 传统：五排方形键，数字行高度约 0.70，且跨行基础键宽一致
+        assertEquals(5, traditional.keys.groupBy { it.rect.y }.size)
+        val q = traditional.keys.first { it.key.id == "vk.letter.r1.q" }
+        val a = traditional.keys.first { it.key.id == "vk.letter.r2.a" }
+        val one = traditional.keys.first { it.key.id == "vk.digit.1" }
+        val tab = traditional.keys.first { it.key.id == "vk.tab" }
+        assertTrue(kotlin.math.abs(q.rect.width - a.rect.width) < 0.5f)
+        assertTrue(kotlin.math.abs(one.rect.height - q.rect.height * 0.70f) < 0.5f)
+        assertTrue(tab.rect.width > q.rect.width * 1.4f)
+        assertEquals("1", one.key.label)
+        assertEquals("!", one.key.hint)
+        assertFalse(one.key.hintCorner)
+
+        // 平板：四排触屏键，键更宽更高，数字为字母角标
+        assertEquals(4, tablet.keys.groupBy { it.rect.y }.size)
+        val tabletQ = tablet.keys.first { it.key.id == "vk.letter.r1.q" }
+        assertTrue(tabletQ.rect.width > q.rect.width * 1.2f)
+        assertEquals("1", tabletQ.key.hint)
+        assertTrue(tabletQ.key.hintCorner)
+        assertTrue(tablet.keys.any { it.key.action == VirtualKeyboardAction.SWITCH_PAGE && it.key.label == "&123" })
+
+        // 三个新增语义按钮：语言、输入法、Shift（中/英模式提示）
+        val language = tablet.keys.first { it.key.action == VirtualKeyboardAction.SWITCH_LANGUAGE }
+        val inputMethod = tablet.keys.first { it.key.action == VirtualKeyboardAction.SWITCH_INPUT_METHOD }
+        val shift = tablet.keys.first { it.key.action == VirtualKeyboardAction.SHIFT }
+        assertEquals("中/EN", language.key.label)
+        assertEquals("搜狗", inputMethod.key.label)
+        assertEquals("中/英", shift.key.hint)
+        val english = VirtualKeyboardGeometry.layout(
+            1280f,
+            800f,
+            state.copy(language = moe.lolosia.keelxr.ui.ime.VirtualKeyboardLanguage.ENGLISH),
+            emptyList(),
+        )
+        assertEquals("EN/中", english.keys.first { it.key.action == VirtualKeyboardAction.SWITCH_LANGUAGE }.key.label)
+
+        // 合成器输出两套布局控件文案，并保持透明背景
+        val list = VirtualKeyboardCompositor.compose(
+            width = 1280f,
+            height = 800f,
+            theme = VrcTheme(VrcColorSchemePresets.BlueWhite),
+            state = state.copy(variant = VirtualKeyboardVariant.TABLET),
+            candidates = emptyList(),
+            focused = true,
+        )
+        assertEquals(0u, list.backgroundColor.argb)
+        val texts = list.commands.filterIsInstance<DrawCommand.Text>().map { it.text }
+        assertTrue(texts.any { it == "平板布局" })
+        assertTrue(texts.any { it == "中/EN" })
+        assertTrue(texts.any { it == "搜狗" })
     }
 
     @Test

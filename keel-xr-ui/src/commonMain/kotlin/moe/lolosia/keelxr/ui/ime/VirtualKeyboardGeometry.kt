@@ -29,6 +29,7 @@ object VirtualKeyboardGeometry {
         val keys: List<KeyRect>,
         val collapsedCandidates: List<CandidateRect>,
         val expandButton: Rect?,
+        val layoutButton: Rect,
         val hideButton: Rect,
         val expandedPanel: Rect?,
         val expandedCandidates: List<CandidateRect>,
@@ -44,6 +45,7 @@ object VirtualKeyboardGeometry {
             pagerPrev?.takeIf { it.contains(px, py) }?.let { return VirtualKeyboardHit.Control(KeyboardControl.CANDIDATE_PREV) }
             pagerNext?.takeIf { it.contains(px, py) }?.let { return VirtualKeyboardHit.Control(KeyboardControl.CANDIDATE_NEXT) }
             expandButton?.takeIf { it.contains(px, py) }?.let { return VirtualKeyboardHit.Control(KeyboardControl.EXPAND_CANDIDATES) }
+            layoutButton.takeIf { it.contains(px, py) }?.let { return VirtualKeyboardHit.Control(KeyboardControl.TOGGLE_LAYOUT) }
             if (hideButton.contains(px, py)) return VirtualKeyboardHit.Control(KeyboardControl.HIDE_KEYBOARD)
             collapsedCandidates.firstOrNull { it.rect.contains(px, py) }?.let { return VirtualKeyboardHit.Candidate(it.index) }
             keys.firstOrNull { it.rect.contains(px, py) }?.let { return VirtualKeyboardHit.Key(it.key) }
@@ -58,18 +60,27 @@ object VirtualKeyboardGeometry {
         candidates: List<String>,
     ): Layout {
         val m = VirtualKeyboardMetrics
-        val rows = VirtualKeyboardLayout.rows(state.page, state.shifted)
-        val panelWidth = min(m.PANEL_WIDTH, max(360f, surfaceWidth - 32f))
-        val innerWidth = panelWidth - m.PANEL_PADDING * 2f
-        val rowsHeight = rows.size * m.KEY_HEIGHT + max(0, rows.size - 1) * m.ROW_GAP
-        val panelHeight = m.PANEL_PADDING * 2f + m.CANDIDATE_HEIGHT + m.CANDIDATE_GAP + rowsHeight
+        val variant = state.variant
+        val rows = VirtualKeyboardLayout.rows(state)
+        val panelWidth = min(m.maxWidth(variant), max(360f, surfaceWidth - 32f))
+        val padding = m.panelPadding(variant)
+        val innerWidth = panelWidth - padding * 2f
+        val gapRatio = m.keyGapRatio(variant)
+        val rowWeight = m.rowWeight(variant)
+        // 微软 OSK 的键宽公式：width(w) = w * (keyW + gap) - gap，行权重和固定时基础键宽统一。
+        val keyWidth = innerWidth / (rowWeight * (1f + gapRatio) - gapRatio)
+        val keyGap = keyWidth * gapRatio
+        val keyHeight = keyWidth * m.keyHeightRatio(variant)
+        val rowHeight = rows.sumOf { (keyHeight * it.heightScale).toDouble() }.toFloat() +
+            keyGap * max(0, rows.size - 1)
+        val panelHeight = padding * 2f + m.CANDIDATE_HEIGHT + m.CANDIDATE_GAP + rowHeight
         val panelX = (surfaceWidth - panelWidth) / 2f
         val panelY = max(0f, surfaceHeight - m.BOTTOM_MARGIN - panelHeight)
         val panel = Rect(panelX, panelY, panelWidth, panelHeight)
 
         val strip = Rect(
-            x = panelX + m.PANEL_PADDING,
-            y = panelY + m.PANEL_PADDING,
+            x = panelX + padding,
+            y = panelY + padding,
             width = innerWidth,
             height = m.CANDIDATE_HEIGHT,
         )
@@ -80,10 +91,16 @@ object VirtualKeyboardGeometry {
             width = m.STRIP_HIDE_WIDTH,
             height = m.STRIP_BUTTON_HEIGHT,
         )
+        val layoutButton = Rect(
+            x = hideButton.x - m.STRIP_BUTTON_GAP - m.STRIP_LAYOUT_WIDTH,
+            y = hideButton.y,
+            width = m.STRIP_LAYOUT_WIDTH,
+            height = m.STRIP_BUTTON_HEIGHT,
+        )
         val hasMore = candidates.size > m.COLLAPSED_CANDIDATES
         val expandButton = if (hasMore) {
             Rect(
-                x = hideButton.x - m.STRIP_BUTTON_GAP - m.STRIP_EXPAND_WIDTH,
+                x = layoutButton.x - m.STRIP_BUTTON_GAP - m.STRIP_EXPAND_WIDTH,
                 y = hideButton.y,
                 width = m.STRIP_EXPAND_WIDTH,
                 height = m.STRIP_BUTTON_HEIGHT,
@@ -93,7 +110,7 @@ object VirtualKeyboardGeometry {
         }
 
         val regionLeft = strip.x + m.STRIP_BUTTON_GAP
-        val regionRight = (expandButton ?: hideButton).x - m.STRIP_BUTTON_GAP
+        val regionRight = (expandButton ?: layoutButton).x - m.STRIP_BUTTON_GAP
         val regionWidth = max(0f, regionRight - regionLeft)
         val collapsedCount = min(candidates.size, m.COLLAPSED_CANDIDATES)
         val collapsedCandidates = if (collapsedCount <= 0 || regionWidth <= 0f) {
@@ -160,16 +177,20 @@ object VirtualKeyboardGeometry {
         val keys = mutableListOf<KeyRect>()
         var rowY = strip.bottom + m.CANDIDATE_GAP
         for (row in rows) {
-            val weightSum = row.sumOf { it.weight.toDouble() }.toFloat().coerceAtLeast(0.1f)
-            val available = innerWidth - m.KEY_GAP * max(0, row.size - 1)
-            val unit = available / weightSum
-            var x = panel.x + m.PANEL_PADDING
-            for (key in row) {
-                val width = key.weight * unit
-                keys += KeyRect(key, Rect(x, rowY, width, m.KEY_HEIGHT))
-                x += width + m.KEY_GAP
+            val rowH = keyHeight * row.heightScale
+            val totalWeight = row.leadingInset +
+                row.keys.sumOf { it.weight.toDouble() }.toFloat() +
+                row.trailingInset
+            val rowWidth = totalWeight * (keyWidth + keyGap) - keyGap
+            var x = panel.x + padding + (innerWidth - rowWidth) / 2f + row.leadingInset * (keyWidth + keyGap)
+            for (key in row.keys) {
+                val width = key.weight * (keyWidth + keyGap) - keyGap
+                if (width > 0f) {
+                    keys += KeyRect(key, Rect(x, rowY, width, rowH))
+                }
+                x += width + keyGap
             }
-            rowY += m.KEY_HEIGHT + m.ROW_GAP
+            rowY += rowH + keyGap
         }
 
         return Layout(
@@ -178,6 +199,7 @@ object VirtualKeyboardGeometry {
             keys = keys,
             collapsedCandidates = collapsedCandidates,
             expandButton = expandButton,
+            layoutButton = layoutButton,
             hideButton = hideButton,
             expandedPanel = expandedPanel,
             expandedCandidates = expandedCandidates,

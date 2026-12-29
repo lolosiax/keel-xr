@@ -2,13 +2,16 @@ package moe.lolosia.keelxr.ui.preview.ime
 
 import java.awt.image.BufferedImage
 import kotlin.math.min
+import moe.lolosia.keelxr.ui.ime.KeyboardControl
 import moe.lolosia.keelxr.ui.ime.VirtualKeyboardAction
 import moe.lolosia.keelxr.ui.ime.VirtualKeyboardCompositor
 import moe.lolosia.keelxr.ui.ime.VirtualKeyboardGeometry
 import moe.lolosia.keelxr.ui.ime.VirtualKeyboardHit
+import moe.lolosia.keelxr.ui.ime.VirtualKeyboardLanguage
 import moe.lolosia.keelxr.ui.ime.VirtualKeyboardMetrics
 import moe.lolosia.keelxr.ui.ime.VirtualKeyboardPage
 import moe.lolosia.keelxr.ui.ime.VirtualKeyboardState
+import moe.lolosia.keelxr.ui.ime.VirtualKeyboardVariant
 import moe.lolosia.keelxr.ui.ime.VirtualKey
 import moe.lolosia.keelxr.ui.runtime.UiRuntime
 import moe.lolosia.keelxr.ui.theme.VrcColorSchemePresets
@@ -30,6 +33,7 @@ class ImeDemoController(
         const val DEFAULT_HEIGHT = 800
         private const val VK_BACK = 0x08
         private const val VK_RETURN = 0x0D
+        private const val VK_SHIFT = 0x10
         private const val VK_ESCAPE = 0x1B
         private const val VK_SPACE = 0x20
         private const val VK_LEFT = 0x25
@@ -283,7 +287,10 @@ class ImeDemoController(
             is NativeImeEvent.Status -> {
                 chineseMode = event.flags and NativeImeEvent.STATUS_CHINESE != 0
                 nativeFocused = event.flags and NativeImeEvent.STATUS_FOCUSED != 0
-                if (event.imeName.isNotEmpty()) imeName = event.imeName
+                if (event.imeName.isNotEmpty() && event.imeName != imeName) {
+                    imeName = event.imeName
+                    keyboardState = keyboardState.copy(inputMethodLabel = shortImeLabel(imeName))
+                }
                 if (!nativeFocused) {
                     hostComposing = false
                     candidates = emptyList()
@@ -360,9 +367,7 @@ class ImeDemoController(
 
     private fun executeKey(key: VirtualKey) {
         when (key.action) {
-            VirtualKeyboardAction.SHIFT -> {
-                keyboardState = keyboardState.copy(shifted = !keyboardState.shifted)
-            }
+            VirtualKeyboardAction.SHIFT -> toggleShiftOrImeMode()
             VirtualKeyboardAction.SWITCH_PAGE -> {
                 val next = if (keyboardState.page == VirtualKeyboardPage.LETTERS) {
                     VirtualKeyboardPage.SYMBOLS
@@ -371,6 +376,41 @@ class ImeDemoController(
                 }
                 keyboardState = keyboardState.copy(page = next, shifted = false)
             }
+            VirtualKeyboardAction.SWITCH_LANGUAGE -> switchLanguage()
+            VirtualKeyboardAction.SWITCH_INPUT_METHOD -> switchInputMethod()
+            VirtualKeyboardAction.ESCAPE -> {
+                if (isComposingState()) {
+                    cancelCompositionByUser()
+                } else {
+                    runtime.onKeyEscape()
+                    updateFocusState()
+                }
+            }
+            VirtualKeyboardAction.TAB -> runtime.insertText("  ")
+            VirtualKeyboardAction.CAPS_LOCK -> keyboardState = keyboardState.copy(shifted = !keyboardState.shifted)
+            VirtualKeyboardAction.DELETE -> {
+                if (isComposingState()) {
+                    if (ImeHostNative.loaded && nativeFocused) ImeHostNative.injectKey(VK_DELETE)
+                } else {
+                    runtime.onKeyDelete()
+                }
+            }
+            VirtualKeyboardAction.MOVE_LEFT -> moveCaretOrCandidate(-1)
+            VirtualKeyboardAction.MOVE_RIGHT -> moveCaretOrCandidate(1)
+            VirtualKeyboardAction.MOVE_UP -> {
+                if (isComposingState() && keyboardState.candidateExpanded) {
+                    moveCandidateSelection(-VirtualKeyboardMetrics.EXPANDED_COLUMNS)
+                }
+            }
+            VirtualKeyboardAction.MOVE_DOWN -> {
+                if (isComposingState() && keyboardState.candidateExpanded) {
+                    moveCandidateSelection(VirtualKeyboardMetrics.EXPANDED_COLUMNS)
+                }
+            }
+            VirtualKeyboardAction.VOICE -> {
+                message = "语音输入尚未接入；当前可使用系统输入法、实体键盘或屏幕键盘。"
+            }
+            VirtualKeyboardAction.MODIFIER -> Unit
             VirtualKeyboardAction.BACKSPACE -> {
                 if (isComposingState()) {
                     if (ImeHostNative.loaded && nativeFocused) {
@@ -403,6 +443,93 @@ class ImeDemoController(
         markDirty()
     }
 
+    private fun toggleShiftOrImeMode() {
+        val imeModeToggle = ImeHostNative.loaded && nativeFocused &&
+            keyboardState.language == VirtualKeyboardLanguage.CHINESE
+        if (imeModeToggle) {
+            // 中文语言下 Shift 交给系统输入法切换中文/英文输入模式；原生宿主会模拟一次带按压时长的 Shift 轻敲。
+            val before = ImeHostNative.isChineseMode()
+            val rc = ImeHostNative.injectKey(VK_SHIFT)
+            val changed = if (rc == 0) waitForNativeChineseMode(!before) else false
+            message = when {
+                rc != 0 -> "切换输入法模式失败（错误码 $rc）。"
+                changed && before -> "已切换为英文字母输入模式。"
+                changed && !before -> "已切换到中文输入模式。"
+                else -> "已发送 Shift，但尚未收到输入法模式变化；稍候会自动刷新。"
+            }
+            return
+        }
+        keyboardState = keyboardState.copy(shifted = !keyboardState.shifted)
+        message = if (keyboardState.shifted) "Shift 已切换大写锁定。" else "已关闭大写锁定。"
+    }
+
+    /** 轮询宿主事件直到输入法模式达到期望值；用于 Shift 切换与语言切换后的状态同步。 */
+    private fun waitForNativeChineseMode(expected: Boolean, timeoutMs: Int = 240): Boolean {
+        if (!ImeHostNative.loaded) return false
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (true) {
+            pollNativeEvents()
+            nativeFocused = ImeHostNative.isFocused()
+            chineseMode = ImeHostNative.isChineseMode()
+            if (chineseMode == expected || System.currentTimeMillis() >= deadline) {
+                return chineseMode == expected
+            }
+            Thread.sleep(15)
+        }
+    }
+
+    private fun switchLanguage() {
+        val next = if (keyboardState.language == VirtualKeyboardLanguage.CHINESE) {
+            VirtualKeyboardLanguage.ENGLISH
+        } else {
+            VirtualKeyboardLanguage.CHINESE
+        }
+        if (isComposingState()) cancelCompositionByUser()
+        keyboardState = keyboardState.copy(
+            language = next,
+            shifted = false,
+            page = VirtualKeyboardPage.LETTERS,
+        )
+        if (next == VirtualKeyboardLanguage.CHINESE && ImeHostNative.loaded) {
+            // 从 English 布局切回中文时，确保隐藏宿主仍持有焦点且系统输入法回到中文模式
+            if (!nativeFocused && keyboardVisible && runtime.isTextInputFocused()) {
+                ImeHostNative.focus()
+                nativeFocused = ImeHostNative.isFocused()
+                chineseMode = ImeHostNative.isChineseMode()
+            }
+            if (nativeFocused && !ImeHostNative.isChineseMode()) {
+                ImeHostNative.injectKey(VK_SHIFT)
+                waitForNativeChineseMode(true)
+            } else if (nativeFocused) {
+                chineseMode = true
+            }
+        }
+        message = when (next) {
+            VirtualKeyboardLanguage.CHINESE -> if (chineseMode) {
+                "已切换到中文输入语言；Shift 切换输入法中文/英文模式。"
+            } else {
+                "已切换到中文布局，但系统输入法仍处于英文模式，请点击 Shift 恢复中文输入。"
+            }
+            VirtualKeyboardLanguage.ENGLISH -> "已切换到 English 键盘布局，按键直接输入 ASCII 字符。"
+        }
+    }
+
+    private fun switchInputMethod() {
+        val current = keyboardState.inputMethodLabel.ifBlank { shortImeLabel(imeName) }
+        val options = (listOf(current) + listOf("微软", "搜狗")).distinct()
+        val next = options[(options.indexOf(current).coerceAtLeast(0) + 1) % options.size]
+        keyboardState = keyboardState.copy(inputMethodLabel = next)
+        message = "输入法按钮：$next（本地演示仅切换标签；系统输入法 profile 激活待接入宿主）。"
+    }
+
+    private fun moveCaretOrCandidate(delta: Int) {
+        if (isComposingState()) {
+            moveCandidateSelection(delta)
+        } else {
+            runtime.moveCaret(delta)
+        }
+    }
+
     private fun handleCharacterKey(text: String) {
         if (text.isEmpty()) return
         val composing = isComposingState()
@@ -414,7 +541,9 @@ class ImeDemoController(
             }
         }
         val isLowerLetter = text.length == 1 && text[0] in 'a'..'z'
-        if (ImeHostNative.loaded && nativeFocused && chineseMode && isLowerLetter) {
+        if (ImeHostNative.loaded && nativeFocused && chineseMode &&
+            keyboardState.language == VirtualKeyboardLanguage.CHINESE && isLowerLetter
+        ) {
             // 中文模式下字母键交给系统输入法组合（与物理键盘同一路径）
             ImeHostNative.injectKey(text[0].uppercaseChar().code)
         } else {
@@ -432,9 +561,9 @@ class ImeDemoController(
         markDirty()
     }
 
-    private fun executeControl(control: moe.lolosia.keelxr.ui.ime.KeyboardControl) {
+    private fun executeControl(control: KeyboardControl) {
         when (control) {
-            moe.lolosia.keelxr.ui.ime.KeyboardControl.EXPAND_CANDIDATES -> {
+            KeyboardControl.EXPAND_CANDIDATES -> {
                 val nextExpanded = !keyboardState.candidateExpanded
                 keyboardState = if (nextExpanded) {
                     // 展开前用 PageDown/PageUp 逐页预取更多候选（搜狗等输入法支持），结果以单条扁平候选事件回到 UI
@@ -453,16 +582,25 @@ class ImeDemoController(
                     )
                 }
             }
-            moe.lolosia.keelxr.ui.ime.KeyboardControl.HIDE_KEYBOARD -> {
+            KeyboardControl.TOGGLE_LAYOUT -> {
+                val next = if (keyboardState.variant == VirtualKeyboardVariant.TRADITIONAL) {
+                    VirtualKeyboardVariant.TABLET
+                } else {
+                    VirtualKeyboardVariant.TRADITIONAL
+                }
+                keyboardState = keyboardState.copy(variant = next)
+                message = "已切换为${next.displayName}键盘布局。"
+            }
+            KeyboardControl.HIDE_KEYBOARD -> {
                 runtime.clearFocus()
                 updateFocusState()
             }
-            moe.lolosia.keelxr.ui.ime.KeyboardControl.CANDIDATE_PREV -> {
+            KeyboardControl.CANDIDATE_PREV -> {
                 if (keyboardState.candidatePage > 0) {
                     keyboardState = keyboardState.copy(candidatePage = keyboardState.candidatePage - 1)
                 }
             }
-            moe.lolosia.keelxr.ui.ime.KeyboardControl.CANDIDATE_NEXT -> {
+            KeyboardControl.CANDIDATE_NEXT -> {
                 if (keyboardState.candidatePage < candidatePageCount() - 1) {
                     keyboardState = keyboardState.copy(candidatePage = keyboardState.candidatePage + 1)
                 }
@@ -547,7 +685,7 @@ class ImeDemoController(
         val active = runtime.isTextInputFocused()
         val fieldId = if (active) runtime.focusedId else null
         if (active && !keyboardVisible) {
-            keyboardState = VirtualKeyboardState()
+            resetKeyboardState()
             candidates = emptyList()
             hostComposing = false
             hoveredKeyboardId = null
@@ -567,6 +705,7 @@ class ImeDemoController(
                     "接管系统焦点失败：${ImeHostNative.lastError.ifEmpty { "错误码 $rc" }}；可用屏幕键盘英文输入。"
                 }
             }
+            keyboardState = keyboardState.copy(inputMethodLabel = shortImeLabel(imeName))
         } else if (active && fieldId != lastFocusedFieldId) {
             cancelCompositionByUser()
             lastFocusedFieldId = fieldId
@@ -583,7 +722,7 @@ class ImeDemoController(
             chineseMode = ImeHostNative.isChineseMode()
             candidates = emptyList()
             hostComposing = false
-            keyboardState = VirtualKeyboardState()
+            resetKeyboardState()
             hoveredKeyboardId = null
             pressedKeyboardId = null
             pointerCapturedByKeyboard = false
@@ -596,6 +735,21 @@ class ImeDemoController(
         }
         syncStatusState(rebuild = true)
         markDirty()
+    }
+
+    private fun resetKeyboardState() {
+        keyboardState = VirtualKeyboardState(
+            variant = keyboardState.variant,
+            language = keyboardState.language,
+            inputMethodLabel = shortImeLabel(imeName),
+        )
+    }
+
+    private fun shortImeLabel(name: String): String = when {
+        name.contains("搜狗") -> "搜狗"
+        name.contains("微软") -> "微软"
+        name.isNotEmpty() -> name.take(4)
+        else -> "输入法"
     }
 
     private fun isComposingState(): Boolean = runtime.isComposing || candidates.isNotEmpty() || hostComposing
@@ -639,6 +793,8 @@ class ImeDemoController(
         runtime.state.setFlag("ime.nativeFocus", nativeFocused)
         runtime.state.setFlag("ime.chinese", chineseMode)
         runtime.state.setText("ime.imeName", imeName)
+        runtime.state.setText("ime.language", keyboardState.language.displayName)
+        runtime.state.setText("ime.layout", keyboardState.variant.displayName)
         val composing = isComposingState()
         runtime.state.setFlag("ime.composing", composing)
         runtime.state.setText(

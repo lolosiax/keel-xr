@@ -25,7 +25,7 @@ class ImeDemoScreen(
                 column(modifier = Modifier().weight(1f), spacing = 2f) {
                     text("IME 与虚拟键盘演示", fontSize = style.fontSizeDisplay, weight = style.weightSemiBold)
                     text(
-                        "系统输入法提供预编辑与候选，keel-xr-ui 绘制候选条与 Windows OSK 风格键盘；鼠标即测试指针。",
+                        "微软 Windows 11 OSK 风格传统/平板双布局；系统输入法提供候选与上屏，Shift/语言/输入法按钮由演示链路驱动。",
                         fontSize = style.fontSizeBody,
                         color = colors.textSecondary,
                     )
@@ -62,7 +62,7 @@ class ImeDemoScreen(
                 val submitted = runtime.state.text("ime.submitted")
                 text(
                     text = if (submitted.isEmpty()) {
-                        "提示：点击输入框唤起键盘；Esc 取消组合/收起键盘；回车提交。"
+                        "提示：点击输入框唤起键盘；候选条可切换“传统/平板”布局；Shift 切换输入法中英文模式，语言与输入法键独立。"
                     } else {
                         "最近一次回车上屏：$submitted"
                     },
@@ -88,6 +88,14 @@ class ImeDemoScreen(
                     badge(
                         label = "输入法：${runtime.state.text("ime.imeName").ifEmpty { "未识别" }}",
                         tone = UiTone.Accent,
+                    )
+                    badge(
+                        label = "键盘：${runtime.state.text("ime.layout").ifEmpty { "传统" }}",
+                        tone = UiTone.Info,
+                    )
+                    badge(
+                        label = "语言：${runtime.state.text("ime.language").ifEmpty { "中文" }}",
+                        tone = UiTone.Neutral,
                     )
                     badge(
                         label = if (chinese) "模式：中文" else "模式：English",

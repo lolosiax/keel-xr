@@ -1,10 +1,17 @@
 package moe.lolosia.keelxr.ui.ime
 
-/** 虚拟键盘与候选条的统一度量；集中定义便于预览、VR 后端与命中几何保持一致。 */
+/**
+ * 虚拟键盘与候选条的统一度量；比例来自两张微软 OSK 截图的 OpenCV 测量：
+ * 传统布局主键宽高比 107:106，键间隙 16px（约 0.15 键宽），数字行高 73px（主键的 0.70）；
+ * 平板布局根据透视校正后的照片取触屏比例：键更宽更矮、间隙约 0.08 键宽、圆角更大。
+ */
 object VirtualKeyboardMetrics {
-    const val PANEL_WIDTH = 1000f
-    const val PANEL_PADDING = 16f
+    const val TRADITIONAL_MAX_WIDTH = 1080f
+    const val TABLET_MAX_WIDTH = 1100f
+    const val TRADITIONAL_PANEL_PADDING = 20f
+    const val TABLET_PANEL_PADDING = 24f
     const val PANEL_RADIUS = 22f
+    const val TABLET_PANEL_RADIUS = 26f
     const val BOTTOM_MARGIN = 18f
 
     const val CANDIDATE_HEIGHT = 52f
@@ -17,14 +24,26 @@ object VirtualKeyboardMetrics {
     const val STRIP_BUTTON_HEIGHT = 34f
     const val STRIP_BUTTON_GAP = 8f
     const val STRIP_EXPAND_WIDTH = 76f
+    const val STRIP_LAYOUT_WIDTH = 96f
     const val STRIP_HIDE_WIDTH = 80f
 
-    const val KEY_HEIGHT = 48f
-    const val KEY_GAP = 8f
-    const val ROW_GAP = 8f
-    const val KEY_RADIUS = 10f
-    const val KEY_FONT_SIZE = 20f
-    const val FUNCTION_FONT_SIZE = 13f
+    // 传统布局：行权重和 15.5（OpenCV 验证所有行总宽一致），标准键为方形。
+    const val TRADITIONAL_ROW_WEIGHT = 15.5f
+    const val TRADITIONAL_KEY_GAP_RATIO = 0.15f
+    const val TRADITIONAL_KEY_HEIGHT_RATIO = 1.0f
+    const val TRADITIONAL_KEY_RADIUS = 7f
+    const val TRADITIONAL_KEY_FONT_SIZE = 19f
+    const val TRADITIONAL_FUNCTION_FONT_SIZE = 13.5f
+    const val TRADITIONAL_HINT_FONT_SIZE = 10.5f
+
+    // 平板布局：行权重和 11.6，键更宽、圆角更大；行内数字/功能键按权重缩放。
+    const val TABLET_ROW_WEIGHT = 11.6f
+    const val TABLET_KEY_GAP_RATIO = 0.08f
+    const val TABLET_KEY_HEIGHT_RATIO = 0.88f
+    const val TABLET_KEY_RADIUS = 13f
+    const val TABLET_KEY_FONT_SIZE = 23f
+    const val TABLET_FUNCTION_FONT_SIZE = 15f
+    const val TABLET_HINT_FONT_SIZE = 12f
 
     const val EXPANDED_COLUMNS = 8
     const val EXPANDED_ROWS = 4
@@ -38,4 +57,54 @@ object VirtualKeyboardMetrics {
     const val EXPANDED_FONT_SIZE = 15f
     const val EXPANDED_PAGER_WIDTH = 72f
     const val EXPANDED_PAGER_HEIGHT = 26f
+
+    fun maxWidth(variant: VirtualKeyboardVariant): Float = when (variant) {
+        VirtualKeyboardVariant.TRADITIONAL -> TRADITIONAL_MAX_WIDTH
+        VirtualKeyboardVariant.TABLET -> TABLET_MAX_WIDTH
+    }
+
+    fun panelPadding(variant: VirtualKeyboardVariant): Float = when (variant) {
+        VirtualKeyboardVariant.TRADITIONAL -> TRADITIONAL_PANEL_PADDING
+        VirtualKeyboardVariant.TABLET -> TABLET_PANEL_PADDING
+    }
+
+    fun panelRadius(variant: VirtualKeyboardVariant): Float = when (variant) {
+        VirtualKeyboardVariant.TRADITIONAL -> PANEL_RADIUS
+        VirtualKeyboardVariant.TABLET -> TABLET_PANEL_RADIUS
+    }
+
+    fun rowWeight(variant: VirtualKeyboardVariant): Float = when (variant) {
+        VirtualKeyboardVariant.TRADITIONAL -> TRADITIONAL_ROW_WEIGHT
+        VirtualKeyboardVariant.TABLET -> TABLET_ROW_WEIGHT
+    }
+
+    fun keyGapRatio(variant: VirtualKeyboardVariant): Float = when (variant) {
+        VirtualKeyboardVariant.TRADITIONAL -> TRADITIONAL_KEY_GAP_RATIO
+        VirtualKeyboardVariant.TABLET -> TABLET_KEY_GAP_RATIO
+    }
+
+    fun keyHeightRatio(variant: VirtualKeyboardVariant): Float = when (variant) {
+        VirtualKeyboardVariant.TRADITIONAL -> TRADITIONAL_KEY_HEIGHT_RATIO
+        VirtualKeyboardVariant.TABLET -> TABLET_KEY_HEIGHT_RATIO
+    }
+
+    fun keyRadius(variant: VirtualKeyboardVariant): Float = when (variant) {
+        VirtualKeyboardVariant.TRADITIONAL -> TRADITIONAL_KEY_RADIUS
+        VirtualKeyboardVariant.TABLET -> TABLET_KEY_RADIUS
+    }
+
+    fun keyFontSize(variant: VirtualKeyboardVariant): Float = when (variant) {
+        VirtualKeyboardVariant.TRADITIONAL -> TRADITIONAL_KEY_FONT_SIZE
+        VirtualKeyboardVariant.TABLET -> TABLET_KEY_FONT_SIZE
+    }
+
+    fun functionFontSize(variant: VirtualKeyboardVariant): Float = when (variant) {
+        VirtualKeyboardVariant.TRADITIONAL -> TRADITIONAL_FUNCTION_FONT_SIZE
+        VirtualKeyboardVariant.TABLET -> TABLET_FUNCTION_FONT_SIZE
+    }
+
+    fun hintFontSize(variant: VirtualKeyboardVariant): Float = when (variant) {
+        VirtualKeyboardVariant.TRADITIONAL -> TRADITIONAL_HINT_FONT_SIZE
+        VirtualKeyboardVariant.TABLET -> TABLET_HINT_FONT_SIZE
+    }
 }
