@@ -37,11 +37,11 @@
 | <img src="assets/icons/keel-xr-openvr.svg" width="28" alt="keel-xr-openvr" /> | `keel-xr-openvr` | C++17 + C ABI 的 OpenVR 原生引擎（`keel_xr_openvr.dll`）：overlay 会话、输入/指针、窗口合成与 3D surface |
 | <img src="assets/icons/keel-xr.svg" width="28" alt="keel-plugin-xr-ui" /> | `keel-plugin-xr-ui` | VR 宿主插件：外部窗口注册与合成、系统轮盘、窗口设置与主题、虚拟键盘 Overlay、`keel_xr_ime_host.dll` 系统输入法宿主 |
 | <img src="assets/icons/keel-xr-desktop.svg" width="28" alt="keel-plugin-xr-desktop" /> | `keel-plugin-xr-desktop` | 桌面主面板宿主插件：承载插件 `registerDesktopPage` 的 KXDL 页面，回传输入/键盘事件 |
-| `keel-plugin-xr-ui-api` | xr-ui 宿主插件对外 `@PublicApi` 契约（发布到 mavenLocal，供业务插件消费） |
-| `keel-xr-ui-preview` | JVM 桌面预览器：组件画廊、IME 演示与交互回归；同时构建系统输入法隐藏宿主 `keel_xr_ime_host.dll` |
+| | `keel-plugin-xr-ui-api` | xr-ui 宿主插件对外 `@PublicApi` 契约（发布到 mavenLocal，供业务插件消费） |
+| | `keel-xr-ui-preview` | JVM 桌面预览器：组件画廊、IME 演示与交互回归；同时构建系统输入法隐藏宿主 `keel_xr_ime_host.dll` |
 | <img src="assets/icons/ovr-mock.svg" width="28" alt="ovr-mock" /> | `ovr-mock-plugin` | 开发调试用 OpenVR 模拟器（mock `openvr_api.dll` + 桌面预览窗口 + 键鼠虚拟手柄），仅开发启动加载，不进入发行产物 |
-| `keel-ui` / `keel-ui-ksp` | 自 keel 迁入的旧 `@UiApi` 运行时与 KSP 处理器（保持坐标兼容） |
-| `keel-plugin-webview` | 自 keel 迁入的 WebView2 面板壳，已标记 legacy，仅作旧 Compose wasmJs 画面过渡宿主，不再扩展新页面 |
+| | `keel-ui` / `keel-ui-ksp` | 自 keel 迁入的旧 `@UiApi` 运行时与 KSP 处理器（保持坐标兼容） |
+| | `keel-plugin-webview` | 自 keel 迁入的 WebView2 面板壳，已标记 legacy，仅作旧 Compose wasmJs 画面过渡宿主，不再扩展新页面 |
 
 ## 核心能力
 

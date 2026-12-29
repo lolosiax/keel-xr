@@ -37,11 +37,11 @@ A Kotlin Multiplatform suite of declarative UI model / layout / theme / DisplayL
 | <img src="assets/icons/keel-xr-openvr.svg" width="28" alt="keel-xr-openvr" /> | `keel-xr-openvr` | C++17 + C ABI OpenVR native engine (`keel_xr_openvr.dll`): overlay session, input / pointers, window compositing and 3D surfaces |
 | <img src="assets/icons/keel-xr.svg" width="28" alt="keel-plugin-xr-ui" /> | `keel-plugin-xr-ui` | VR host plugin: external window registration and compositing, system wheel, window settings and themes, virtual keyboard overlay, `keel_xr_ime_host.dll` system IME host |
 | <img src="assets/icons/keel-xr-desktop.svg" width="28" alt="keel-plugin-xr-desktop" /> | `keel-plugin-xr-desktop` | Desktop main-panel host plugin: hosts KXDL page frames registered via `registerDesktopPage` and sends back input / keyboard events |
-| `keel-plugin-xr-ui-api` | Public `@PublicApi` contracts of the xr-ui host plugin (published to mavenLocal for business plugins) |
-| `keel-xr-ui-preview` | JVM desktop previewer: widget gallery, IME demo and interaction regression; also builds the system IME hidden host `keel_xr_ime_host.dll` |
+| | `keel-plugin-xr-ui-api` | Public `@PublicApi` contracts of the xr-ui host plugin (published to mavenLocal for business plugins) |
+| | `keel-xr-ui-preview` | JVM desktop previewer: widget gallery, IME demo and interaction regression; also builds the system IME hidden host `keel_xr_ime_host.dll` |
 | <img src="assets/icons/ovr-mock.svg" width="28" alt="ovr-mock" /> | `ovr-mock-plugin` | Development OpenVR simulator (mock `openvr_api.dll` + desktop preview window + keyboard/mouse virtual controllers); loaded only during development runs, never shipped in release artifacts |
-| `keel-ui` / `keel-ui-ksp` | Legacy `@UiApi` runtime and KSP processor migrated from keel (coordinates kept compatible) |
-| `keel-plugin-webview` | WebView2 panel shell migrated from keel, marked legacy; only a transitional host for the old Compose wasmJs UI, no new pages |
+| | `keel-ui` / `keel-ui-ksp` | Legacy `@UiApi` runtime and KSP processor migrated from keel (coordinates kept compatible) |
+| | `keel-plugin-webview` | WebView2 panel shell migrated from keel, marked legacy; only a transitional host for the old Compose wasmJs UI, no new pages |
 
 ## Core Capabilities
 
