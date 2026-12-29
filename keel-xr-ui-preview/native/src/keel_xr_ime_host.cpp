@@ -78,6 +78,8 @@ struct HostState {
     // 候选翻页预取缓存：ime_pages[ime_page_index] 对应当前 IME 候选页；全局候选序号按页依次展开。
     bool internal_paging = false;
     bool prefetched = false;
+    // 已确认当前候选没有下一页时置位，避免自动预取对同一页反复发送 VK_NEXT 等待超时。
+    bool prefetch_exhausted = false;
     std::vector<std::vector<std::wstring>> ime_pages;
     int ime_page_index = 0;
     uint64_t text_event_counter = 0;
@@ -327,6 +329,7 @@ void UpdateCandidates(std::vector<std::wstring> list, int selection) {
     }
     g.ime_page_index = 0;
     g.prefetched = false;
+    g.prefetch_exhausted = false;
     if (!g.suppress_events) PushCandidates(g.candidates, g.candidate_selection);
 }
 
@@ -520,7 +523,7 @@ void CancelCompositionOnHostThread(bool notify_ime) {
 void PrefetchCandidatesOnHostThread(int max_pages) {
     if (g.hwnd == nullptr || g.candidates.empty()) return;
     const int limit = std::clamp(max_pages, 1, 8);
-    if (g.prefetched) {
+    if (g.prefetched || g.prefetch_exhausted) {
         PushFlattenedCandidates(g.candidate_selection);
         return;
     }
@@ -529,6 +532,7 @@ void PrefetchCandidatesOnHostThread(int max_pages) {
     std::vector<std::vector<std::wstring>> pages;
     pages.push_back(original);
     int moved_forward = 0;
+    bool reached_limit = false;
     g.internal_paging = true;
     for (int i = 1; i < limit; ++i) {
         const std::vector<std::wstring> before = g.candidates;
@@ -538,6 +542,7 @@ void PrefetchCandidatesOnHostThread(int max_pages) {
         if (std::find(pages.begin(), pages.end(), g.candidates) != pages.end()) break;
         pages.push_back(g.candidates);
         ++moved_forward;
+        if (i == limit - 1) reached_limit = true;
     }
     // 收集完成后把 IME 翻回原页，避免候选点击与后续空格/数字键选中错误页。
     for (int i = 0; i < moved_forward; ++i) {
@@ -550,6 +555,7 @@ void PrefetchCandidatesOnHostThread(int max_pages) {
         g.ime_pages.clear();
         g.ime_page_index = 0;
         g.prefetched = false;
+        g.prefetch_exhausted = false;
         PushCandidates({}, 0);
         return;
     }
@@ -558,12 +564,15 @@ void PrefetchCandidatesOnHostThread(int max_pages) {
         g.ime_pages.assign(1, g.candidates);
         g.ime_page_index = 0;
         g.prefetched = false;
+        g.prefetch_exhausted = false;
         PushCandidates(g.candidates, g.candidate_selection);
         return;
     }
     g.ime_pages = std::move(pages);
     g.ime_page_index = 0;
     g.prefetched = g.ime_pages.size() > 1;
+    // 未翻满 limit 就停止说明已确认没有更多页（例如只有 1 页或遇到重复页）。
+    g.prefetch_exhausted = !reached_limit && moved_forward < limit - 1;
     PushFlattenedCandidates(original_selection);
 }
 
@@ -1016,6 +1025,7 @@ int32_t keel_xr_ime_start(void) {
     g.bypass_select_vk = 0;
     g.internal_paging = false;
     g.prefetched = false;
+    g.prefetch_exhausted = false;
     g.ime_pages.clear();
     g.ime_page_index = 0;
     g.text_event_counter = 0;

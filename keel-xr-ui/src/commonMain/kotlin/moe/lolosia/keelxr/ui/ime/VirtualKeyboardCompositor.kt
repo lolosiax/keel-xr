@@ -23,6 +23,7 @@ object VirtualKeyboardCompositor {
         chineseMode: Boolean = false,
         focused: Boolean = true,
         visible: Boolean = true,
+        hasText: Boolean = false,
         hoveredId: String? = null,
         pressedId: String? = null,
     ): DisplayList {
@@ -34,9 +35,12 @@ object VirtualKeyboardCompositor {
         val layout = VirtualKeyboardGeometry.layout(safeWidth, safeHeight, state, candidates)
         val out = mutableListOf<DrawCommand>()
         drawPanel(out, layout, theme, state.variant)
-        drawStrip(out, layout, theme, state, candidates, preedit, focused, hoveredId, pressedId)
-        drawKeys(out, layout, theme, state, chineseMode, focused, hoveredId, pressedId)
+        drawStrip(out, layout, theme, state, candidates, preedit, focused, hasText, hoveredId, pressedId)
+        if (layout.expandedPanel == null) {
+            drawKeys(out, layout, theme, state, chineseMode, focused, hoveredId, pressedId)
+        }
         drawExpandedPanel(out, layout, theme, state, candidates, hoveredId, pressedId)
+        drawPreeditBubble(out, theme, preedit, layout.panel)
         return DisplayList(safeWidth, safeHeight, UiColor.Transparent, out)
     }
 
@@ -72,6 +76,7 @@ object VirtualKeyboardCompositor {
         candidates: List<String>,
         preedit: String,
         focused: Boolean,
+        hasText: Boolean,
         hoveredId: String?,
         pressedId: String?,
     ) {
@@ -90,113 +95,159 @@ object VirtualKeyboardCompositor {
             borderWidth = 1f,
         )
 
-        if (candidates.isEmpty()) {
-            val hint = when {
-                preedit.isNotEmpty() -> "正在输入：$preedit"
-                focused -> "使用实体键盘或点击下方按键输入"
-                else -> "点击输入框唤起键盘"
-            }
-            val fs = 14f
-            val label = UiTextMetrics.ellipsize(hint, fs, style.weightRegular, max(0f, strip.width - 280f))
-            out += DrawCommand.Text(
-                x = strip.x + 16f,
-                y = strip.y + (strip.height - fs * 1.45f) / 2f,
-                text = label,
-                fontSize = fs,
-                color = colors.textSecondary,
-                weight = style.weightRegular,
-                maxWidth = 0f,
-                maxHeight = 0f,
-            )
-        } else {
-            for (slot in layout.collapsedCandidates) {
-                val text = candidates.getOrElse(slot.index) { "" }
-                val id = "cand:${slot.index}"
-                val selected = state.selectedIndex == slot.index
-                val hovered = hoveredId == id
-                val pressed = pressedId == id
-                val fill = when {
-                    pressed -> colors.accentSoft
-                    selected -> colors.accentSoft.withAlpha(0.95f)
-                    hovered -> colors.accentSoft.withAlpha(0.55f)
-                    else -> UiColor.Transparent
-                }
-                val border = if (selected) colors.accent else UiColor.Transparent
-                if (fill.alpha > 0.001f || border.alpha > 0.001f) {
-                    out += DrawCommand.RoundRect(
-                        x = slot.rect.x,
-                        y = slot.rect.y,
-                        width = slot.rect.width,
-                        height = slot.rect.height,
-                        radius = 10f,
-                        fill = fill,
-                        border = border,
-                        borderWidth = if (selected) 1.4f else 0f,
+        when {
+            state.page == VirtualKeyboardPage.SYMBOLS -> {
+                for (tab in layout.categoryTabs) {
+                    val category = SymbolCategory.entries.getOrElse(tab.index) { SymbolCategory.COMMON }
+                    val id = "category:${tab.index}"
+                    drawCategoryTab(
+                        out = out,
+                        rect = tab.rect,
+                        label = category.title,
+                        selected = state.symbolCategory == tab.index,
+                        theme = theme,
+                        hovered = hoveredId == id,
+                        pressed = pressedId == id,
                     )
                 }
-                val weight = if (selected) style.weightSemiBold else style.weightMedium
-                val fs = m.CANDIDATE_FONT_SIZE
-                val label = UiTextMetrics.ellipsize(text, fs, weight, max(0f, slot.rect.width - 16f))
-                val labelWidth = UiTextMetrics.lineWidth(label, fs, weight)
+            }
+            state.page == VirtualKeyboardPage.LETTERS && candidates.isNotEmpty() -> {
+                for (slot in layout.collapsedCandidates) {
+                    val text = candidates.getOrElse(slot.index) { "" }
+                    val id = "cand:${slot.index}"
+                    val selected = state.selectedIndex == slot.index
+                    val hovered = hoveredId == id
+                    val pressed = pressedId == id
+                    val fill = when {
+                        pressed -> colors.accentSoft
+                        selected -> colors.accentSoft.withAlpha(0.95f)
+                        hovered -> colors.accentSoft.withAlpha(0.55f)
+                        else -> UiColor.Transparent
+                    }
+                    val border = if (selected) colors.accent else UiColor.Transparent
+                    if (fill.alpha > 0.001f || border.alpha > 0.001f) {
+                        out += DrawCommand.RoundRect(
+                            x = slot.rect.x,
+                            y = slot.rect.y,
+                            width = slot.rect.width,
+                            height = slot.rect.height,
+                            radius = 10f,
+                            fill = fill,
+                            border = border,
+                            borderWidth = if (selected) 1.4f else 0f,
+                        )
+                    }
+                    val weight = if (selected) style.weightSemiBold else style.weightMedium
+                    val fs = m.CANDIDATE_FONT_SIZE
+                    val label = UiTextMetrics.ellipsize(text, fs, weight, max(0f, slot.rect.width - 16f))
+                    val labelWidth = UiTextMetrics.lineWidth(label, fs, weight)
+                    out += DrawCommand.Text(
+                        x = slot.rect.x + (slot.rect.width - labelWidth) / 2f,
+                        y = slot.rect.y + (slot.rect.height - fs * 1.45f) / 2f,
+                        text = label,
+                        fontSize = fs,
+                        color = if (selected) colors.accent else colors.textPrimary,
+                        weight = weight,
+                        maxWidth = 0f,
+                        maxHeight = 0f,
+                    )
+                }
+            }
+            else -> {
+                val hint = when {
+                    state.page == VirtualKeyboardPage.NUMBER -> "数字输入：直接输入数字、小数或负号，Tab 切换下一个输入框"
+                    preedit.isNotEmpty() -> "正在输入：$preedit"
+                    focused -> "使用实体键盘或点击下方按键输入"
+                    else -> "点击输入框唤起键盘"
+                }
+                val fs = 14f
+                val label = UiTextMetrics.ellipsize(hint, fs, style.weightRegular, max(0f, strip.width - 64f))
                 out += DrawCommand.Text(
-                    x = slot.rect.x + (slot.rect.width - labelWidth) / 2f,
-                    y = slot.rect.y + (slot.rect.height - fs * 1.45f) / 2f,
+                    x = strip.x + 16f,
+                    y = strip.y + (strip.height - fs * 1.45f) / 2f,
                     text = label,
                     fontSize = fs,
-                    color = if (selected) colors.accent else colors.textPrimary,
-                    weight = weight,
+                    color = colors.textSecondary,
+                    weight = style.weightRegular,
                     maxWidth = 0f,
                     maxHeight = 0f,
                 )
             }
         }
 
-        layout.expandButton?.let { rect ->
-            val id = "control:${KeyboardControl.EXPAND_CANDIDATES.name}"
-            val label = if (state.candidateExpanded) "收起" else "更多"
-            drawStripButton(
-                out = out,
-                rect = rect,
-                label = label,
-                theme = theme,
-                hovered = hoveredId == id,
-                pressed = pressedId == id,
-                chevronUp = state.candidateExpanded,
-            )
-        }
-        val layoutId = "control:${KeyboardControl.TOGGLE_LAYOUT.name}"
-        drawStripButton(
+        val topId = "control:${KeyboardControl.TOP_BUTTON.name}"
+        // 只有当前页确实存在候选词时右上角才显示朝右展开箭头；无候选词或已展开时显示朝下箭头。
+        val hasExpandableCandidates = state.page == VirtualKeyboardPage.LETTERS &&
+            candidates.isNotEmpty() && layout.expandedPanel == null
+        drawTopButton(
             out = out,
-            rect = layout.layoutButton,
-            label = "${state.variant.displayName}布局",
+            rect = layout.topButton,
             theme = theme,
-            hovered = hoveredId == layoutId,
-            pressed = pressedId == layoutId,
-            chevronUp = null,
-        )
-        val hideId = "control:${KeyboardControl.HIDE_KEYBOARD.name}"
-        drawStripButton(
-            out = out,
-            rect = layout.hideButton,
-            label = "收起键盘",
-            theme = theme,
-            hovered = hoveredId == hideId,
-            pressed = pressedId == hideId,
-            chevronUp = null,
+            chevronDown = !hasExpandableCandidates,
+            hovered = hoveredId == topId,
+            pressed = pressedId == topId,
         )
     }
 
-    private fun drawStripButton(
+    private fun drawCategoryTab(
         out: MutableList<DrawCommand>,
         rect: VirtualKeyboardGeometry.Rect,
         label: String,
+        selected: Boolean,
         theme: VrcTheme,
         hovered: Boolean,
         pressed: Boolean,
-        chevronUp: Boolean?,
     ) {
+        val m = VirtualKeyboardMetrics
         val colors = theme.colors
         val style = theme.style
+        val fill = when {
+            pressed -> colors.accentSoft
+            selected -> colors.accentSoft.withAlpha(0.95f)
+            hovered -> colors.accentSoft.withAlpha(0.55f)
+            else -> UiColor.Transparent
+        }
+        val border = when {
+            selected || pressed -> colors.accent
+            hovered -> colors.accent.withAlpha(0.6f)
+            else -> UiColor.Transparent
+        }
+        if (fill.alpha > 0.001f || border.alpha > 0.001f) {
+            out += DrawCommand.RoundRect(
+                x = rect.x,
+                y = rect.y,
+                width = rect.width,
+                height = rect.height,
+                radius = 10f,
+                fill = fill,
+                border = border,
+                borderWidth = if (selected) 1.4f else 0.8f,
+            )
+        }
+        val fs = m.CATEGORY_TAB_FONT_SIZE
+        val weight = if (selected) style.weightSemiBold else style.weightMedium
+        val width = UiTextMetrics.lineWidth(label, fs, weight)
+        out += DrawCommand.Text(
+            x = rect.centerX - width / 2f,
+            y = rect.centerY - fs * 1.45f / 2f,
+            text = label,
+            fontSize = fs,
+            color = if (selected) colors.accent else colors.textPrimary,
+            weight = weight,
+            maxWidth = 0f,
+            maxHeight = 0f,
+        )
+    }
+
+    private fun drawTopButton(
+        out: MutableList<DrawCommand>,
+        rect: VirtualKeyboardGeometry.Rect,
+        theme: VrcTheme,
+        chevronDown: Boolean,
+        hovered: Boolean,
+        pressed: Boolean,
+    ) {
+        val colors = theme.colors
         val fill = when {
             pressed -> colors.accentSoft
             hovered -> colors.accentSoft.withAlpha(0.7f)
@@ -213,29 +264,73 @@ object VirtualKeyboardCompositor {
             border = border,
             borderWidth = 1f,
         )
-        val fs = 13f
+        val cx = rect.centerX
+        val cy = rect.centerY
+        val color = if (hovered || pressed) colors.accent else colors.textPrimary
+        val size = 6f
+        if (chevronDown) {
+            // 朝下单书名号，表示收起键盘或收起展开面板
+            out += DrawCommand.Line(cx - size, cy - 3f, cx, cy + 3f, color, 2.2f)
+            out += DrawCommand.Line(cx, cy + 3f, cx + size, cy - 3f, color, 2.2f)
+        } else {
+            // 朝右单书名号（无箭头柄），表示向下展开整屏候选
+            out += DrawCommand.Line(cx - 3f, cy - size, cx + 3f, cy, color, 2.2f)
+            out += DrawCommand.Line(cx + 3f, cy, cx - 3f, cy + size, color, 2.2f)
+        }
+    }
+
+    private fun drawPreeditBubble(
+        out: MutableList<DrawCommand>,
+        theme: VrcTheme,
+        preedit: String,
+        panel: VirtualKeyboardGeometry.Rect,
+    ) {
+        if (preedit.isEmpty()) return
+        val m = VirtualKeyboardMetrics
+        val style = theme.style
+        val colors = theme.colors
+        val fs = m.PREEDIT_BUBBLE_FONT_SIZE
         val weight = style.weightMedium
-        val labelWidth = UiTextMetrics.lineWidth(label, fs, weight)
-        val chevronWidth = if (chevronUp != null) 12f else 0f
-        val startX = rect.centerX - (labelWidth + chevronWidth) / 2f
+        val textWidth = UiTextMetrics.lineWidth(preedit, fs, weight)
+        val width = max(58f, textWidth + 32f)
+        // 气泡悬浮在键盘面板左上角上方，对应输入法预编辑气泡位置；面板贴近顶部时再夹回安全边距。
+        val rect = VirtualKeyboardGeometry.Rect(
+            panel.x,
+            max(m.PREEDIT_BUBBLE_MARGIN, panel.y - m.PREEDIT_BUBBLE_HEIGHT - 8f),
+            width,
+            m.PREEDIT_BUBBLE_HEIGHT,
+        )
+        out += DrawCommand.RoundRect(
+            x = rect.x,
+            y = rect.y,
+            width = rect.width,
+            height = rect.height,
+            radius = 12f,
+            fill = colors.surface.withAlpha(0.97f),
+            border = colors.accent.withAlpha(0.65f),
+            borderWidth = 1.2f,
+            shadowColor = colors.shadow,
+            shadowBlur = 14f,
+            shadowOffsetY = 4f,
+        )
+        out += DrawCommand.RoundRect(
+            x = rect.x + 9f,
+            y = rect.y + 10f,
+            width = 3f,
+            height = rect.height - 20f,
+            radius = 1.5f,
+            fill = colors.accent,
+        )
         out += DrawCommand.Text(
-            x = startX,
+            x = rect.x + 18f,
             y = rect.centerY - fs * 1.45f / 2f,
-            text = label,
+            text = preedit,
             fontSize = fs,
             color = colors.textPrimary,
             weight = weight,
             maxWidth = 0f,
             maxHeight = 0f,
         )
-        if (chevronUp != null) {
-            val cx = startX + labelWidth + 9f
-            val cy = rect.centerY
-            val color = colors.textSecondary
-            val dy = if (chevronUp) -2f else 2f
-            out += DrawCommand.Line(cx - 4f, cy - dy, cx, cy + dy, color, 1.5f)
-            out += DrawCommand.Line(cx, cy + dy, cx + 4f, cy - dy, color, 1.5f)
-        }
     }
 
     private fun drawKeys(
@@ -261,15 +356,23 @@ object VirtualKeyboardCompositor {
             val rect = keyRect.rect
             val hovered = hoveredId == key.id
             val pressed = pressedId == key.id
+            val symbolActive = key.action == VirtualKeyboardAction.SYMBOLS &&
+                state.page == VirtualKeyboardPage.SYMBOLS
+            val lockActive = key.action == VirtualKeyboardAction.TOGGLE_SYMBOL_LOCK && state.symbolLocked
+            val capsActive = key.action == VirtualKeyboardAction.CAPS_LOCK && state.capsLocked
             val accentKey = key.action == VirtualKeyboardAction.SWITCH_LANGUAGE ||
-                key.action == VirtualKeyboardAction.SWITCH_INPUT_METHOD
+                key.action == VirtualKeyboardAction.SWITCH_INPUT_METHOD ||
+                symbolActive || lockActive || capsActive
 
             val baseFill = when (key.action) {
                 VirtualKeyboardAction.CHARACTER, VirtualKeyboardAction.SPACE -> colors.surface
                 VirtualKeyboardAction.ENTER -> colors.accent
                 VirtualKeyboardAction.SHIFT -> if (state.shifted) colors.accent else colors.surfaceAlt
+                VirtualKeyboardAction.CAPS_LOCK -> if (state.capsLocked) colors.accentSoft else colors.surfaceAlt
                 VirtualKeyboardAction.SWITCH_LANGUAGE, VirtualKeyboardAction.SWITCH_INPUT_METHOD ->
                     colors.accentSoft.withAlpha(0.55f)
+                VirtualKeyboardAction.SYMBOLS, VirtualKeyboardAction.TOGGLE_SYMBOL_LOCK ->
+                    if (symbolActive || lockActive) colors.accentSoft else colors.surfaceAlt
                 else -> colors.surfaceAlt
             }
             val fill = when {
@@ -285,6 +388,7 @@ object VirtualKeyboardCompositor {
             val border = when {
                 key.action == VirtualKeyboardAction.ENTER -> UiColor.Transparent
                 hovered || pressed -> colors.accent
+                symbolActive || lockActive || capsActive -> colors.accent.withAlpha(0.55f)
                 accentKey -> colors.accent.withAlpha(0.35f)
                 else -> colors.outline.withAlpha(0.55f)
             }

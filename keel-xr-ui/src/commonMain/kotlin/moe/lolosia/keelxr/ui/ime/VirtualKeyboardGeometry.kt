@@ -2,6 +2,7 @@ package moe.lolosia.keelxr.ui.ime
 
 import kotlin.math.max
 import kotlin.math.min
+import moe.lolosia.keelxr.ui.runtime.UiTextMetrics
 
 /**
  * 虚拟键盘/候选条的布局与命中几何：纯函数，输出相对整个 surface 的矩形，
@@ -23,14 +24,15 @@ object VirtualKeyboardGeometry {
 
     data class CandidateRect(val index: Int, val rect: Rect)
 
+    data class CategoryRect(val index: Int, val rect: Rect)
+
     data class Layout(
         val panel: Rect,
         val strip: Rect,
         val keys: List<KeyRect>,
         val collapsedCandidates: List<CandidateRect>,
-        val expandButton: Rect?,
-        val layoutButton: Rect,
-        val hideButton: Rect,
+        val topButton: Rect,
+        val categoryTabs: List<CategoryRect>,
         val expandedPanel: Rect?,
         val expandedCandidates: List<CandidateRect>,
         val pagerPrev: Rect?,
@@ -39,16 +41,36 @@ object VirtualKeyboardGeometry {
         val expandedPageCount: Int,
         val candidateCount: Int,
         val hasMoreCandidates: Boolean,
+        /** 当前已加载候选全部显示后，折叠候选条是否仍有空间容纳下一个候选（用于自动预取下一页）。 */
+        val collapsedHasRoom: Boolean,
     ) {
         fun hit(px: Float, py: Float): VirtualKeyboardHit? {
-            expandedCandidates.firstOrNull { it.rect.contains(px, py) }?.let { return VirtualKeyboardHit.Candidate(it.index) }
-            pagerPrev?.takeIf { it.contains(px, py) }?.let { return VirtualKeyboardHit.Control(KeyboardControl.CANDIDATE_PREV) }
-            pagerNext?.takeIf { it.contains(px, py) }?.let { return VirtualKeyboardHit.Control(KeyboardControl.CANDIDATE_NEXT) }
-            expandButton?.takeIf { it.contains(px, py) }?.let { return VirtualKeyboardHit.Control(KeyboardControl.EXPAND_CANDIDATES) }
-            layoutButton.takeIf { it.contains(px, py) }?.let { return VirtualKeyboardHit.Control(KeyboardControl.TOGGLE_LAYOUT) }
-            if (hideButton.contains(px, py)) return VirtualKeyboardHit.Control(KeyboardControl.HIDE_KEYBOARD)
-            collapsedCandidates.firstOrNull { it.rect.contains(px, py) }?.let { return VirtualKeyboardHit.Candidate(it.index) }
-            keys.firstOrNull { it.rect.contains(px, py) }?.let { return VirtualKeyboardHit.Key(it.key) }
+            val expanded = expandedPanel
+            if (expanded != null && expanded.contains(px, py)) {
+                // 展开面板覆盖下方按键，空白区域也要吞掉命中，避免误触到底层键盘。
+                expandedCandidates.firstOrNull { it.rect.contains(px, py) }?.let {
+                    return VirtualKeyboardHit.Candidate(it.index)
+                }
+                pagerPrev?.takeIf { it.contains(px, py) }?.let {
+                    return VirtualKeyboardHit.Control(KeyboardControl.CANDIDATE_PREV)
+                }
+                pagerNext?.takeIf { it.contains(px, py) }?.let {
+                    return VirtualKeyboardHit.Control(KeyboardControl.CANDIDATE_NEXT)
+                }
+                return null
+            }
+            topButton.takeIf { it.contains(px, py) }?.let {
+                return VirtualKeyboardHit.Control(KeyboardControl.TOP_BUTTON)
+            }
+            categoryTabs.firstOrNull { it.rect.contains(px, py) }?.let {
+                return VirtualKeyboardHit.Category(it.index)
+            }
+            collapsedCandidates.firstOrNull { it.rect.contains(px, py) }?.let {
+                return VirtualKeyboardHit.Candidate(it.index)
+            }
+            keys.firstOrNull { it.rect.contains(px, py) }?.let {
+                return VirtualKeyboardHit.Key(it.key)
+            }
             return null
         }
     }
@@ -85,65 +107,87 @@ object VirtualKeyboardGeometry {
             height = m.CANDIDATE_HEIGHT,
         )
 
-        val hideButton = Rect(
-            x = strip.right - m.STRIP_BUTTON_GAP - m.STRIP_HIDE_WIDTH,
-            y = strip.y + (strip.height - m.STRIP_BUTTON_HEIGHT) / 2f,
-            width = m.STRIP_HIDE_WIDTH,
-            height = m.STRIP_BUTTON_HEIGHT,
+        val topButton = Rect(
+            // 右上角单按钮与候选条右边缘保留统一内边距，避免贴边。
+            x = strip.right - m.STRIP_BUTTON_GAP - m.STRIP_TOP_BUTTON_SIZE,
+            y = strip.y + (strip.height - m.STRIP_TOP_BUTTON_SIZE) / 2f,
+            width = m.STRIP_TOP_BUTTON_SIZE,
+            height = m.STRIP_TOP_BUTTON_SIZE,
         )
-        val layoutButton = Rect(
-            x = hideButton.x - m.STRIP_BUTTON_GAP - m.STRIP_LAYOUT_WIDTH,
-            y = hideButton.y,
-            width = m.STRIP_LAYOUT_WIDTH,
-            height = m.STRIP_BUTTON_HEIGHT,
-        )
-        val hasMore = candidates.size > m.COLLAPSED_CANDIDATES
-        val expandButton = if (hasMore) {
-            Rect(
-                x = layoutButton.x - m.STRIP_BUTTON_GAP - m.STRIP_EXPAND_WIDTH,
-                y = hideButton.y,
-                width = m.STRIP_EXPAND_WIDTH,
-                height = m.STRIP_BUTTON_HEIGHT,
-            )
-        } else {
-            null
-        }
 
         val regionLeft = strip.x + m.STRIP_BUTTON_GAP
-        val regionRight = (expandButton ?: layoutButton).x - m.STRIP_BUTTON_GAP
+        val regionRight = topButton.x - m.STRIP_BUTTON_GAP
         val regionWidth = max(0f, regionRight - regionLeft)
-        val collapsedCount = min(candidates.size, m.COLLAPSED_CANDIDATES)
-        val collapsedCandidates = if (collapsedCount <= 0 || regionWidth <= 0f) {
-            emptyList()
-        } else {
-            val slotWidth = max(24f, (regionWidth - m.CANDIDATE_SLOT_GAP * (collapsedCount - 1)) / collapsedCount)
-            val slotY = strip.y + (strip.height - m.CANDIDATE_SLOT_HEIGHT) / 2f
-            (0 until collapsedCount).map { index ->
-                val x = regionLeft + index * (slotWidth + m.CANDIDATE_SLOT_GAP)
-                CandidateRect(index, Rect(x, slotY, slotWidth, m.CANDIDATE_SLOT_HEIGHT))
+
+        val categoryTabs = if (state.page == VirtualKeyboardPage.SYMBOLS && regionWidth > 0f) {
+            val count = SymbolCategory.entries.size
+            val gap = m.CATEGORY_TAB_GAP
+            val tabWidth = max(24f, (regionWidth - gap * (count - 1)) / count)
+            val tabY = strip.y + (strip.height - m.CATEGORY_TAB_HEIGHT) / 2f
+            (0 until count).map { index ->
+                CategoryRect(
+                    index,
+                    Rect(regionLeft + index * (tabWidth + gap), tabY, tabWidth, m.CATEGORY_TAB_HEIGHT),
+                )
             }
+        } else {
+            emptyList()
         }
 
-        val pageCount = if (hasMore) (candidates.size + m.EXPANDED_PAGE_SIZE - 1) / m.EXPANDED_PAGE_SIZE else 1
+        val collapsedCandidates = if (state.page == VirtualKeyboardPage.LETTERS && candidates.isNotEmpty() && regionWidth > 0f) {
+            val slotY = strip.y + (strip.height - m.CANDIDATE_SLOT_HEIGHT) / 2f
+            val packed = mutableListOf<CandidateRect>()
+            var usedWidth = 0f
+            for (index in candidates.indices) {
+                val textWidth = UiTextMetrics.lineWidth(candidates[index], m.CANDIDATE_FONT_SIZE, m.CANDIDATE_FONT_WEIGHT)
+                val slotWidth = (textWidth + m.CANDIDATE_SLOT_PADDING)
+                    .coerceIn(m.CANDIDATE_SLOT_MIN_WIDTH, m.CANDIDATE_SLOT_MAX_WIDTH)
+                val gap = if (packed.isEmpty()) 0f else m.CANDIDATE_SLOT_GAP
+                if (usedWidth + gap + slotWidth > regionWidth + 0.5f) break
+                val x = regionLeft + usedWidth + gap
+                packed += CandidateRect(index, Rect(x, slotY, slotWidth, m.CANDIDATE_SLOT_HEIGHT))
+                usedWidth += gap + slotWidth
+            }
+            packed
+        } else {
+            emptyList()
+        }
+        val collapsedHasRoom = if (
+            state.page == VirtualKeyboardPage.LETTERS &&
+            candidates.isNotEmpty() &&
+            collapsedCandidates.size == candidates.size &&
+            regionWidth > 0f
+        ) {
+            val nextGap = if (collapsedCandidates.isEmpty()) 0f else m.CANDIDATE_SLOT_GAP
+            var used = 0f
+            for (slot in collapsedCandidates) used = slot.rect.right - regionLeft
+            used + nextGap + m.CANDIDATE_SLOT_MIN_WIDTH <= regionWidth + 0.5f
+        } else {
+            false
+        }
+
+        val canExpand = state.page == VirtualKeyboardPage.LETTERS && state.candidateExpanded && candidates.isNotEmpty()
+        val pageCount = if (candidates.isNotEmpty()) {
+            (candidates.size + m.EXPANDED_PAGE_SIZE - 1) / m.EXPANDED_PAGE_SIZE
+        } else {
+            1
+        }
         val page = state.candidatePage.coerceIn(0, max(0, pageCount - 1))
         var expandedPanel: Rect? = null
         var expandedCandidates: List<CandidateRect> = emptyList()
         var pagerPrev: Rect? = null
         var pagerNext: Rect? = null
-        if (hasMore && state.candidateExpanded) {
+        if (canExpand) {
+            // 向下展开并铺满候选条以下的整块键盘区域，不再向键盘外/上方悬浮。
+            val expandedTop = strip.bottom + m.CANDIDATE_GAP
+            val expandedBottom = max(expandedTop + 120f, surfaceHeight - m.BOTTOM_MARGIN)
+            val expandedRect = Rect(panelX, expandedTop, panelWidth, expandedBottom - expandedTop)
+            expandedPanel = expandedRect
             val baseIndex = page * m.EXPANDED_PAGE_SIZE
             val itemCount = min(m.EXPANDED_PAGE_SIZE, candidates.size - baseIndex).coerceAtLeast(0)
-            val gridRows = if (itemCount == 0) 0 else (itemCount + m.EXPANDED_COLUMNS - 1) / m.EXPANDED_COLUMNS
-            val gridHeight = if (gridRows == 0) 0f else gridRows * m.EXPANDED_CELL_HEIGHT + (gridRows - 1) * m.EXPANDED_GAP
-            val expandedHeight = m.EXPANDED_PADDING * 2f + m.EXPANDED_HEADER_HEIGHT +
-                (if (gridRows > 0) m.EXPANDED_GAP else 0f) + gridHeight
-            val expandedY = max(8f, panel.y - m.EXPANDED_PANEL_GAP - expandedHeight)
-            val expandedRect = Rect(panelX, expandedY, panelWidth, expandedHeight)
-            expandedPanel = expandedRect
             val contentX = expandedRect.x + m.EXPANDED_PADDING
             val contentWidth = expandedRect.width - m.EXPANDED_PADDING * 2f
-            val gridY = expandedRect.y + m.EXPANDED_PADDING + m.EXPANDED_HEADER_HEIGHT +
-                (if (gridRows > 0) m.EXPANDED_GAP else 0f)
+            val gridY = expandedRect.y + m.EXPANDED_PADDING + m.EXPANDED_HEADER_HEIGHT + m.EXPANDED_GAP
             if (itemCount > 0) {
                 val cellWidth = (contentWidth - m.EXPANDED_GAP * (m.EXPANDED_COLUMNS - 1)) / m.EXPANDED_COLUMNS
                 expandedCandidates = (0 until itemCount).map { offset ->
@@ -198,9 +242,8 @@ object VirtualKeyboardGeometry {
             strip = strip,
             keys = keys,
             collapsedCandidates = collapsedCandidates,
-            expandButton = expandButton,
-            layoutButton = layoutButton,
-            hideButton = hideButton,
+            topButton = topButton,
+            categoryTabs = categoryTabs,
             expandedPanel = expandedPanel,
             expandedCandidates = expandedCandidates,
             pagerPrev = pagerPrev,
@@ -208,7 +251,8 @@ object VirtualKeyboardGeometry {
             expandedPage = page,
             expandedPageCount = pageCount,
             candidateCount = candidates.size,
-            hasMoreCandidates = hasMore,
+            hasMoreCandidates = candidates.size > collapsedCandidates.size,
+            collapsedHasRoom = collapsedHasRoom,
         )
     }
 }

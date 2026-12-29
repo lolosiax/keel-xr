@@ -19,13 +19,21 @@ object VirtualKeyboardMetrics {
     const val CANDIDATE_SLOT_GAP = 6f
     const val CANDIDATE_SLOT_HEIGHT = 38f
     const val CANDIDATE_FONT_SIZE = 16f
-    const val COLLAPSED_CANDIDATES = 6
+    const val CANDIDATE_FONT_WEIGHT = 500
+    // 折叠候选条不再固定数量，按候选词实际宽度动态装入，布局宽度本身会限制显示数量。
+    const val CANDIDATE_SLOT_PADDING = 32f
+    const val CANDIDATE_SLOT_MIN_WIDTH = 60f
+    const val CANDIDATE_SLOT_MAX_WIDTH = 240f
 
     const val STRIP_BUTTON_HEIGHT = 34f
     const val STRIP_BUTTON_GAP = 8f
-    const val STRIP_EXPAND_WIDTH = 76f
-    const val STRIP_LAYOUT_WIDTH = 96f
-    const val STRIP_HIDE_WIDTH = 80f
+    const val STRIP_TOP_BUTTON_SIZE = 34f
+    const val CATEGORY_TAB_GAP = 4f
+    const val CATEGORY_TAB_HEIGHT = 34f
+    const val CATEGORY_TAB_FONT_SIZE = 13f
+    const val PREEDIT_BUBBLE_MARGIN = 18f
+    const val PREEDIT_BUBBLE_HEIGHT = 36f
+    const val PREEDIT_BUBBLE_FONT_SIZE = 16f
 
     // 传统布局：行权重和 15.5（OpenCV 验证所有行总宽一致），标准键为方形。
     const val TRADITIONAL_ROW_WEIGHT = 15.5f
@@ -46,13 +54,12 @@ object VirtualKeyboardMetrics {
     const val TABLET_HINT_FONT_SIZE = 12f
 
     const val EXPANDED_COLUMNS = 8
-    const val EXPANDED_ROWS = 4
+    const val EXPANDED_ROWS = 6
     const val EXPANDED_PAGE_SIZE = EXPANDED_COLUMNS * EXPANDED_ROWS
     const val EXPANDED_CELL_HEIGHT = 38f
     const val EXPANDED_GAP = 8f
     const val EXPANDED_HEADER_HEIGHT = 30f
     const val EXPANDED_PADDING = 12f
-    const val EXPANDED_PANEL_GAP = 10f
     const val EXPANDED_PANEL_RADIUS = 18f
     const val EXPANDED_FONT_SIZE = 15f
     const val EXPANDED_PAGER_WIDTH = 72f

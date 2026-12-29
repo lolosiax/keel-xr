@@ -138,25 +138,66 @@ private fun renderImePreview(outDir: File, lint: StringBuilder) {
         "匿名", "泥泞", "霓裳", "呢喃", "逆流", "昵称", "溺爱", "腻烦", "倪端", "霓虹灯",
     )
 
-    fun render(state: VirtualKeyboardState, theme: VrcColorScheme, name: String, previewText: String) {
+    fun render(
+        state: VirtualKeyboardState,
+        theme: VrcColorScheme,
+        name: String,
+        previewText: String,
+        fieldId: String = "ime.input",
+        preedit: String = "nihao",
+        shownCandidates: List<String> = candidates,
+        hoveredId: String? = "vk.letter.r2.d",
+    ) {
         val rt = UiRuntime(VrcTheme(theme), ImeDemoScreen())
         rt.resize(1280f, 800f)
-        rt.state.setText("ime.text", previewText)
+        val fieldStateKey = when (fieldId) {
+            "ime.number" -> "ime.number"
+            "ime.password" -> "ime.password"
+            "ime.email" -> "ime.email"
+            else -> "ime.text"
+        }
+        rt.state.setText(fieldStateKey, previewText)
         rt.state.setFlag("ime.nativeReady", true)
         rt.state.setFlag("ime.nativeFocus", true)
-        rt.state.setFlag("ime.chinese", true)
+        rt.state.setFlag("ime.chinese", state.language == moe.lolosia.keelxr.ui.ime.VirtualKeyboardLanguage.CHINESE)
         rt.state.setText("ime.imeName", "搜狗拼音输入法")
         rt.state.setText("ime.language", state.language.displayName)
         rt.state.setText("ime.layout", state.variant.displayName)
-        rt.state.setFlag("ime.composing", true)
-        rt.state.setText("ime.preedit", "nihao")
-        rt.state.setNumber("ime.candidateCount", candidates.size.toFloat())
-        rt.state.setText("ime.message", "已接管系统 IME 焦点；候选条“${state.variant.displayName}布局”可切换传统/平板键盘。")
+        rt.state.setText("ime.affinity", when (fieldId) {
+            "ime.number" -> "数字"
+            "ime.password" -> "密码"
+            "ime.email" -> "邮箱"
+            else -> "文本"
+        })
+        rt.state.setText("ime.page", when (state.page) {
+            VirtualKeyboardPage.LETTERS -> "中英文"
+            VirtualKeyboardPage.SYMBOLS -> "符号"
+            VirtualKeyboardPage.NUMBER -> "数字"
+        })
+        rt.state.setFlag("ime.symbolLocked", state.symbolLocked)
+        rt.state.setText(
+            "ime.symbolCategory",
+            moe.lolosia.keelxr.ui.ime.SymbolCategory.entries
+                .getOrElse(state.symbolCategory.coerceIn(0, moe.lolosia.keelxr.ui.ime.SymbolCategory.entries.lastIndex)) {
+                    moe.lolosia.keelxr.ui.ime.SymbolCategory.COMMON
+                }.title,
+        )
+        rt.state.setFlag("ime.composing", preedit.isNotEmpty())
+        rt.state.setText("ime.preedit", preedit)
+        rt.state.setNumber("ime.candidateCount", shownCandidates.size.toFloat())
+        rt.state.setText(
+            "ime.message",
+            when (state.page) {
+                VirtualKeyboardPage.SYMBOLS -> "Unicode 符号大全：顶部切换分类，锁定时停留符号页，解锁时输入后自动返回。"
+                VirtualKeyboardPage.NUMBER -> "数字输入框亲和：直接输入数字、小数或负号，Tab 切换下一个输入框。"
+                else -> "已接管系统 IME 焦点；左上角气泡显示预编辑串，右上角单按钮收起/展开整屏候选。"
+            },
+        )
         rt.invalidate()
-        val field = rt.findInteractive("ime.input") ?: error("IME 演示输入框缺失")
+        val field = rt.findInteractive(fieldId) ?: error("IME 演示输入框缺失：$fieldId")
         rt.onPointerDown(field.x + field.width - 12f, field.y + field.height / 2f)
         rt.onPointerUp(field.x + field.width - 12f, field.y + field.height / 2f)
-        rt.setImeComposition("nihao", 5)
+        if (preedit.isNotEmpty()) rt.setImeComposition(preedit, preedit.length)
         val base = rt.displayList()
         val image = Java2dRenderer.render(base, 1280, 800)
         val overlay = VirtualKeyboardCompositor.compose(
@@ -164,11 +205,12 @@ private fun renderImePreview(outDir: File, lint: StringBuilder) {
             height = 800f,
             theme = rt.theme,
             state = state,
-            candidates = candidates,
-            preedit = "nihao",
+            candidates = shownCandidates,
+            preedit = preedit,
             chineseMode = state.language == moe.lolosia.keelxr.ui.ime.VirtualKeyboardLanguage.CHINESE,
             focused = true,
-            hoveredId = "vk.letter.r2.d",
+            hasText = previewText.isNotEmpty() || preedit.isNotEmpty(),
+            hoveredId = hoveredId,
             pressedId = null,
         )
         Java2dRenderer.composeInto(image, overlay)
@@ -184,36 +226,52 @@ private fun renderImePreview(outDir: File, lint: StringBuilder) {
         "你好，keel-xr",
     )
     render(
-        VirtualKeyboardState(
-            variant = VirtualKeyboardVariant.TABLET,
-            selectedIndex = 0,
-            inputMethodLabel = "搜狗",
-        ),
-        VrcColorSchemePresets.BlueWhite,
-        "ime-keyboard-tablet.png",
-        "你好，keel-xr",
-    )
-    render(
         VirtualKeyboardState(candidateExpanded = true, candidatePage = 0, selectedIndex = 2, inputMethodLabel = "搜狗"),
         VrcColorSchemePresets.BlueWhite,
         "ime-keyboard-expanded.png",
         "你好，keel-xr",
-    )
-    render(
-        VirtualKeyboardState(page = VirtualKeyboardPage.SYMBOLS, selectedIndex = 1, inputMethodLabel = "搜狗"),
-        VrcColorSchemePresets.VrcBlueBlack,
-        "ime-keyboard-dark.png",
-        "Hello 123",
+        hoveredId = "cand:12",
     )
     render(
         VirtualKeyboardState(
-            variant = VirtualKeyboardVariant.TABLET,
-            selectedIndex = 2,
+            page = VirtualKeyboardPage.SYMBOLS,
+            symbolCategory = 0,
+            inputMethodLabel = "搜狗",
+        ),
+        VrcColorSchemePresets.BlueWhite,
+        "ime-keyboard-symbols.png",
+        "你好，keel-xr",
+        preedit = "",
+        shownCandidates = emptyList(),
+        hoveredId = "category:0",
+    )
+    render(
+        VirtualKeyboardState(
+            page = VirtualKeyboardPage.SYMBOLS,
+            symbolCategory = 7,
+            symbolLocked = true,
             inputMethodLabel = "搜狗",
         ),
         VrcColorSchemePresets.VrcBlueBlack,
-        "ime-keyboard-tablet-dark.png",
+        "ime-keyboard-symbols-dark.png",
         "Hello 123",
+        preedit = "",
+        shownCandidates = emptyList(),
+        hoveredId = "vk.symbol_catalog.other.0",
+    )
+    render(
+        VirtualKeyboardState(
+            page = VirtualKeyboardPage.NUMBER,
+            language = moe.lolosia.keelxr.ui.ime.VirtualKeyboardLanguage.ENGLISH,
+            inputMethodLabel = "搜狗",
+        ),
+        VrcColorSchemePresets.BlueWhite,
+        "ime-keyboard-number.png",
+        "3.14",
+        fieldId = "ime.number",
+        preedit = "",
+        shownCandidates = emptyList(),
+        hoveredId = "vk.number.7",
     )
 }
 

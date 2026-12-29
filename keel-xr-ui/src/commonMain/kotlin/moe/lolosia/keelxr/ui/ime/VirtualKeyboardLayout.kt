@@ -1,48 +1,47 @@
 package moe.lolosia.keelxr.ui.ime
 
 /**
- * 微软 Windows 11 OSK 风格的两套虚拟键盘布局：
- * - 传统：五排密排，带数字行、功能键与方向键，标准键为方形；
- * - 平板：四排触屏布局，键更宽更高、圆角更大，数字作为字母键角标，&123 切换符号页。
- * 行权重和统一为传统 15.5、平板 11.6，几何层按截图测量比例换算为标准键宽与间隙。
+ * 虚拟键盘布局（当前以微软传统五排布局为准）：
+ * - 中英文页：数字行 + QWERTY 三排 + 底部功能排（锁定/解锁、符号、输入法、语言等）；
+ * - 符号页：顶部候选条改为 Unicode 符号分类，键区 8 列 4 行符号网格 + 底部功能排；
+ * - 数字页：输入框 affinity 为数字时的 4×4 大键数字键盘，含 Tab/退格/回车。
  */
 object VirtualKeyboardLayout {
 
+    private const val SYMBOL_COLUMNS = 8
+    private const val NUMBER_COLUMNS = 4
+
     fun rows(state: VirtualKeyboardState): List<VirtualKeyboardRow> = when (state.page) {
-        VirtualKeyboardPage.LETTERS -> letterRows(state)
-        VirtualKeyboardPage.SYMBOLS -> symbolRows(state)
-    }
-
-    private fun letterRows(state: VirtualKeyboardState): List<VirtualKeyboardRow> = when (state.variant) {
-        VirtualKeyboardVariant.TRADITIONAL -> traditionalLetterRows(state)
-        VirtualKeyboardVariant.TABLET -> tabletLetterRows(state)
-    }
-
-    private fun symbolRows(state: VirtualKeyboardState): List<VirtualKeyboardRow> = when (state.variant) {
-        VirtualKeyboardVariant.TRADITIONAL -> traditionalSymbolRows(state)
-        VirtualKeyboardVariant.TABLET -> tabletSymbolRows(state)
+        VirtualKeyboardPage.LETTERS -> when (state.variant) {
+            VirtualKeyboardVariant.TRADITIONAL -> traditionalLetterRows(state)
+            VirtualKeyboardVariant.TABLET -> tabletLetterRows(state)
+        }
+        VirtualKeyboardPage.SYMBOLS -> symbolCatalogRows(state)
+        VirtualKeyboardPage.NUMBER -> numberRows(state)
     }
 
     private fun traditionalLetterRows(state: VirtualKeyboardState): List<VirtualKeyboardRow> {
-        val shifted = state.shifted
+        // CapsLock 只影响字母大小写，不改变数字/符号键的上档符号；Shift 同时影响两者。
+        val shifted = state.shifted || state.capsLocked
+        val symbolShifted = state.shifted
         return listOf(
             // 数字行在微软传统布局中高度约为主键的 0.70（OpenCV 测量 73 / 106 px）
             VirtualKeyboardRow(
                 keys = listOf(
                     functionKey("vk.esc", "Esc", VirtualKeyboardAction.ESCAPE, weight = 1f),
-                    dualKey("vk.digit.`", "`", "~", shifted),
-                    dualKey("vk.digit.1", "1", "!", shifted),
-                    dualKey("vk.digit.2", "2", "@", shifted),
-                    dualKey("vk.digit.3", "3", "#", shifted),
-                    dualKey("vk.digit.4", "4", "$", shifted),
-                    dualKey("vk.digit.5", "5", "%", shifted),
-                    dualKey("vk.digit.6", "6", "^", shifted),
-                    dualKey("vk.digit.7", "7", "&", shifted),
-                    dualKey("vk.digit.8", "8", "*", shifted),
-                    dualKey("vk.digit.9", "9", "(", shifted),
-                    dualKey("vk.digit.0", "0", ")", shifted),
-                    dualKey("vk.digit.-", "-", "_", shifted),
-                    dualKey("vk.digit.=", "=", "+", shifted),
+                    dualKey("vk.digit.`", "`", "~", symbolShifted),
+                    dualKey("vk.digit.1", "1", "!", symbolShifted),
+                    dualKey("vk.digit.2", "2", "@", symbolShifted),
+                    dualKey("vk.digit.3", "3", "#", symbolShifted),
+                    dualKey("vk.digit.4", "4", "$", symbolShifted),
+                    dualKey("vk.digit.5", "5", "%", symbolShifted),
+                    dualKey("vk.digit.6", "6", "^", symbolShifted),
+                    dualKey("vk.digit.7", "7", "&", symbolShifted),
+                    dualKey("vk.digit.8", "8", "*", symbolShifted),
+                    dualKey("vk.digit.9", "9", "(", symbolShifted),
+                    dualKey("vk.digit.0", "0", ")", symbolShifted),
+                    dualKey("vk.digit.-", "-", "_", symbolShifted),
+                    dualKey("vk.digit.=", "=", "+", symbolShifted),
                     backspaceKey(weight = 1.5f),
                 ),
                 heightScale = 0.70f,
@@ -51,9 +50,9 @@ object VirtualKeyboardLayout {
                 keys = listOf(
                     functionKey("vk.tab", "Tab", VirtualKeyboardAction.TAB, weight = 1.5f),
                     *letterRow("qwertyuiop", shifted, "letter.r1").toTypedArray(),
-                    dualKey("vk.sym.[", "[", "{", shifted),
-                    dualKey("vk.sym.]", "]", "}", shifted),
-                    dualKey("vk.sym.\\", "\\", "|", shifted),
+                    dualKey("vk.sym.[", "[", "{", symbolShifted),
+                    dualKey("vk.sym.]", "]", "}", symbolShifted),
+                    dualKey("vk.sym.\\", "\\", "|", symbolShifted),
                     functionKey("vk.delete", "Del", VirtualKeyboardAction.DELETE, weight = 1f),
                 ),
             ),
@@ -61,8 +60,8 @@ object VirtualKeyboardLayout {
                 keys = listOf(
                     functionKey("vk.caps", "Caps", VirtualKeyboardAction.CAPS_LOCK, weight = 2f),
                     *letterRow("asdfghjkl", shifted, "letter.r2").toTypedArray(),
-                    dualKey("vk.sym.;", ";", ":", shifted),
-                    dualKey("vk.sym.'", "'", "\"", shifted),
+                    dualKey("vk.sym.;", ";", ":", symbolShifted),
+                    dualKey("vk.sym.'", "'", "\"", symbolShifted),
                     functionKey("vk.enter", "回车", VirtualKeyboardAction.ENTER, weight = 2.5f),
                 ),
             ),
@@ -70,19 +69,20 @@ object VirtualKeyboardLayout {
                 keys = listOf(
                     shiftKey("vk.shift.left", weight = 2.5f),
                     *letterRow("zxcvbnm", shifted, "letter.r3").toTypedArray(),
-                    dualKey("vk.sym.,", ",", "<", shifted),
-                    dualKey("vk.sym..", ".", ">", shifted),
-                    dualKey("vk.sym./", "/", "?", shifted),
+                    dualKey("vk.sym.,", ",", "<", symbolShifted),
+                    dualKey("vk.sym..", ".", ">", symbolShifted),
+                    dualKey("vk.sym./", "/", "?", symbolShifted),
                     arrowKey("vk.arrow.up", VirtualKeyboardAction.MOVE_UP, VirtualKeyIcon.ARROW_UP),
                     shiftKey("vk.shift.right", weight = 2f),
                 ),
             ),
-            VirtualKeyboardRow(keys = traditionalBottomRow(state, pageLabel = "Fn", pageHint = "符号")),
+            VirtualKeyboardRow(keys = traditionalBottomRow(state)),
         )
     }
 
     private fun tabletLetterRows(state: VirtualKeyboardState): List<VirtualKeyboardRow> {
-        val shifted = state.shifted
+        val shifted = state.shifted || state.capsLocked
+        val symbolShifted = state.shifted
         return listOf(
             VirtualKeyboardRow(
                 keys = listOf(
@@ -114,131 +114,110 @@ object VirtualKeyboardLayout {
                 keys = listOf(
                     shiftKey("vk.shift.left", weight = 0.8f, icon = VirtualKeyIcon.SHIFT),
                     *letterRow("zxcvbnm", shifted, "letter.r3").toTypedArray(),
-                    dualKey("vk.sym.,", ",", "<", shifted),
-                    dualKey("vk.sym..", ".", ">", shifted),
-                    dualKey("vk.sym.?", "?", "/", shifted),
+                    dualKey("vk.sym.,", ",", "<", symbolShifted),
+                    dualKey("vk.sym..", ".", ">", symbolShifted),
+                    dualKey("vk.sym.?", "?", "/", symbolShifted),
                     shiftKey("vk.shift.right", weight = 0.8f, icon = VirtualKeyIcon.SHIFT),
                 ),
             ),
-            VirtualKeyboardRow(keys = tabletBottomRow(state, pageLabel = "&123", pageHint = "")),
+            VirtualKeyboardRow(keys = tabletBottomRow(state)),
         )
     }
 
-    private fun traditionalSymbolRows(state: VirtualKeyboardState): List<VirtualKeyboardRow> {
-        val shifted = state.shifted
+    private fun symbolCatalogRows(state: VirtualKeyboardState): List<VirtualKeyboardRow> {
+        val category = SymbolCategory.entries[state.symbolCategory.coerceIn(0, SymbolCategory.entries.lastIndex)]
+        val weight = VirtualKeyboardMetrics.TRADITIONAL_ROW_WEIGHT / SYMBOL_COLUMNS
+        val keys = category.symbols.mapIndexed { index, symbol ->
+            VirtualKey(
+                id = "vk.symbol_catalog.${category.name.lowercase()}.$index",
+                label = symbol,
+                action = VirtualKeyboardAction.CHARACTER,
+                text = symbol,
+                weight = weight,
+            )
+        }
+        return keys.chunked(SYMBOL_COLUMNS).map { VirtualKeyboardRow(it) } + VirtualKeyboardRow(traditionalBottomRow(state))
+    }
+
+    private fun numberRows(state: VirtualKeyboardState): List<VirtualKeyboardRow> {
+        val weight = VirtualKeyboardMetrics.TRADITIONAL_ROW_WEIGHT / NUMBER_COLUMNS
+        fun digitKey(digit: String, id: String = "vk.number.$digit"): VirtualKey = VirtualKey(
+            id = id,
+            label = digit,
+            action = VirtualKeyboardAction.CHARACTER,
+            text = digit,
+            weight = weight,
+        )
         return listOf(
             VirtualKeyboardRow(
-                keys = listOf(
-                    functionKey("vk.esc", "Esc", VirtualKeyboardAction.ESCAPE, weight = 1f),
-                    dualKey("vk.digit.`", "`", "~", shifted),
-                    dualKey("vk.digit.1", "1", "!", shifted),
-                    dualKey("vk.digit.2", "2", "@", shifted),
-                    dualKey("vk.digit.3", "3", "#", shifted),
-                    dualKey("vk.digit.4", "4", "$", shifted),
-                    dualKey("vk.digit.5", "5", "%", shifted),
-                    dualKey("vk.digit.6", "6", "^", shifted),
-                    dualKey("vk.digit.7", "7", "&", shifted),
-                    dualKey("vk.digit.8", "8", "*", shifted),
-                    dualKey("vk.digit.9", "9", "(", shifted),
-                    dualKey("vk.digit.0", "0", ")", shifted),
-                    dualKey("vk.digit.-", "-", "_", shifted),
-                    dualKey("vk.digit.=", "=", "+", shifted),
-                    backspaceKey(weight = 1.5f),
-                ),
-                heightScale = 0.70f,
-            ),
-            VirtualKeyboardRow(
-                keys = listOf(
-                    functionKey("vk.tab", "Tab", VirtualKeyboardAction.TAB, weight = 1.5f),
-                    *symbolKeys("!@#$%^&*()_+/", "symbol.r1").toTypedArray(),
-                    functionKey("vk.delete", "Del", VirtualKeyboardAction.DELETE, weight = 1f),
+                listOf(
+                    digitKey("7"),
+                    digitKey("8"),
+                    digitKey("9"),
+                    backspaceKey(weight = weight),
                 ),
             ),
             VirtualKeyboardRow(
-                keys = listOf(
-                    functionKey("vk.symbol.return", "ABC", VirtualKeyboardAction.SWITCH_PAGE, weight = 2f),
-                    *symbolKeys(";:\"'<>.,?[]", "symbol.r2").toTypedArray(),
-                    functionKey("vk.enter", "回车", VirtualKeyboardAction.ENTER, weight = 2.5f),
+                listOf(
+                    digitKey("4"),
+                    digitKey("5"),
+                    digitKey("6"),
+                    functionKey("vk.tab", "Tab", VirtualKeyboardAction.TAB, weight = weight),
                 ),
             ),
             VirtualKeyboardRow(
-                keys = listOf(
-                    shiftKey("vk.shift.left", weight = 2.5f),
-                    *symbolKeys("{}|~`^+-=*", "symbol.r3").toTypedArray(),
-                    arrowKey("vk.arrow.up", VirtualKeyboardAction.MOVE_UP, VirtualKeyIcon.ARROW_UP),
-                    shiftKey("vk.shift.right", weight = 2f),
+                listOf(
+                    digitKey("1"),
+                    digitKey("2"),
+                    digitKey("3"),
+                    functionKey("vk.enter", "回车", VirtualKeyboardAction.ENTER, weight = weight),
                 ),
             ),
-            VirtualKeyboardRow(keys = traditionalBottomRow(state, pageLabel = "ABC", pageHint = "")),
+            VirtualKeyboardRow(
+                listOf(
+                    digitKey(".", "vk.number.dot"),
+                    digitKey("0"),
+                    digitKey("-", "vk.number.minus"),
+                    functionKey("vk.delete", "Del", VirtualKeyboardAction.DELETE, weight = weight),
+                ),
+            ),
         )
     }
 
-    private fun tabletSymbolRows(state: VirtualKeyboardState): List<VirtualKeyboardRow> = listOf(
-        VirtualKeyboardRow(
-            keys = listOf(
-                *symbolKeys("1234567890", "symbol.num").toTypedArray(),
-                backspaceKey(weight = 1.6f),
-            ),
-        ),
-        VirtualKeyboardRow(
-            keys = listOf(
-                *symbolKeys("!@#$%^&*(", "symbol.r1").toTypedArray(),
-                singleSymbolKey("vk.symbol.)", ")"),
-                VirtualKey(
-                    id = "vk.enter",
-                    label = "",
-                    action = VirtualKeyboardAction.ENTER,
-                    weight = 1.1f,
-                    icon = VirtualKeyIcon.ENTER,
-                ),
-            ),
-            leadingInset = 0.5f,
-        ),
-        VirtualKeyboardRow(
-            keys = listOf(
-                functionKey("vk.symbol.return", "ABC", VirtualKeyboardAction.SWITCH_PAGE, weight = 0.8f),
-                *symbolKeys("-=_+[]{}", "symbol.r2").toTypedArray(),
-                singleSymbolKey("vk.symbol.|", "|"),
-                singleSymbolKey("vk.symbol.\\", "\\"),
-                functionKey("vk.delete", "Del", VirtualKeyboardAction.DELETE, weight = 0.8f),
-            ),
-        ),
-        VirtualKeyboardRow(keys = tabletBottomRow(state, pageLabel = "ABC", pageHint = "")),
-    )
+    private fun traditionalBottomRow(state: VirtualKeyboardState): List<VirtualKey> {
+        val symbolPage = state.page == VirtualKeyboardPage.SYMBOLS
+        // 符号键固定左下角；锁定/解锁只在符号页出现并排在符号键右侧，空出的 1 位由空格补足。
+        val spaceWeight = if (symbolPage) 6.5f else 7.5f
+        return buildList {
+            add(symbolKey(state, weight = 1f))
+            if (symbolPage) add(lockKey(state, weight = 1f))
+            add(functionKey("vk.alt.left", "Alt", VirtualKeyboardAction.MODIFIER, weight = 1f))
+            // 语言键放在原语音键位置（左 Alt 与空格之间）
+            add(languageKey(state, weight = 1f))
+            add(VirtualKey("vk.space", "空格", VirtualKeyboardAction.SPACE, text = " ", weight = spaceWeight))
+            add(functionKey("vk.alt.right", "Alt", VirtualKeyboardAction.MODIFIER, weight = 1f))
+            add(arrowKey("vk.arrow.left", VirtualKeyboardAction.MOVE_LEFT, VirtualKeyIcon.ARROW_LEFT, weight = 1f))
+            add(arrowKey("vk.arrow.down", VirtualKeyboardAction.MOVE_DOWN, VirtualKeyIcon.ARROW_DOWN, weight = 1f))
+            add(arrowKey("vk.arrow.right", VirtualKeyboardAction.MOVE_RIGHT, VirtualKeyIcon.ARROW_RIGHT, weight = 1f))
+            // 输入法切换键移到右方向键右侧，补足 1 位使方向键与上行对齐
+            add(inputMethodKey(state, weight = 1f))
+        }
+    }
 
-    private fun traditionalBottomRow(
-        state: VirtualKeyboardState,
-        pageLabel: String,
-        pageHint: String,
-    ): List<VirtualKey> = listOf(
-        functionKey("vk.ctrl.left", "Ctrl", VirtualKeyboardAction.MODIFIER, weight = 1f),
-        functionKey("vk.page", pageLabel, VirtualKeyboardAction.SWITCH_PAGE, weight = 1f, hint = pageHint, hintCorner = true),
-        inputMethodKey(state, weight = 1f),
-        functionKey("vk.alt.left", "Alt", VirtualKeyboardAction.MODIFIER, weight = 1f),
-        VirtualKey("vk.voice", "", VirtualKeyboardAction.VOICE, weight = 1f, icon = VirtualKeyIcon.MIC),
-        VirtualKey("vk.space", "空格", VirtualKeyboardAction.SPACE, text = " ", weight = 4.5f),
-        functionKey("vk.alt.right", "Alt", VirtualKeyboardAction.MODIFIER, weight = 1f),
-        functionKey("vk.ctrl.right", "Ctrl", VirtualKeyboardAction.MODIFIER, weight = 1f),
-        arrowKey("vk.arrow.left", VirtualKeyboardAction.MOVE_LEFT, VirtualKeyIcon.ARROW_LEFT),
-        arrowKey("vk.arrow.down", VirtualKeyboardAction.MOVE_DOWN, VirtualKeyIcon.ARROW_DOWN),
-        arrowKey("vk.arrow.right", VirtualKeyboardAction.MOVE_RIGHT, VirtualKeyIcon.ARROW_RIGHT),
-        languageKey(state, weight = 1f),
-    )
-
-    private fun tabletBottomRow(
-        state: VirtualKeyboardState,
-        pageLabel: String,
-        pageHint: String,
-    ): List<VirtualKey> = listOf(
-        functionKey("vk.page", pageLabel, VirtualKeyboardAction.SWITCH_PAGE, weight = 0.95f, hint = pageHint, hintCorner = true),
-        functionKey("vk.ctrl.left", "Ctrl", VirtualKeyboardAction.MODIFIER, weight = 0.9f),
-        VirtualKey("vk.voice", "", VirtualKeyboardAction.VOICE, weight = 0.85f, icon = VirtualKeyIcon.MIC),
-        languageKey(state, weight = 1f),
-        inputMethodKey(state, weight = 1f),
-        VirtualKey("vk.space", "空格", VirtualKeyboardAction.SPACE, text = " ", weight = 5.2f),
-        arrowKey("vk.arrow.left", VirtualKeyboardAction.MOVE_LEFT, VirtualKeyIcon.ARROW_LEFT, weight = 0.85f),
-        arrowKey("vk.arrow.right", VirtualKeyboardAction.MOVE_RIGHT, VirtualKeyIcon.ARROW_RIGHT, weight = 0.85f),
-    )
+    private fun tabletBottomRow(state: VirtualKeyboardState): List<VirtualKey> {
+        val symbolPage = state.page == VirtualKeyboardPage.SYMBOLS
+        val spaceWeight = if (symbolPage) 5.2f else 6.1f
+        return buildList {
+            add(symbolKey(state, weight = 0.9f))
+            if (symbolPage) add(lockKey(state, weight = 0.9f))
+            add(languageKey(state, weight = 1f))
+            add(VirtualKey("vk.space", "空格", VirtualKeyboardAction.SPACE, text = " ", weight = spaceWeight))
+            add(arrowKey("vk.arrow.left", VirtualKeyboardAction.MOVE_LEFT, VirtualKeyIcon.ARROW_LEFT, weight = 0.9f))
+            add(arrowKey("vk.arrow.down", VirtualKeyboardAction.MOVE_DOWN, VirtualKeyIcon.ARROW_DOWN, weight = 0.8f))
+            add(arrowKey("vk.arrow.right", VirtualKeyboardAction.MOVE_RIGHT, VirtualKeyIcon.ARROW_RIGHT, weight = 0.9f))
+            add(inputMethodKey(state, weight = 1f))
+        }
+    }
 
     private fun letterRow(chars: String, shifted: Boolean, prefix: String): List<VirtualKey> =
         chars.map { ch ->
@@ -267,12 +246,6 @@ object VirtualKeyboardLayout {
                 hintCorner = true,
             )
         }
-
-    private fun symbolKeys(chars: String, prefix: String): List<VirtualKey> =
-        chars.mapIndexed { index, ch -> singleSymbolKey("vk.$prefix.$index", ch.toString()) }
-
-    private fun singleSymbolKey(id: String, ch: String): VirtualKey =
-        VirtualKey(id = id, label = ch, action = VirtualKeyboardAction.CHARACTER, text = ch, weight = 1f)
 
     private fun dualKey(
         id: String,
@@ -331,6 +304,24 @@ object VirtualKeyboardLayout {
         weight = weight,
         hint = hint,
         hintCorner = hintCorner,
+    )
+
+    private fun lockKey(state: VirtualKeyboardState, weight: Float): VirtualKey = VirtualKey(
+        id = "vk.symbol_lock",
+        label = if (state.symbolLocked) "解锁" else "锁定",
+        action = VirtualKeyboardAction.TOGGLE_SYMBOL_LOCK,
+        weight = weight,
+        hint = "符号页",
+        hintCorner = true,
+    )
+
+    private fun symbolKey(state: VirtualKeyboardState, weight: Float): VirtualKey = VirtualKey(
+        id = "vk.symbols",
+        label = "符号",
+        action = VirtualKeyboardAction.SYMBOLS,
+        weight = weight,
+        hint = if (state.page == VirtualKeyboardPage.SYMBOLS) "返回" else "",
+        hintCorner = true,
     )
 
     private fun inputMethodKey(state: VirtualKeyboardState, weight: Float): VirtualKey {

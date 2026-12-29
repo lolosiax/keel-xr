@@ -1,6 +1,7 @@
 package moe.lolosia.keelxr.ui.preview.ime
 
 import moe.lolosia.keelxr.ui.runtime.ButtonKind
+import moe.lolosia.keelxr.ui.runtime.KeyboardType
 import moe.lolosia.keelxr.ui.runtime.Modifier
 import moe.lolosia.keelxr.ui.runtime.UiRuntime
 import moe.lolosia.keelxr.ui.runtime.UiScope
@@ -8,7 +9,7 @@ import moe.lolosia.keelxr.ui.runtime.UiScreen
 import moe.lolosia.keelxr.ui.runtime.UiTone
 import moe.lolosia.keelxr.ui.theme.MicaStyle
 
-/** 演示页：一个输入框 + 输入链路状态，键盘与候选条由 [VirtualKeyboardCompositor] 叠加绘制。 */
+/** 演示页：四个不同亲和性的输入框 + 输入链路状态，键盘与候选条由 [VirtualKeyboardCompositor] 叠加绘制。 */
 class ImeDemoScreen(
     private val onRequestFocus: () -> Unit = {},
     private val onExit: () -> Unit = {},
@@ -17,16 +18,24 @@ class ImeDemoScreen(
     override fun build(ui: UiScope, runtime: UiRuntime) {
         val colors = runtime.theme.colors
         val style = MicaStyle
+        fun textFieldChange(key: String): (String) -> Unit = {
+            runtime.state.setText(key, it)
+            runtime.invalidate()
+        }
+        fun textFieldSubmit(label: String): (String) -> Unit = {
+            runtime.state.setText("ime.submitted", "$label：$it")
+            runtime.invalidate()
+        }
         ui.column(
-            modifier = Modifier().fillMaxWidth().fillMaxHeight().padding(24f),
-            spacing = 12f,
+            modifier = Modifier().fillMaxWidth().fillMaxHeight().padding(20f),
+            spacing = 8f,
         ) {
             row(modifier = Modifier().fillMaxWidth(), spacing = 12f, verticalCenter = true) {
-                column(modifier = Modifier().weight(1f), spacing = 2f) {
-                    text("IME 与虚拟键盘演示", fontSize = style.fontSizeDisplay, weight = style.weightSemiBold)
+                column(modifier = Modifier().weight(1f), spacing = 1f) {
+                    text("IME 与虚拟键盘演示", fontSize = style.fontSizeTitle, weight = style.weightSemiBold)
                     text(
-                        "微软 Windows 11 OSK 风格传统/平板双布局；系统输入法提供候选与上屏，Shift/语言/输入法按钮由演示链路驱动。",
-                        fontSize = style.fontSizeBody,
+                        "传统布局 · 符号大全 · Shift 中英文 · Tab 切换输入框 · 输入框亲和性（文本/数字/密码/邮箱）",
+                        fontSize = style.fontSizeCaption,
                         color = colors.textSecondary,
                     )
                 }
@@ -43,26 +52,50 @@ class ImeDemoScreen(
                     onClick = onExit,
                 )
             }
-            card(modifier = Modifier().fillMaxWidth(), spacing = 8f) {
-                text("输入内容", fontSize = style.fontSizeTitle, weight = style.weightSemiBold)
+            card(modifier = Modifier().fillMaxWidth(), spacing = 6f) {
+                text("输入内容（Tab 切换到下一个输入框）", fontSize = style.fontSizeBody, weight = style.weightSemiBold)
                 textField(
                     id = "ime.input",
                     value = runtime.state.text("ime.text"),
-                    placeholder = "点击这里开始输入：实体键盘或鼠标点击下方虚拟键盘…",
+                    placeholder = "普通文本：中文/English 混合输入…",
                     modifier = Modifier().fillMaxWidth(),
-                    onChange = {
-                        runtime.state.setText("ime.text", it)
-                        runtime.invalidate()
-                    },
-                    onSubmit = {
-                        runtime.state.setText("ime.submitted", it)
-                        runtime.invalidate()
-                    },
+                    onChange = textFieldChange("ime.text"),
+                    onSubmit = textFieldSubmit("文本"),
                 )
+                row(modifier = Modifier().fillMaxWidth(), spacing = 8f) {
+                    textField(
+                        id = "ime.number",
+                        value = runtime.state.text("ime.number"),
+                        placeholder = "数字：支持小数/负号",
+                        modifier = Modifier().weight(1f),
+                        keyboardType = KeyboardType.Numeric,
+                        onChange = textFieldChange("ime.number"),
+                        onSubmit = textFieldSubmit("数字"),
+                    )
+                    textField(
+                        id = "ime.password",
+                        value = runtime.state.text("ime.password"),
+                        placeholder = "密码：掩码显示",
+                        modifier = Modifier().weight(1f),
+                        password = true,
+                        keyboardType = KeyboardType.Password,
+                        onChange = textFieldChange("ime.password"),
+                        onSubmit = textFieldSubmit("密码"),
+                    )
+                    textField(
+                        id = "ime.email",
+                        value = runtime.state.text("ime.email"),
+                        placeholder = "邮箱：ASCII 直输",
+                        modifier = Modifier().weight(1f),
+                        keyboardType = KeyboardType.Email,
+                        onChange = textFieldChange("ime.email"),
+                        onSubmit = textFieldSubmit("邮箱"),
+                    )
+                }
                 val submitted = runtime.state.text("ime.submitted")
                 text(
                     text = if (submitted.isEmpty()) {
-                        "提示：点击输入框唤起键盘；候选条可切换“传统/平板”布局；Shift 切换输入法中英文模式，语言与输入法键独立。"
+                        "符号按钮在左下角，连续输入符号可切换“锁定/解锁”；密码/数字/邮箱聚焦时自动切到直输键盘，不唤起中文输入法。"
                     } else {
                         "最近一次回车上屏：$submitted"
                     },
@@ -70,33 +103,35 @@ class ImeDemoScreen(
                     color = colors.textSecondary,
                 )
             }
-            card(modifier = Modifier().fillMaxWidth(), spacing = 8f) {
-                text("输入链路状态", fontSize = style.fontSizeTitle, weight = style.weightSemiBold)
-                flowRow(modifier = Modifier().fillMaxWidth(), spacing = 8f, runSpacing = 8f) {
+            card(modifier = Modifier().fillMaxWidth(), spacing = 5f) {
+                flowRow(modifier = Modifier().fillMaxWidth(), spacing = 6f, runSpacing = 5f) {
                     val nativeReady = runtime.state.flag("ime.nativeReady", false)
                     val focused = runtime.state.flag("ime.nativeFocus", false)
                     val chinese = runtime.state.flag("ime.chinese", false)
                     val composing = runtime.state.flag("ime.composing", false)
+                    val locked = runtime.state.flag("ime.symbolLocked", false)
                     badge(
                         label = if (nativeReady) "原生宿主：已加载" else "原生宿主：未加载",
                         tone = if (nativeReady) UiTone.Success else UiTone.Warning,
                     )
                     badge(
-                        label = if (focused) "焦点：已接管" else "焦点：未接管",
-                        tone = if (focused) UiTone.Success else UiTone.Neutral,
-                    )
-                    badge(
-                        label = "输入法：${runtime.state.text("ime.imeName").ifEmpty { "未识别" }}",
-                        tone = UiTone.Accent,
-                    )
-                    badge(
-                        label = "键盘：${runtime.state.text("ime.layout").ifEmpty { "传统" }}",
+                        label = "亲和：${runtime.state.text("ime.affinity").ifEmpty { "文本" }}",
                         tone = UiTone.Info,
                     )
                     badge(
-                        label = "语言：${runtime.state.text("ime.language").ifEmpty { "中文" }}",
+                        label = "键盘：${runtime.state.text("ime.page").ifEmpty { "中英文" }}",
                         tone = UiTone.Neutral,
                     )
+                    if (runtime.state.text("ime.page") == "符号") {
+                        badge(
+                            label = "分类：${runtime.state.text("ime.symbolCategory").ifEmpty { "常用" }}",
+                            tone = UiTone.Neutral,
+                        )
+                        badge(
+                            label = if (locked) "符号页：锁定" else "符号页：解锁",
+                            tone = if (locked) UiTone.Accent else UiTone.Neutral,
+                        )
+                    }
                     badge(
                         label = if (chinese) "模式：中文" else "模式：English",
                         tone = if (chinese) UiTone.Accent else UiTone.Neutral,
@@ -109,26 +144,24 @@ class ImeDemoScreen(
                         label = "候选：${runtime.state.number("ime.candidateCount").toInt()}",
                         tone = UiTone.Neutral,
                     )
+                    badge(
+                        label = if (focused) "焦点：已接管" else "焦点：未接管",
+                        tone = if (focused) UiTone.Success else UiTone.Neutral,
+                    )
                 }
                 text(
-                    text = "预编辑：${runtime.state.text("ime.preedit").ifEmpty { "（无）" }}",
-                    fontSize = style.fontSizeBody,
+                    text = "预编辑：${runtime.state.text("ime.preedit").ifEmpty { "（无）" }}　输入法：${runtime.state.text("ime.imeName").ifEmpty { "未识别" }}",
+                    fontSize = style.fontSizeCaption,
                     color = colors.textPrimary,
                 )
                 text(
                     text = runtime.state.text("ime.message").ifEmpty {
-                        "点击输入框后，从实体键盘或屏幕键盘输入；输入法候选会横向显示在键盘顶部。"
+                        "点击输入框后，从实体键盘或屏幕键盘输入；拼音气泡显示在左上角。"
                     },
                     fontSize = style.fontSizeCaption,
                     color = colors.textSecondary,
                 )
             }
-            divider()
-            text(
-                "演示窗口 1280×800；隐藏 Win32 宿主窗口持有系统 IME 焦点，输入结束后同步归还。",
-                fontSize = style.fontSizeCaption,
-                color = colors.textSecondary,
-            )
         }
     }
 }

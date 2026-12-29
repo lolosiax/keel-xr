@@ -365,6 +365,47 @@ class UiRuntime(initialTheme: VrcTheme, initialScreen: UiScreen) {
         return node.enabled
     }
 
+    /** 读取当前聚焦输入框的输入亲和性；未聚焦文本输入时返回 null。 */
+    fun currentInputAffinity(): InputAffinity? {
+        if (hasActiveDialog()) return null
+        val node = focusedTextField() ?: return null
+        if (!node.enabled) return null
+        return InputAffinity(
+            keyboardType = node.keyboardType,
+            password = node.password,
+            numericOnly = node.numericOnly,
+            multiline = node.multiline,
+            maxLength = node.maxLength,
+            value = node.value,
+        )
+    }
+
+    /** Tab：把焦点移动到页面中下一个（或上一个）可编辑输入框，按布局树顺序并循环。 */
+    fun focusNextTextField(reverse: Boolean = false): Boolean {
+        if (hasActiveDialog()) return false
+        val root = layoutRoot()
+        val fields = mutableListOf<UiNode.TextField>()
+        fun collect(box: LayoutBox) {
+            val node = box.node
+            if (node is UiNode.TextField && node.enabled) fields += node
+            for (child in box.children) collect(child)
+        }
+        collect(root)
+        if (fields.isEmpty()) return false
+        val current = fields.indexOfFirst { it.id == focusedId }
+        val nextIndex = when {
+            current < 0 -> if (reverse) fields.lastIndex else 0
+            reverse -> (current - 1 + fields.size) % fields.size
+            else -> (current + 1) % fields.size
+        }
+        val next = fields[nextIndex]
+        if (focusedId != next.id) clearTextFieldEditing()
+        focusedId = next.id
+        caretIndex = next.value.length
+        invalidate()
+        return true
+    }
+
     fun onKeyChar(codePoint: Int): Boolean {
         if (hasActiveDialog()) return false
         val node = focusedTextField() ?: return false
@@ -623,6 +664,35 @@ class UiRuntime(initialTheme: VrcTheme, initialScreen: UiScreen) {
             if (ch == '\r' || ch == '\t') continue
             if (node.numericOnly && ch !in '0'..'9') return false
             if (node.keyboardType == KeyboardType.Numeric && !(ch.isDigit() || ch == '.' || ch == '-')) return false
+        }
+        // 数字亲和在前置校验阶段检查“插入后的草稿”是否合法，非法输入直接拒绝，不做输入后重格式化。
+        val value = node.value
+        val caret = caretIndex.coerceIn(0, value.length)
+        val next = value.substring(0, caret) + text + value.substring(caret)
+        if (node.numericOnly) return next.all { it in '0'..'9' }
+        if (node.keyboardType == KeyboardType.Numeric) return isValidNumericDraft(next)
+        return true
+    }
+
+    /** 允许中间态（如 "-"、"."、"-."），但只允许开头单个负号、最多一个小数点。 */
+    private fun isValidNumericDraft(text: String): Boolean {
+        var index = 0
+        if (text.startsWith("-")) {
+            index = 1
+        } else if (text.indexOf('-') >= 0) {
+            return false
+        }
+        var dotSeen = false
+        for (i in index until text.length) {
+            val ch = text[i]
+            when {
+                ch in '0'..'9' -> Unit
+                ch == '.' -> {
+                    if (dotSeen) return false
+                    dotSeen = true
+                }
+                else -> return false
+            }
         }
         return true
     }
