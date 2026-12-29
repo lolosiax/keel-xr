@@ -1,5 +1,6 @@
 package moe.lolosia.keelxr.ui.runtime
 
+import kotlin.math.abs
 import kotlin.math.max
 import moe.lolosia.keelxr.ui.graphics.DisplayList
 import moe.lolosia.keelxr.ui.graphics.UiColor
@@ -37,6 +38,19 @@ class UiRuntime(initialTheme: VrcTheme, initialScreen: UiScreen) {
     var hoveredId: String? = null
     var pressedId: String? = null
     var focusedId: String? = null
+
+    /** 当前聚焦输入框的光标位置（UTF-16 code unit，0..value.length）；组合串不写入 value。 */
+    var caretIndex: Int = 0
+        private set
+
+    /** 当前聚焦输入框的系统输入法组合串（预编辑），由宿主/测试层写入，提交时才进入 value。 */
+    var compositionText: String = ""
+        private set
+    var compositionCursor: Int = 0
+        private set
+
+    /** 当前是否处于输入法组合态。 */
+    val isComposing: Boolean get() = compositionText.isNotEmpty()
 
     /** 不确定进度/Spinner 的动画相位 [0,1)；宿主可按帧调用 [tick]。 */
     var animationPhase: Float = 0f
@@ -199,12 +213,16 @@ class UiRuntime(initialTheme: VrcTheme, initialScreen: UiScreen) {
                 dragStartY = y
                 dragStartOffset = scroll.scrollOffset
                 hoveredScrollKey = scroll.node.key
-                if (focusedId != null) focusedId = null
+                if (focusedId != null) {
+                    focusedId = null
+                    clearTextFieldEditing()
+                }
                 invalidate()
                 return true
             }
             if (focusedId != null) {
                 focusedId = null
+                clearTextFieldEditing()
                 invalidate()
                 return true
             }
@@ -225,7 +243,18 @@ class UiRuntime(initialTheme: VrcTheme, initialScreen: UiScreen) {
                     invalidate()
                     return true
                 }
-                focusedId = hit.id
+                val changed = focusedId != hit.id
+                if (changed) {
+                    focusedId = hit.id
+                    clearTextFieldEditing()
+                }
+                if (changed || compositionText.isEmpty()) {
+                    if (node.multiline) {
+                        caretIndex = node.value.length
+                    } else {
+                        updateCaretFromPointer(hit, x, node)
+                    }
+                }
                 invalidate()
                 return true
             }
@@ -245,7 +274,10 @@ class UiRuntime(initialTheme: VrcTheme, initialScreen: UiScreen) {
                 val stateId = UiInteraction.interactiveId(node)
                 if (stateId == null) return false
                 pressedId = hit.id
-                if (UiInteraction.clickHandler(node) != null) focusedId = hit.id
+                if (UiInteraction.clickHandler(node) != null) {
+                    if (focusedId != hit.id) clearTextFieldEditing()
+                    focusedId = hit.id
+                }
                 invalidate()
                 return true
             }
@@ -337,22 +369,78 @@ class UiRuntime(initialTheme: VrcTheme, initialScreen: UiScreen) {
         if (hasActiveDialog()) return false
         val node = focusedTextField() ?: return false
         if (!node.enabled || codePoint <= 0) return false
-        val text = if (codePoint in 1..0xFFFF) codePoint.toChar().toString() else return false
+        val text = codePointText(codePoint) ?: return false
         if (text == "\n" || text == "\r") {
             if (!node.multiline) return false
-            return appendFieldText(node, "\n")
+            return insertAtCaret(node, "\n")
         }
-        if (!acceptsFieldChar(node, text[0])) return false
-        return appendFieldText(node, text)
+        if (!acceptsText(node, text)) return false
+        return insertAtCaret(node, text)
+    }
+
+    /** 输入法提交或宿主直输文本：按光标插入，遵守 maxLength 与字段字符过滤。 */
+    fun insertText(text: String): Boolean {
+        if (hasActiveDialog()) return false
+        val node = focusedTextField() ?: return false
+        if (!node.enabled || text.isEmpty()) return false
+        val normalized = if (node.multiline) {
+            text
+        } else {
+            text.replace("\r\n", " ").replace('\n', ' ').replace('\r', ' ')
+        }
+        if (normalized.isEmpty() || !acceptsText(node, normalized)) return false
+        return insertAtCaret(node, normalized)
     }
 
     fun onKeyBackspace(): Boolean {
         if (hasActiveDialog()) return false
         val node = focusedTextField() ?: return false
-        if (!node.enabled || node.value.isEmpty()) return false
-        node.onChange?.invoke(node.value.dropLast(1))
+        if (!node.enabled) return false
+        // 组合态预编辑由输入源/宿主维护，不能直接改 value
+        if (compositionText.isNotEmpty()) return false
+        val value = node.value
+        val caret = caretIndex.coerceIn(0, value.length)
+        if (caret == 0) return false
+        val count = if (isSurrogatePairAt(value, caret - 1)) 2 else 1
+        node.onChange?.invoke(value.removeRange(caret - count, caret))
+        caretIndex = caret - count
         invalidate()
         return true
+    }
+
+    fun onKeyDelete(): Boolean {
+        if (hasActiveDialog()) return false
+        val node = focusedTextField() ?: return false
+        if (!node.enabled || compositionText.isNotEmpty()) return false
+        val value = node.value
+        val caret = caretIndex.coerceIn(0, value.length)
+        if (caret >= value.length) return false
+        val high = value[caret].code
+        val low = if (caret + 1 < value.length) value[caret + 1].code else 0
+        val count = if (high in 0xD800..0xDBFF && low in 0xDC00..0xDFFF) 2 else 1
+        node.onChange?.invoke(value.removeRange(caret, caret + count))
+        invalidate()
+        return true
+    }
+
+    fun moveCaret(delta: Int): Boolean = moveCaretTo(caretIndex + delta)
+
+    fun moveCaretTo(index: Int): Boolean {
+        if (hasActiveDialog()) return false
+        val node = focusedTextField() ?: return false
+        if (!node.enabled || compositionText.isNotEmpty()) return false
+        val next = index.coerceIn(0, node.value.length)
+        if (next == caretIndex) return false
+        caretIndex = next
+        invalidate()
+        return true
+    }
+
+    fun onKeyHome(): Boolean = moveCaretTo(0)
+
+    fun onKeyEnd(): Boolean {
+        val node = focusedTextField() ?: return false
+        return moveCaretTo(node.value.length)
     }
 
     /** Enter：单行输入框提交并释放焦点；多行输入框插入换行；无输入焦点时激活当前焦点交互节点。 */
@@ -362,10 +450,11 @@ class UiRuntime(initialTheme: VrcTheme, initialScreen: UiScreen) {
         if (node != null) {
             if (!node.enabled) return false
             if (node.multiline) {
-                return appendFieldText(node, "\n")
+                return insertAtCaret(node, "\n")
             }
             node.onSubmit?.invoke(node.value)
             focusedId = null
+            clearTextFieldEditing()
             invalidate()
             return true
         }
@@ -384,7 +473,7 @@ class UiRuntime(initialTheme: VrcTheme, initialScreen: UiScreen) {
         return true
     }
 
-    /** Esc：优先取消当前 AlertDialog（onCancel），否则清除焦点。 */
+    /** Esc：优先取消 AlertDialog，其次取消输入法组合态，最后清除焦点。 */
     fun onKeyEscape(): Boolean {
         if (dirty) layoutRoot()
         val dialog = activeDialogs.lastOrNull()
@@ -397,8 +486,15 @@ class UiRuntime(initialTheme: VrcTheme, initialScreen: UiScreen) {
             }
             return false
         }
+        if (compositionText.isNotEmpty()) {
+            compositionText = ""
+            compositionCursor = 0
+            invalidate()
+            return true
+        }
         if (focusedId != null) {
             focusedId = null
+            clearTextFieldEditing()
             invalidate()
             return true
         }
@@ -409,6 +505,7 @@ class UiRuntime(initialTheme: VrcTheme, initialScreen: UiScreen) {
     fun onKeyClose(): Boolean {
         if (focusedTextField() == null) return false
         focusedId = null
+        clearTextFieldEditing()
         invalidate()
         return true
     }
@@ -417,7 +514,38 @@ class UiRuntime(initialTheme: VrcTheme, initialScreen: UiScreen) {
     fun clearFocus() {
         if (focusedId == null) return
         focusedId = null
+        clearTextFieldEditing()
         invalidate()
+    }
+
+    /** 设置当前聚焦输入框的系统输入法预编辑串与组合内光标（UTF-16 code unit）。 */
+    fun setImeComposition(preedit: String, cursor: Int = preedit.length): Boolean {
+        if (hasActiveDialog()) return false
+        val node = focusedTextField() ?: return false
+        if (!node.enabled) return false
+        compositionText = preedit
+        compositionCursor = cursor.coerceIn(0, preedit.length)
+        invalidate()
+        return true
+    }
+
+    fun clearImeComposition(): Boolean {
+        if (compositionText.isEmpty() && compositionCursor == 0) return false
+        compositionText = ""
+        compositionCursor = 0
+        invalidate()
+        return true
+    }
+
+    /** 提交输入法结果或已选候选：清空组合串后按光标插入；返回是否成功写入。 */
+    fun commitImeText(text: String): Boolean {
+        if (compositionText.isEmpty() && compositionCursor == 0) {
+            return insertText(text)
+        }
+        compositionText = ""
+        compositionCursor = 0
+        invalidate()
+        return insertText(text)
     }
 
     /** 读取激活对话框前按需刷新布局，避免页面刚设置状态后按键读到陈旧快照。 */
@@ -431,18 +559,88 @@ class UiRuntime(initialTheme: VrcTheme, initialScreen: UiScreen) {
         return findInteractive(id)?.node as? UiNode.TextField
     }
 
-    private fun acceptsFieldChar(node: UiNode.TextField, ch: Char): Boolean {
-        if (node.numericOnly) return ch in '0'..'9'
-        return when (node.keyboardType) {
-            KeyboardType.Numeric -> ch.isDigit() || ch == '.' || ch == '-'
-            else -> true
-        }
+    private fun clearTextFieldEditing() {
+        caretIndex = 0
+        compositionText = ""
+        compositionCursor = 0
     }
 
-    private fun appendFieldText(node: UiNode.TextField, text: String): Boolean {
-        val next = node.value + text
+    /** 根据点击位置在单行文本中取最近的字符边界作为光标；多行输入框暂按末尾处理。 */
+    private fun updateCaretFromPointer(hit: HitTarget, x: Float, node: UiNode.TextField) {
+        if (node.multiline) {
+            caretIndex = node.value.length
+            return
+        }
+        val style = theme.style
+        val padX = style.space16
+        val rightReserve = if (node.password && node.showPasswordToggle) 34f else 0f
+        val fieldX = hit.x + node.modifier.paddingStart
+        val fieldW = max(0f, hit.width - node.modifier.paddingStart - node.modifier.paddingEnd)
+        val innerW = max(0f, fieldW - padX * 2f - rightReserve)
+        val local = (x - fieldX - padX).coerceIn(0f, innerW)
+        val text = if (node.password) "•".repeat(node.value.length) else node.value.replace('\n', ' ')
+        val fontSize = style.fontSizeInput
+        val weight = style.weightRegular
+        var index = 0
+        var consumed = 0
+        var totalWidth = 0f
+        var best = 0
+        var bestDist = abs(local)
+        while (index < text.length) {
+            val step = if (isSurrogatePairAt(text, index + 1)) 2 else 1
+            val end = (index + step).coerceAtMost(text.length)
+            val piece = text.substring(index, end)
+            totalWidth += UiTextMetrics.lineWidth(piece, fontSize, weight)
+            consumed = end
+            val dist = abs(local - totalWidth)
+            if (dist < bestDist) {
+                bestDist = dist
+                best = consumed
+            }
+            index = end
+        }
+        caretIndex = best.coerceIn(0, node.value.length)
+    }
+
+    private fun codePointText(codePoint: Int): String? = when {
+        codePoint in 1..0xFFFF -> codePoint.toChar().toString()
+        codePoint in 0x10000..0x10FFFF -> {
+            val value = codePoint - 0x10000
+            val high = (0xD800 + (value shr 10)).toChar()
+            val low = (0xDC00 + (value and 0x3FF)).toChar()
+            high.toString() + low.toString()
+        }
+        else -> null
+    }
+
+    private fun acceptsText(node: UiNode.TextField, text: String): Boolean {
+        if (text.isEmpty()) return false
+        for (ch in text) {
+            if (ch == '\n') {
+                if (!node.multiline) return false
+                continue
+            }
+            if (ch == '\r' || ch == '\t') continue
+            if (node.numericOnly && ch !in '0'..'9') return false
+            if (node.keyboardType == KeyboardType.Numeric && !(ch.isDigit() || ch == '.' || ch == '-')) return false
+        }
+        return true
+    }
+
+    private fun isSurrogatePairAt(value: String, lowIndex: Int): Boolean {
+        if (lowIndex <= 0 || lowIndex >= value.length) return false
+        val low = value[lowIndex].code
+        val high = value[lowIndex - 1].code
+        return low in 0xDC00..0xDFFF && high in 0xD800..0xDBFF
+    }
+
+    private fun insertAtCaret(node: UiNode.TextField, text: String): Boolean {
+        val value = node.value
+        val caret = caretIndex.coerceIn(0, value.length)
+        val next = value.substring(0, caret) + text + value.substring(caret)
         if (node.maxLength > 0 && next.length > node.maxLength) return false
         node.onChange?.invoke(next)
+        caretIndex = caret + text.length
         invalidate()
         return true
     }

@@ -3,6 +3,7 @@ kotlin = "2.4.20"
 ksp = "2.3.12"
 composeMultiplatform = "1.11.1"
 composeMaterial3 = "1.11.0-alpha07"
+jna = "5.17.0"
 kotlinx-coroutines = "1.11.0"
 kotlinx-serialization = "1.11.0"
 kotlinx-browser = "0.5.0"
@@ -10,6 +11,7 @@ keel = "0.3.0-SNAPSHOT"
 
 [libraries]
 compose-material3 = { module = "org.jetbrains.compose.material3:material3", version.ref = "composeMaterial3" }
+jna = { module = "net.java.dev.jna:jna", version.ref = "jna" }
 kotlinx-coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "kotlinx-coroutines" }
 kotlinx-coroutines-test = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-test", version.ref = "kotlinx-coroutines" }
 ksp-symbol-processing-api = { module = "com.google.devtools.ksp:symbol-processing-api", version.ref = "ksp" }

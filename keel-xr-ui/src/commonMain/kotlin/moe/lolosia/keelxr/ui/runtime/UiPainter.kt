@@ -550,9 +550,13 @@ object UiPainter {
         val fontSize = style.fontSizeInput
         val lineHeight = fontSize * 1.45f
         val masked = node.password && !(node.showPassword || runtime.isPasswordRevealed(node.id))
-        val isPlaceholder = node.value.isEmpty()
+        val focusedEditing = focused && enabled && runtime.focusedId == node.id
+        val preedit = if (focusedEditing) runtime.compositionText else ""
+        val preeditCursor = runtime.compositionCursor.coerceIn(0, preedit.length)
+        val caret = runtime.caretIndex.coerceIn(0, node.value.length)
+        val isPlaceholder = node.value.isEmpty() && preedit.isEmpty()
         val shownValue = when {
-            isPlaceholder -> node.placeholder
+            node.value.isEmpty() -> node.placeholder
             masked -> "•".repeat(node.value.length)
             else -> node.value
         }
@@ -564,7 +568,9 @@ object UiPainter {
 
         out += DrawCommand.PushClip(fieldX + 1f, fieldY + 1f, max(0f, fieldW - 2f), max(0f, fieldH - 2f))
         if (node.multiline) {
-            val lines = if (isPlaceholder) listOf(node.placeholder) else UiTextMetrics.wrapLines(shownValue, fontSize, style.weightRegular, innerW)
+            val baseText = if (node.value.isEmpty()) "" else if (masked) "•".repeat(node.value.length) else node.value
+            val composed = if (preedit.isNotEmpty()) baseText + preedit else baseText
+            val lines = if (isPlaceholder) listOf(node.placeholder) else UiTextMetrics.wrapLines(composed, fontSize, style.weightRegular, innerW)
             val maxLines = max(1, floor((fieldH - padY * 2f + 0.5f) / lineHeight).toInt())
             // 超出可视行数时滚动到末尾，保证正在输入的光标行可见
             val firstLine = max(0, lines.size - maxLines)
@@ -589,6 +595,86 @@ object UiPainter {
                 val caretY = fieldY + padY + caretLine * lineHeight
                 out += DrawCommand.Line(caretX, caretY + 3f, caretX, caretY + lineHeight - 3f, colors.accent, 1.6f)
             }
+        } else if (focusedEditing) {
+            // 聚焦单行输入框：组合串按光标插入显示，并在过宽时横向滚动保持光标可见
+            val beforeRaw = node.value.substring(0, caret)
+            val afterRaw = node.value.substring(caret)
+            val before = if (masked) "•".repeat(beforeRaw.length) else beforeRaw.replace('\n', ' ')
+            val after = if (masked) "•".repeat(afterRaw.length) else afterRaw.replace('\n', ' ')
+            val preeditShown = if (masked) "•".repeat(preedit.length) else preedit
+            val preeditCursorShown = preeditCursor.coerceIn(0, preeditShown.length)
+            val wBefore = UiTextMetrics.lineWidth(before, fontSize, style.weightRegular)
+            val wPreedit = UiTextMetrics.lineWidth(preeditShown, fontSize, style.weightRegular)
+            val cursorPreeditW = UiTextMetrics.lineWidth(preeditShown.substring(0, preeditCursorShown), fontSize, style.weightRegular)
+            val caretLogical = wBefore + cursorPreeditW
+            val scroll = if (caretLogical > innerW - 2f) caretLogical - innerW + 2f else 0f
+            val originX = fieldX + padX - scroll
+            val textTop = fieldY + (fieldH - lineHeight) / 2f
+            if (isPlaceholder) {
+                out += DrawCommand.Text(
+                    x = originX,
+                    y = textTop,
+                    text = node.placeholder,
+                    fontSize = fontSize,
+                    color = textColor,
+                    maxWidth = 0f,
+                    maxHeight = 0f,
+                )
+            } else {
+                if (before.isNotEmpty()) {
+                    out += DrawCommand.Text(
+                        x = originX,
+                        y = textTop,
+                        text = before,
+                        fontSize = fontSize,
+                        color = textColor,
+                        maxWidth = 0f,
+                        maxHeight = 0f,
+                    )
+                }
+                if (preeditShown.isNotEmpty()) {
+                    val preeditX = originX + wBefore
+                    out += DrawCommand.RoundRect(
+                        x = preeditX - 1f,
+                        y = fieldY + 6f,
+                        width = max(2f, wPreedit + 2f),
+                        height = max(1f, fieldH - 12f),
+                        radius = 6f,
+                        fill = colors.accentSoft.withAlpha(0.65f),
+                    )
+                    out += DrawCommand.Text(
+                        x = preeditX,
+                        y = textTop,
+                        text = preeditShown,
+                        fontSize = fontSize,
+                        color = colors.textPrimary,
+                        maxWidth = 0f,
+                        maxHeight = 0f,
+                    )
+                    out += DrawCommand.RoundRect(
+                        x = preeditX,
+                        y = textTop + lineHeight - 2.5f,
+                        width = max(2f, wPreedit),
+                        height = 1.6f,
+                        radius = 0.8f,
+                        fill = colors.accent,
+                    )
+                }
+                if (after.isNotEmpty()) {
+                    out += DrawCommand.Text(
+                        x = originX + wBefore + wPreedit,
+                        y = textTop,
+                        text = after,
+                        fontSize = fontSize,
+                        color = textColor,
+                        maxWidth = 0f,
+                        maxHeight = 0f,
+                    )
+                }
+            }
+            val caretX = (fieldX + padX - scroll + caretLogical + 1f)
+                .coerceIn(fieldX + padX, fieldX + fieldW - padX - rightReserve - 1f)
+            out += DrawCommand.Line(caretX, fieldY + 11f, caretX, fieldY + fieldH - 11f, colors.accent, 1.6f)
         } else {
             if (shownValue.isNotEmpty()) {
                 val single = shownValue.replace('\n', ' ')
@@ -602,11 +688,6 @@ object UiPainter {
                     maxWidth = 0f,
                     maxHeight = 0f,
                 )
-            }
-            if (focused && enabled) {
-                val caretW = if (isPlaceholder) 0f else UiTextMetrics.lineWidth(shownValue.replace('\n', ' '), fontSize, style.weightRegular)
-                val caretX = (fieldX + padX + caretW + 1f).coerceAtMost(fieldX + fieldW - padX - rightReserve - 1f)
-                out += DrawCommand.Line(caretX, fieldY + 11f, caretX, fieldY + fieldH - 11f, colors.accent, 1.6f)
             }
         }
         out += DrawCommand.PopClip

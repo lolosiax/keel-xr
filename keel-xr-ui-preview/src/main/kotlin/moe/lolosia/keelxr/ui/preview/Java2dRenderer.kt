@@ -27,11 +27,34 @@ object Java2dRenderer {
     fun render(list: DisplayList, width: Int, height: Int): BufferedImage {
         val image = BufferedImage(max(1, width), max(1, height), BufferedImage.TYPE_INT_ARGB)
         val g = image.createGraphics()
+        prepareGraphics(g)
+        g.color = awt(list.backgroundColor)
+        g.fillRect(0, 0, width, height)
+        execute(g, list)
+        g.dispose()
+        return image
+    }
+
+    /** 把透明/半透明 DisplayList 叠绘到已有图像上（演示里的虚拟键盘/候选条 Overlay 层）。 */
+    fun composeInto(target: BufferedImage, list: DisplayList) {
+        val g = target.createGraphics()
+        prepareGraphics(g)
+        val background = awt(list.backgroundColor)
+        if (background.alpha > 0) {
+            g.color = background
+            g.fillRect(0, 0, max(1, list.width.toInt()), max(1, list.height.toInt()))
+        }
+        execute(g, list)
+        g.dispose()
+    }
+
+    private fun prepareGraphics(g: Graphics2D) {
         g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
         g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
         g.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY)
-        g.color = awt(list.backgroundColor)
-        g.fillRect(0, 0, width, height)
+    }
+
+    private fun execute(g: Graphics2D, list: DisplayList) {
         val clipStack = ArrayDeque<java.awt.Shape?>()
         var currentClip: java.awt.Shape? = null
         val imageCache = HashMap<String, BufferedImage>()
@@ -65,8 +88,6 @@ object Java2dRenderer {
                 is DrawCommand.Image -> drawImage(g, command, list.images, imageCache)
             }
         }
-        g.dispose()
-        return image
     }
 
     private fun drawImage(

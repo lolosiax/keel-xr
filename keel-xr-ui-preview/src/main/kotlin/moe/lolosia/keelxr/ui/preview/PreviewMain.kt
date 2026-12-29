@@ -13,6 +13,10 @@ import moe.lolosia.keelxr.api.WindowDeclaration
 import moe.lolosia.keelxr.api.WindowSize
 import moe.lolosia.keelxr.ui.gallery.ComponentGalleryScreen
 import moe.lolosia.keelxr.ui.gallery.WidgetGalleryScreen
+import moe.lolosia.keelxr.ui.ime.VirtualKeyboardCompositor
+import moe.lolosia.keelxr.ui.ime.VirtualKeyboardPage
+import moe.lolosia.keelxr.ui.ime.VirtualKeyboardState
+import moe.lolosia.keelxr.ui.preview.ime.ImeDemoScreen
 import moe.lolosia.keelxr.ui.runtime.UiLint
 import moe.lolosia.keelxr.ui.runtime.UiRuntime
 import moe.lolosia.keelxr.ui.runtime.UiScreen
@@ -119,7 +123,74 @@ fun main() {
     renderWindowPreview(outDir)
     renderWheelPreview(outDir)
     renderGizmoPreview(outDir)
+    renderImePreview(outDir, lint)
+    File(outDir, "lint.txt").writeText(lint.toString())
     println("Preview written to ${outDir.absolutePath}")
+}
+
+private fun renderImePreview(outDir: File, lint: StringBuilder) {
+    val candidates = listOf(
+        "你好", "拟好", "尼豪", "妮好", "你", "尼", "泥", "逆", "昵", "呢",
+        "嗯", "腻", "霓", "倪", "溺", "匿", "睨", "钯", "怩", "霓虹",
+        "妮", "猊", "铌", "鲵", "麑", "你好吗", "你好的", "拟定", "拟稿", "逆光",
+        "匿名", "泥泞", "霓裳", "呢喃", "逆流", "昵称", "溺爱", "腻烦", "倪端", "霓虹灯",
+    )
+
+    fun render(state: VirtualKeyboardState, theme: VrcColorScheme, name: String, previewText: String) {
+        val rt = UiRuntime(VrcTheme(theme), ImeDemoScreen())
+        rt.resize(1280f, 800f)
+        rt.state.setText("ime.text", previewText)
+        rt.state.setFlag("ime.nativeReady", true)
+        rt.state.setFlag("ime.nativeFocus", true)
+        rt.state.setFlag("ime.chinese", true)
+        rt.state.setText("ime.imeName", "搜狗拼音输入法")
+        rt.state.setFlag("ime.composing", true)
+        rt.state.setText("ime.preedit", "nihao")
+        rt.state.setNumber("ime.candidateCount", candidates.size.toFloat())
+        rt.state.setText("ime.message", "已接管系统 IME 焦点；实体键盘或屏幕键盘输入交给系统输入法。")
+        rt.invalidate()
+        val field = rt.findInteractive("ime.input") ?: error("IME 演示输入框缺失")
+        rt.onPointerDown(field.x + field.width - 12f, field.y + field.height / 2f)
+        rt.onPointerUp(field.x + field.width - 12f, field.y + field.height / 2f)
+        rt.setImeComposition("nihao", 5)
+        val base = rt.displayList()
+        val image = Java2dRenderer.render(base, 1280, 800)
+        val overlay = VirtualKeyboardCompositor.compose(
+            width = 1280f,
+            height = 800f,
+            theme = rt.theme,
+            state = state,
+            candidates = candidates,
+            preedit = "nihao",
+            chineseMode = true,
+            focused = true,
+            hoveredId = "vk.letter.r2.d",
+            pressedId = null,
+        )
+        Java2dRenderer.composeInto(image, overlay)
+        ImageIO.write(image, "png", File(outDir, name))
+        val issues = UiLint.check(rt.layoutRoot(), 1280f, 800f, rt.theme)
+        lint.appendLine("[ime:$name] ${theme.displayName} 1280x800: ${if (issues.isEmpty()) "OK" else issues.joinToString("; ")}")
+    }
+
+    render(
+        VirtualKeyboardState(selectedIndex = 0),
+        VrcColorSchemePresets.BlueWhite,
+        "ime-keyboard.png",
+        "你好，keel-xr",
+    )
+    render(
+        VirtualKeyboardState(candidateExpanded = true, candidatePage = 0, selectedIndex = 2),
+        VrcColorSchemePresets.BlueWhite,
+        "ime-keyboard-expanded.png",
+        "你好，keel-xr",
+    )
+    render(
+        VirtualKeyboardState(page = VirtualKeyboardPage.SYMBOLS, selectedIndex = 1),
+        VrcColorSchemePresets.VrcBlueBlack,
+        "ime-keyboard-dark.png",
+        "Hello 123",
+    )
 }
 
 private fun renderGizmoPreview(outDir: File) {
