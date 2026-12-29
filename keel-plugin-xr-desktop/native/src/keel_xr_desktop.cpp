@@ -1057,6 +1057,34 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 ui->PushKey(KEEL_XR_DESKTOP_EVENT_KEY_ESC, 0);
                 return 0;
             }
+            if (wParam == VK_DELETE) {
+                ui->PushKey(KEEL_XR_DESKTOP_EVENT_KEY_DELETE, 0);
+                return 0;
+            }
+            if (wParam == VK_LEFT) {
+                ui->PushKey(KEEL_XR_DESKTOP_EVENT_KEY_LEFT, 0);
+                return 0;
+            }
+            if (wParam == VK_RIGHT) {
+                ui->PushKey(KEEL_XR_DESKTOP_EVENT_KEY_RIGHT, 0);
+                return 0;
+            }
+            if (wParam == VK_UP) {
+                ui->PushKey(KEEL_XR_DESKTOP_EVENT_KEY_UP, 0);
+                return 0;
+            }
+            if (wParam == VK_DOWN) {
+                ui->PushKey(KEEL_XR_DESKTOP_EVENT_KEY_DOWN, 0);
+                return 0;
+            }
+            if (wParam == VK_HOME) {
+                ui->PushKey(KEEL_XR_DESKTOP_EVENT_KEY_HOME, 0);
+                return 0;
+            }
+            if (wParam == VK_END) {
+                ui->PushKey(KEEL_XR_DESKTOP_EVENT_KEY_END, 0);
+                return 0;
+            }
             break;
         }
         case WM_CHAR: {

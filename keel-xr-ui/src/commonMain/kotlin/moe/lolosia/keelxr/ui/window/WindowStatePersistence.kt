@@ -36,6 +36,7 @@ object WindowStatePersistence {
             curveRadius = entry.follow.curveRadius,
             lodOverride = entry.forceLodTierOverride?.name.orEmpty(),
             resolutionScale = entry.resolutionScale,
+            themeId = entry.declaration.themeId,
             closed = closed,
         )
 
@@ -88,6 +89,7 @@ object WindowStatePersistence {
         if (followChanged) manager.setFollowSettings(key, follow, nowMs, source, force)
         manager.setLodOverride(key, parseLodTier(state.lodOverride), nowMs, source)
         manager.setResolutionScale(key, state.resolutionScale, nowMs, source, force)
+        manager.setWindowThemeId(key, state.themeId)
         return true
     }
 

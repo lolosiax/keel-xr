@@ -115,10 +115,12 @@ class WindowSettingsTest {
         val card = f.main.layout().card
         assertTrue(layout.dialog.x >= card.x && layout.dialog.y >= card.y)
         assertTrue(layout.dialog.right <= card.right && layout.dialog.bottom <= card.bottom)
-        assertEquals(22, layout.items.size)
+        assertEquals(24, layout.items.size)
         assertTrue(layout.items.any { it.id == WindowSettingsId.DPI && it.value == "1.25" })
         assertTrue(layout.items.any { it.id == WindowSettingsId.LOD_TIER && it.value.startsWith("自动") })
-        assertTrue(layout.sections.map { it.label }.containsAll(listOf("显示", "跟随", "变换", "尺寸与密度", "分辨率分档")))
+        assertTrue(layout.items.any { it.id == WindowSettingsId.SYSTEM_THEME })
+        assertTrue(layout.items.any { it.id == WindowSettingsId.WINDOW_THEME && it.value == "自动" })
+        assertTrue(layout.sections.map { it.label }.containsAll(listOf("显示", "主题", "跟随", "变换", "尺寸与密度", "分辨率分档")))
 
         // 合成输出包含对话框标题、字段与关闭/重置按钮
         val composed = WindowCompositor.compose(f.manager, f.main, DisplayList(1f, 1f, UiColor.Transparent, emptyList()), 100L)

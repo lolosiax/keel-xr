@@ -1,7 +1,9 @@
 package moe.lolosia.keelxr.ui.runtime
 
 import kotlin.math.abs
+import kotlin.math.floor
 import kotlin.math.max
+import kotlin.math.min
 import moe.lolosia.keelxr.ui.graphics.DisplayList
 import moe.lolosia.keelxr.ui.graphics.UiColor
 import moe.lolosia.keelxr.ui.theme.VrcColorScheme
@@ -49,6 +51,9 @@ class UiRuntime(initialTheme: VrcTheme, initialScreen: UiScreen) {
     var compositionCursor: Int = 0
         private set
 
+    /** 多行输入框当前顶部可见视觉行（绘制器与光标命中共享）。 */
+    internal val multilineTopLines: MutableMap<String, Int> = mutableMapOf()
+
     /** 当前是否处于输入法组合态。 */
     val isComposing: Boolean get() = compositionText.isNotEmpty()
 
@@ -58,6 +63,14 @@ class UiRuntime(initialTheme: VrcTheme, initialScreen: UiScreen) {
 
     /** 当前指针悬停的 Scroll key，用于滚动条高亮。 */
     var hoveredScrollKey: String? = null
+
+    /** 当前展开的下拉选择框 / 日期选择框 id；覆盖层由运行时在重建时生成，页面无需持有。 */
+    var openDropdownId: String? = null
+        private set
+    var openDatePickerId: String? = null
+        private set
+    private var calendarYear: Int = 2026
+    private var calendarMonth: Int = 1
 
     var revision: Int = 0
         private set
@@ -132,6 +145,41 @@ class UiRuntime(initialTheme: VrcTheme, initialScreen: UiScreen) {
         invalidate()
     }
 
+    /** 打开下拉选择框（覆盖层由重建生成）；同时收起日期选择器并释放文本输入焦点。 */
+    private fun openDropdown(id: String) {
+        focusedId = null
+        clearTextFieldEditing()
+        openDatePickerId = null
+        openDropdownId = id
+        scrollOffsets["dropdown.$id"] = 0f
+        invalidate()
+    }
+
+    /** 打开日期选择框，月份视图从当前值解析，无效时回到固定起点。 */
+    private fun openDatePicker(node: UiNode.DatePicker) {
+        focusedId = null
+        clearTextFieldEditing()
+        openDropdownId = null
+        val parsed = CalendarMath.parse(node.value)
+        if (parsed != null) {
+            calendarYear = parsed.year
+            calendarMonth = parsed.month
+        } else {
+            calendarYear = 2026
+            calendarMonth = 1
+        }
+        openDatePickerId = node.id
+        invalidate()
+    }
+
+    /** 收起下拉/日期选择器覆盖层。 */
+    private fun closePickers() {
+        if (openDropdownId == null && openDatePickerId == null) return
+        openDropdownId = null
+        openDatePickerId = null
+        invalidate()
+    }
+
     fun layoutRoot(): LayoutBox {
         if (dirty || builtRoot == null) rebuild()
         return builtRoot as LayoutBox
@@ -148,6 +196,10 @@ class UiRuntime(initialTheme: VrcTheme, initialScreen: UiScreen) {
         fun walk(box: LayoutBox): Boolean {
             if (!box.containsPoint(x, y)) return false
             val node = box.node
+            // 后绘制的子节点在视觉上层，优先命中；命中后立即返回，避免被下层同层兄弟覆盖
+            for (child in box.children.asReversed()) {
+                if (walk(child)) return true
+            }
             val slot = box.slots.firstOrNull { it.contains(x - box.x, y - box.y) }
             if (slot != null) {
                 best = HitTarget(slot.id, node, box.x + slot.x, box.y + slot.y, slot.width, slot.height)
@@ -155,10 +207,17 @@ class UiRuntime(initialTheme: VrcTheme, initialScreen: UiScreen) {
             }
             val id = UiInteraction.interactiveId(node)
             if (id != null) {
-                best = HitTarget(id, node, box.x, box.y, box.width, box.height)
-            }
-            for (child in box.children.asReversed()) {
-                if (walk(child)) return true
+                best = HitTarget(
+                    id = id,
+                    node = node,
+                    x = box.x,
+                    y = box.y,
+                    width = box.width,
+                    height = box.height,
+                    fieldOffsetY = box.fieldOffsetY,
+                    fieldHeight = box.fieldHeight,
+                )
+                return true
             }
             return false
         }
@@ -249,17 +308,14 @@ class UiRuntime(initialTheme: VrcTheme, initialScreen: UiScreen) {
                     clearTextFieldEditing()
                 }
                 if (changed || compositionText.isEmpty()) {
-                    if (node.multiline) {
-                        caretIndex = node.value.length
-                    } else {
-                        updateCaretFromPointer(hit, x, node)
-                    }
+                    updateCaretFromPointer(hit, x, y, node)
                 }
                 invalidate()
                 return true
             }
             is UiNode.AlertDialog, is UiNode.Tabs, is UiNode.SegmentedControl,
-            is UiNode.NavigationRail, is UiNode.Rating, is UiNode.Snackbar -> {
+            is UiNode.NavigationRail, is UiNode.Rating, is UiNode.Snackbar,
+            is UiNode.Dropdown, is UiNode.DatePicker -> {
                 pressedId = hit.id
                 invalidate()
                 return true
@@ -336,6 +392,12 @@ class UiRuntime(initialTheme: VrcTheme, initialScreen: UiScreen) {
                         UiInteraction.dialogCancelSlotId(node) -> node.onCancel?.invoke()
                         UiInteraction.dialogScrimSlotId(node) -> if (node.dismissOnScrim) node.onCancel?.invoke()
                     }
+                }
+                is UiNode.Dropdown -> {
+                    if (openDropdownId == node.id) closePickers() else openDropdown(node.id)
+                }
+                is UiNode.DatePicker -> {
+                    if (openDatePickerId == node.id) closePickers() else openDatePicker(node)
                 }
                 else -> UiInteraction.clickHandler(node)?.invoke()
             }
@@ -477,10 +539,57 @@ class UiRuntime(initialTheme: VrcTheme, initialScreen: UiScreen) {
         return true
     }
 
-    fun onKeyHome(): Boolean = moveCaretTo(0)
+    /** 上下移动多行输入框光标：保持目标行内尽量接近原横坐标；单行输入框忽略。 */
+    fun moveCaretVertical(delta: Int): Boolean {
+        if (hasActiveDialog()) return false
+        val node = focusedTextField() ?: return false
+        if (!node.enabled || !node.multiline || compositionText.isNotEmpty()) return false
+        val hit = findInteractive(node.id) ?: return false
+        val geo = textFieldGeometry(hit, node)
+        val slices = UiTextMetrics.layoutSlices(node.value, geo.fontSize, geo.weight, geo.innerW)
+        val caret = caretIndex.coerceIn(0, node.value.length)
+        val currentLine = UiTextMetrics.sliceIndexOfCaret(slices, caret)
+        val targetLine = (currentLine + delta).coerceIn(0, slices.lastIndex)
+        if (targetLine == currentLine) return false
+        val currentSlice = slices[currentLine]
+        val prefix = node.value.substring(
+            currentSlice.start,
+            caret.coerceIn(currentSlice.start, currentSlice.end),
+        )
+        val desiredX = UiTextMetrics.lineWidth(prefix, geo.fontSize, geo.weight)
+        val target = slices[targetLine]
+        val targetText = node.value.substring(target.start, target.end)
+        val next = (target.start + caretOffsetInText(targetText, desiredX, geo.fontSize, geo.weight))
+            .coerceIn(0, node.value.length)
+        if (next == caretIndex) return false
+        caretIndex = next
+        invalidate()
+        return true
+    }
+
+    fun onKeyHome(): Boolean {
+        val node = focusedTextField()
+        if (node != null && node.multiline) {
+            if (hasActiveDialog() || !node.enabled || compositionText.isNotEmpty()) return false
+            val hit = findInteractive(node.id) ?: return moveCaretTo(0)
+            val geo = textFieldGeometry(hit, node)
+            val slices = UiTextMetrics.layoutSlices(node.value, geo.fontSize, geo.weight, geo.innerW)
+            val line = slices[UiTextMetrics.sliceIndexOfCaret(slices, caretIndex)]
+            return moveCaretTo(line.start)
+        }
+        return moveCaretTo(0)
+    }
 
     fun onKeyEnd(): Boolean {
         val node = focusedTextField() ?: return false
+        if (node.multiline) {
+            if (hasActiveDialog() || !node.enabled || compositionText.isNotEmpty()) return false
+            val hit = findInteractive(node.id) ?: return moveCaretTo(node.value.length)
+            val geo = textFieldGeometry(hit, node)
+            val slices = UiTextMetrics.layoutSlices(node.value, geo.fontSize, geo.weight, geo.innerW)
+            val line = slices[UiTextMetrics.sliceIndexOfCaret(slices, caretIndex)]
+            return moveCaretTo(line.end)
+        }
         return moveCaretTo(node.value.length)
     }
 
@@ -514,7 +623,7 @@ class UiRuntime(initialTheme: VrcTheme, initialScreen: UiScreen) {
         return true
     }
 
-    /** Esc：优先取消 AlertDialog，其次取消输入法组合态，最后清除焦点。 */
+    /** Esc：优先取消 AlertDialog，其次收起下拉/日期选择器，再取消输入法组合态，最后清除焦点。 */
     fun onKeyEscape(): Boolean {
         if (dirty) layoutRoot()
         val dialog = activeDialogs.lastOrNull()
@@ -526,6 +635,10 @@ class UiRuntime(initialTheme: VrcTheme, initialScreen: UiScreen) {
                 return true
             }
             return false
+        }
+        if (openDropdownId != null || openDatePickerId != null) {
+            closePickers()
+            return true
         }
         if (compositionText.isNotEmpty()) {
             compositionText = ""
@@ -604,43 +717,90 @@ class UiRuntime(initialTheme: VrcTheme, initialScreen: UiScreen) {
         caretIndex = 0
         compositionText = ""
         compositionCursor = 0
+        multilineTopLines.clear()
     }
 
-    /** 根据点击位置在单行文本中取最近的字符边界作为光标；多行输入框暂按末尾处理。 */
-    private fun updateCaretFromPointer(hit: HitTarget, x: Float, node: UiNode.TextField) {
-        if (node.multiline) {
-            caretIndex = node.value.length
-            return
-        }
+    /** 文本输入框内区几何（与绘制器 UiPainter.paintTextField 的字段内边距一致）。 */
+    private data class TextFieldGeometry(
+        val fieldX: Float,
+        val innerW: Float,
+        val fieldY: Float,
+        val fieldH: Float,
+        val padX: Float,
+        val padY: Float,
+        val lineHeight: Float,
+        val fontSize: Float,
+        val weight: Int,
+        val maxLines: Int,
+    )
+
+    private fun textFieldGeometry(hit: HitTarget, node: UiNode.TextField): TextFieldGeometry {
         val style = theme.style
         val padX = style.space16
+        val padY = 8f
         val rightReserve = if (node.password && node.showPasswordToggle) 34f else 0f
         val fieldX = hit.x + node.modifier.paddingStart
         val fieldW = max(0f, hit.width - node.modifier.paddingStart - node.modifier.paddingEnd)
         val innerW = max(0f, fieldW - padX * 2f - rightReserve)
-        val local = (x - fieldX - padX).coerceIn(0f, innerW)
-        val text = if (node.password) "•".repeat(node.value.length) else node.value.replace('\n', ' ')
+        val fieldY = hit.y + hit.fieldOffsetY
+        val fieldH = if (hit.fieldHeight > 0f) hit.fieldHeight else style.fieldHeight
         val fontSize = style.fontSizeInput
-        val weight = style.weightRegular
+        val lineHeight = fontSize * 1.45f
+        val maxLines = max(1, floor((fieldH - padY * 2f + 0.5f) / lineHeight).toInt())
+        return TextFieldGeometry(
+            fieldX = fieldX,
+            innerW = innerW,
+            fieldY = fieldY,
+            fieldH = fieldH,
+            padX = padX,
+            padY = padY,
+            lineHeight = lineHeight,
+            fontSize = fontSize,
+            weight = style.weightRegular,
+            maxLines = maxLines,
+        )
+    }
+
+    /** 在一段文本中根据目标横坐标找最近字符边界，返回相对片段起始的下标。 */
+    private fun caretOffsetInText(text: String, localX: Float, fontSize: Float, weight: Int): Int {
         var index = 0
-        var consumed = 0
-        var totalWidth = 0f
+        var total = 0f
         var best = 0
-        var bestDist = abs(local)
+        var bestDist = abs(localX)
         while (index < text.length) {
             val step = if (isSurrogatePairAt(text, index + 1)) 2 else 1
             val end = (index + step).coerceAtMost(text.length)
-            val piece = text.substring(index, end)
-            totalWidth += UiTextMetrics.lineWidth(piece, fontSize, weight)
-            consumed = end
-            val dist = abs(local - totalWidth)
+            total += UiTextMetrics.lineWidth(text.substring(index, end), fontSize, weight)
+            val dist = abs(localX - total)
             if (dist < bestDist) {
                 bestDist = dist
-                best = consumed
+                best = end
             }
             index = end
         }
-        caretIndex = best.coerceIn(0, node.value.length)
+        return best
+    }
+
+    /** 根据点击位置在文本中取最近的字符边界作为光标；多行按视觉行与顶部滚动行换算。 */
+    private fun updateCaretFromPointer(hit: HitTarget, x: Float, y: Float, node: UiNode.TextField) {
+        val geo = textFieldGeometry(hit, node)
+        if (node.multiline) {
+            val slices = UiTextMetrics.layoutSlices(node.value, geo.fontSize, geo.weight, geo.innerW)
+            val maxTop = max(0, slices.size - geo.maxLines)
+            val top = (multilineTopLines[node.id] ?: maxTop).coerceIn(0, maxTop)
+            val localX = (x - geo.fieldX - geo.padX).coerceIn(0f, geo.innerW)
+            val innerHeight = max(1f, geo.fieldH - geo.padY * 2f)
+            val localY = (y - geo.fieldY - geo.padY).coerceIn(0f, innerHeight - 0.01f)
+            val lineIndex = (top + floor(localY / geo.lineHeight).toInt()).coerceIn(0, slices.lastIndex)
+            val slice = slices[lineIndex]
+            val lineText = node.value.substring(slice.start, slice.end)
+            caretIndex = (slice.start + caretOffsetInText(lineText, localX, geo.fontSize, geo.weight))
+                .coerceIn(0, node.value.length)
+            return
+        }
+        val local = (x - geo.fieldX - geo.padX).coerceIn(0f, geo.innerW)
+        val text = if (node.password) "•".repeat(node.value.length) else node.value.replace('\n', ' ')
+        caretIndex = caretOffsetInText(text, local, geo.fontSize, geo.weight).coerceIn(0, node.value.length)
     }
 
     private fun codePointText(codePoint: Int): String? = when {
@@ -750,7 +910,16 @@ class UiRuntime(initialTheme: VrcTheme, initialScreen: UiScreen) {
             if (found != null) return
             val node = box.node
             if (UiInteraction.interactiveId(node) == id) {
-                found = HitTarget(id, node, box.x, box.y, box.width, box.height)
+                found = HitTarget(
+                    id = id,
+                    node = node,
+                    x = box.x,
+                    y = box.y,
+                    width = box.width,
+                    height = box.height,
+                    fieldOffsetY = box.fieldOffsetY,
+                    fieldHeight = box.fieldHeight,
+                )
                 return
             }
             val slot = box.slots.firstOrNull { it.id == id }
@@ -775,12 +944,26 @@ class UiRuntime(initialTheme: VrcTheme, initialScreen: UiScreen) {
             stripped.size == 1 -> stripped[0]
             else -> UiNode.Column(Modifier(), stripped, 0f)
         }
-        val rootNode: UiNode = if (dialogs.isEmpty()) {
+        val openDropdown = openDropdownId?.let { id ->
+            stripped.firstNotNullOfOrNull { findDropdownNode(it, id) }
+        }?.takeIf { it.enabled && it.options.isNotEmpty() }
+        if (openDropdownId != null && openDropdown == null) openDropdownId = null
+        val openDatePicker = openDatePickerId?.let { id ->
+            stripped.firstNotNullOfOrNull { findDatePickerNode(it, id) }
+        }?.takeIf { it.enabled }
+        if (openDatePickerId != null && openDatePicker == null) openDatePickerId = null
+        val pickerOverlay: UiNode? = when {
+            dialogs.isNotEmpty() -> null
+            openDropdown != null -> buildDropdownOverlay(openDropdown)
+            openDatePicker != null -> buildDatePickerOverlay(openDatePicker)
+            else -> null
+        }
+        val rootNode: UiNode = if (dialogs.isEmpty() && pickerOverlay == null) {
             contentRoot
         } else {
             UiNode.Box(
                 modifier = Modifier().width(max(1f, viewportWidth)).height(max(1f, viewportHeight)),
-                children = listOf(contentRoot) + dialogs,
+                children = listOf(contentRoot) + dialogs + listOfNotNull(pickerOverlay),
                 key = "__overlay_root__",
             )
         }
@@ -789,6 +972,238 @@ class UiRuntime(initialTheme: VrcTheme, initialScreen: UiScreen) {
         builtList = UiPainter.paint(layout, theme, this)
         dirty = false
         revision += 1
+    }
+
+    private fun findDropdownNode(node: UiNode, id: String): UiNode.Dropdown? {
+        if (node is UiNode.Dropdown && node.id == id) return node
+        for (child in containerChildren(node)) findDropdownNode(child, id)?.let { return it }
+        return null
+    }
+
+    private fun findDatePickerNode(node: UiNode, id: String): UiNode.DatePicker? {
+        if (node is UiNode.DatePicker && node.id == id) return node
+        for (child in containerChildren(node)) findDatePickerNode(child, id)?.let { return it }
+        return null
+    }
+
+    private fun containerChildren(node: UiNode): List<UiNode> = when (node) {
+        is UiNode.Column -> node.children
+        is UiNode.Card -> node.children
+        is UiNode.Row -> node.children
+        is UiNode.Box -> node.children
+        is UiNode.FlowRow -> node.children
+        is UiNode.Scroll -> node.children
+        else -> emptyList()
+    }
+
+    /** 下拉选择覆盖层：全屏遮罩 + 居中面板 + 可滚动选项列表，全部由既有节点组合，复用命中/滚动逻辑。 */
+    private fun buildDropdownOverlay(node: UiNode.Dropdown): UiNode {
+        val style = theme.style
+        val colors = theme.colors
+        val vw = max(1f, viewportWidth)
+        val vh = max(1f, viewportHeight)
+        val panelW = min(420f, max(240f, vw - 48f))
+        val rowH = 46f
+        val headerH = 30f
+        val chromeH = style.space16 * 2f + headerH + 10f
+        val maxPanelH = max(160f, vh * 0.72f)
+        val listH = if (node.options.isEmpty()) 44f else min(node.options.size * rowH, max(96f, maxPanelH - chromeH))
+        val panelH = chromeH + listH
+        val scope = UiScope()
+        scope.box(
+            modifier = Modifier().width(vw).height(vh),
+            contentAlignment = ContentAlignment.Center,
+            key = "__picker_root__",
+        ) {
+            box(
+                modifier = Modifier().width(vw).height(vh)
+                    .background(UiColor.opaque(0x0A0D14).withAlpha(0.32f))
+                    .clickable("__picker_scrim__", onClick = { closePickers() })
+                    .align(ContentAlignment.TopStart),
+            ) {}
+            column(
+                modifier = Modifier().width(panelW).height(panelH)
+                    .background(colors.surface.withAlpha(if (colors.isDark) 0.97f else 0.99f), style.radiusCard)
+                    .border(colors.outline, 1f, style.radiusCard)
+                    .padding(style.space16),
+                spacing = 10f,
+            ) {
+                text(
+                    text = node.label.ifEmpty { node.placeholder.ifEmpty { "请选择" } },
+                    modifier = Modifier().fillMaxWidth(),
+                    fontSize = style.fontSizeTitle,
+                    weight = style.weightSemiBold,
+                    color = colors.textPrimary,
+                    singleLine = true,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (node.options.isEmpty()) {
+                    text(
+                        text = "暂无可选项",
+                        modifier = Modifier().padding(8f),
+                        fontSize = style.fontSizeBody,
+                        color = colors.textSecondary,
+                    )
+                } else {
+                    scroll(modifier = Modifier().fillMaxWidth().height(listH), key = "dropdown.${node.id}") {
+                        column(modifier = Modifier().fillMaxWidth(), spacing = 0f) {
+                            node.options.forEach { option ->
+                                val selected = option.id == node.selected
+                                row(
+                                    modifier = Modifier().fillMaxWidth().height(rowH).padding(12f, 0f)
+                                        .clickable(
+                                            id = "dropdown.option.${node.id}.${option.id}",
+                                            onClick = {
+                                                closePickers()
+                                                node.onSelect?.invoke(option.id)
+                                            },
+                                        ),
+                                    verticalCenter = true,
+                                    spacing = 10f,
+                                ) {
+                                    if (option.glyph.isNotEmpty()) {
+                                        icon(
+                                            name = option.glyph,
+                                            color = if (selected) colors.accent else colors.textSecondary,
+                                            size = 18f,
+                                        )
+                                    }
+                                    text(
+                                        text = option.label,
+                                        modifier = Modifier().weight(1f),
+                                        color = if (selected) colors.accent else colors.textPrimary,
+                                        weight = if (selected) style.weightSemiBold else style.weightRegular,
+                                        singleLine = true,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (selected) icon(name = "check", color = colors.accent, size = 16f)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return scope.children.single()
+    }
+
+    /** 日期选择覆盖层：月份切换 + 周标题 + 6 行日期格；选中回写 `YYYY-MM-DD`。 */
+    private fun buildDatePickerOverlay(node: UiNode.DatePicker): UiNode {
+        val style = theme.style
+        val colors = theme.colors
+        val vw = max(1f, viewportWidth)
+        val vh = max(1f, viewportHeight)
+        val panelW = min(340f, max(280f, vw - 48f))
+        val cellH = 34f
+        val first = CalendarMath.weekdayOfFirst(calendarYear, calendarMonth)
+        val days = CalendarMath.daysInMonth(calendarYear, calendarMonth)
+        val weeks = ((first + days + 6) / 7).coerceAtLeast(1)
+        val gridH = cellH * weeks
+        val panelH = style.space16 * 2f + 36f + 8f + 22f + 6f + gridH
+        val scope = UiScope()
+        scope.box(
+            modifier = Modifier().width(vw).height(vh),
+            contentAlignment = ContentAlignment.Center,
+            key = "__picker_root__",
+        ) {
+            box(
+                modifier = Modifier().width(vw).height(vh)
+                    .background(UiColor.opaque(0x0A0D14).withAlpha(0.32f))
+                    .clickable("__picker_scrim__", onClick = { closePickers() })
+                    .align(ContentAlignment.TopStart),
+            ) {}
+            column(
+                modifier = Modifier().width(panelW).height(panelH)
+                    .background(colors.surface.withAlpha(if (colors.isDark) 0.97f else 0.99f), style.radiusCard)
+                    .border(colors.outline, 1f, style.radiusCard)
+                    .padding(style.space16),
+                spacing = 10f,
+            ) {
+                row(modifier = Modifier().fillMaxWidth(), verticalCenter = true, spacing = 4f) {
+                    iconButton(
+                        id = "datepick.${node.id}.prev",
+                        glyph = "chevronLeft",
+                        onClick = {
+                            val shifted = CalendarMath.shift(calendarYear, calendarMonth, -1)
+                            calendarYear = shifted.year
+                            calendarMonth = shifted.month
+                            invalidate()
+                        },
+                    )
+                    text(
+                        text = "${calendarYear}年${calendarMonth}月",
+                        modifier = Modifier().weight(1f),
+                        fontSize = style.fontSizeTitle,
+                        weight = style.weightSemiBold,
+                        color = colors.textPrimary,
+                        textAlign = TextAlign.Center,
+                    )
+                    iconButton(
+                        id = "datepick.${node.id}.next",
+                        glyph = "chevronRight",
+                        onClick = {
+                            val shifted = CalendarMath.shift(calendarYear, calendarMonth, 1)
+                            calendarYear = shifted.year
+                            calendarMonth = shifted.month
+                            invalidate()
+                        },
+                    )
+                }
+                row(modifier = Modifier().fillMaxWidth()) {
+                    for (label in listOf("一", "二", "三", "四", "五", "六", "日")) {
+                        text(
+                            text = label,
+                            modifier = Modifier().weight(1f),
+                            fontSize = style.fontSizeCaption,
+                            color = colors.textSecondary,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+                var day = 1
+                for (week in 0 until weeks) {
+                    row(modifier = Modifier().fillMaxWidth()) {
+                        for (weekday in 0 until 7) {
+                            val index = week * 7 + weekday
+                            if (index < first || day > days) {
+                                box(modifier = Modifier().weight(1f).height(cellH)) {}
+                            } else {
+                                val currentDay = day
+                                val dateText = CalendarMath.format(calendarYear, calendarMonth, currentDay)
+                                val selected = dateText == node.value
+                                box(
+                                    modifier = Modifier().weight(1f).height(cellH).padding(2f)
+                                        .background(if (selected) colors.accentSoft else UiColor.Transparent, 8f)
+                                        .border(
+                                            color = if (selected) colors.accent.withAlpha(0.6f) else UiColor.Transparent,
+                                            width = 1f,
+                                            radius = 8f,
+                                        )
+                                        .clickable(
+                                            id = "datepick.day.${node.id}.$dateText",
+                                            onClick = {
+                                                closePickers()
+                                                node.onChange?.invoke(dateText)
+                                            },
+                                        ),
+                                    contentAlignment = ContentAlignment.Center,
+                                ) {
+                                    text(
+                                        text = currentDay.toString(),
+                                        fontSize = 13f,
+                                        color = if (selected) colors.accent else colors.textPrimary,
+                                        weight = if (selected) style.weightSemiBold else style.weightRegular,
+                                        textAlign = TextAlign.Center,
+                                    )
+                                }
+                                day += 1
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return scope.children.single()
     }
 
     /** 把任意层级中的 AlertDialog 提升为根覆盖层并返回去除后的节点；返回 null 表示该节点被移出布局流。 */

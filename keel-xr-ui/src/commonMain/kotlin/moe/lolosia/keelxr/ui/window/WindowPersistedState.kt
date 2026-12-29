@@ -23,5 +23,7 @@ data class WindowPersistedState(
     val curveRadius: Float? = null,
     val lodOverride: String = "",
     val resolutionScale: Float = 1.0f,
+    /** 窗口主题配色 id；空串表示跟随系统主题。 */
+    val themeId: String = "",
     val closed: Boolean = false,
 )

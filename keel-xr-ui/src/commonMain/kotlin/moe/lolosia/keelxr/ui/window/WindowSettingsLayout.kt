@@ -3,6 +3,7 @@ package moe.lolosia.keelxr.ui.window
 import kotlin.math.roundToInt
 import moe.lolosia.keelxr.api.LodTier
 import moe.lolosia.keelxr.api.WindowPlacementMode
+import moe.lolosia.keelxr.ui.theme.VrcColorSchemePresets
 
 /**
  * 设置对话框布局（设计文档 §6.7）：380×约 440dp 居中卡片，两列网格。
@@ -50,7 +51,7 @@ data class WindowSettingsLayout(
         fun compute(entry: WindowEntry, manager: WindowManager): WindowSettingsLayout {
             val card = entry.layout().card
             val dialogW = 380f.coerceAtMost((card.width - 24f).coerceAtLeast(320f))
-            val rowCounts = listOf(2, 3, 3, 2, 2)
+            val rowCounts = listOf(2, 1, 3, 3, 2, 2)
             var total = TITLE_HEIGHT + 4f
             for (rows in rowCounts) {
                 total += HEADER_HEIGHT + rows * ROW_HEIGHT + (rows - 1) * ROW_GAP + SECTION_GAP
@@ -170,6 +171,31 @@ data class WindowSettingsLayout(
                 fixed(entry.opacity, 2),
                 leftEnabled = true,
             )
+
+            // 主题
+            header("主题")
+            run {
+                val windowThemeId = entry.declaration.themeId
+                items += WindowSettingsItem(
+                    id = WindowSettingsId.SYSTEM_THEME,
+                    style = WindowSettingsStyle.CYCLE,
+                    label = "系统主题",
+                    value = manager.systemThemeLabel(),
+                    rect = WindowRect(leftX, y, cellW, ROW_HEIGHT),
+                    enabled = true,
+                )
+                items += WindowSettingsItem(
+                    id = WindowSettingsId.WINDOW_THEME,
+                    style = WindowSettingsStyle.CYCLE,
+                    label = "本窗口主题",
+                    value = if (windowThemeId.isBlank()) "自动" else {
+                        VrcColorSchemePresets.byId(windowThemeId)?.displayName ?: windowThemeId
+                    },
+                    rect = WindowRect(rightX, y, cellW, ROW_HEIGHT),
+                    enabled = true,
+                )
+                y += ROW_HEIGHT + ROW_GAP
+            }
 
             // 跟随
             header("跟随")

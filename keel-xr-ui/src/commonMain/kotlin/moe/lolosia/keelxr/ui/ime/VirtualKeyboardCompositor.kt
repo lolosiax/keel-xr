@@ -26,13 +26,14 @@ object VirtualKeyboardCompositor {
         hasText: Boolean = false,
         hoveredId: String? = null,
         pressedId: String? = null,
+        maxPanelWidth: Float = -1f,
     ): DisplayList {
         val safeWidth = max(1f, width)
         val safeHeight = max(1f, height)
         if (!visible) {
             return DisplayList(safeWidth, safeHeight, UiColor.Transparent, emptyList())
         }
-        val layout = VirtualKeyboardGeometry.layout(safeWidth, safeHeight, state, candidates)
+        val layout = VirtualKeyboardGeometry.layout(safeWidth, safeHeight, state, candidates, maxPanelWidth)
         val out = mutableListOf<DrawCommand>()
         drawPanel(out, layout, theme, state.variant)
         drawStrip(out, layout, theme, state, candidates, preedit, focused, hasText, hoveredId, pressedId)
@@ -365,6 +366,7 @@ object VirtualKeyboardCompositor {
             val androidVariant = variant == VirtualKeyboardVariant.ANDROID
             val accentKey = key.action == VirtualKeyboardAction.SWITCH_LANGUAGE ||
                 key.action == VirtualKeyboardAction.SWITCH_INPUT_METHOD ||
+                (key.action == VirtualKeyboardAction.TOGGLE_WINDOW_CHROME && state.windowChromeVisible) ||
                 symbolActive || lockActive || capsActive
 
             val baseFill = when (key.action) {
@@ -374,6 +376,8 @@ object VirtualKeyboardCompositor {
                 VirtualKeyboardAction.CAPS_LOCK -> if (state.capsLocked) colors.accentSoft else colors.surfaceAlt
                 VirtualKeyboardAction.SWITCH_LANGUAGE, VirtualKeyboardAction.SWITCH_INPUT_METHOD ->
                     if (androidVariant) colors.surfaceAlt else colors.accentSoft.withAlpha(0.55f)
+                VirtualKeyboardAction.TOGGLE_WINDOW_CHROME ->
+                    if (state.windowChromeVisible) colors.accentSoft else colors.surfaceAlt
                 VirtualKeyboardAction.SYMBOLS, VirtualKeyboardAction.NUMBER_PAGE, VirtualKeyboardAction.TOGGLE_SYMBOL_LOCK ->
                     if (symbolActive || lockActive) colors.accentSoft else colors.surfaceAlt
                 else -> colors.surfaceAlt

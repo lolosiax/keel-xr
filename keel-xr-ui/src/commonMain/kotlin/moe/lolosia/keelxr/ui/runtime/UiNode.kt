@@ -294,4 +294,53 @@ sealed interface UiNode {
     ) : UiNode {
         override val key: String get() = id
     }
+
+    /**
+     * 下拉选择框：关闭时按输入框样式显示 [value]；点击后由运行时在覆盖层展示可滚动的选项列表。
+     * [selected] 仅用于高亮当前项，点击选项回调 [onSelect] 传入选项 id。
+     */
+    data class Dropdown(
+        val id: String,
+        val value: String,
+        override val modifier: Modifier = Modifier(),
+        val label: String = "",
+        val placeholder: String = "",
+        val options: List<ChoiceItem> = emptyList(),
+        val selected: String = "",
+        val enabled: Boolean = true,
+        val errorText: String = "",
+        val onSelect: ((String) -> Unit)? = null,
+    ) : UiNode {
+        override val key: String get() = id
+    }
+
+    /** 只读数据表格：列按权重分配宽度，单元格文本按列宽截断；用于用量明细等只读表。 */
+    data class Table(
+        val id: String,
+        val columns: List<Column>,
+        val rows: List<List<String>>,
+        override val modifier: Modifier = Modifier(),
+        val emptyText: String = "",
+    ) : UiNode {
+        override val key: String get() = id
+
+        data class Column(
+            val label: String,
+            val weight: Float = 1f,
+            val align: TextAlign = TextAlign.Left,
+        )
+    }
+
+    /** 日期选择框：值为 `YYYY-MM-DD` 或空串；点击后在覆盖层显示月历并回调 [onChange]。 */
+    data class DatePicker(
+        val id: String,
+        val value: String,
+        override val modifier: Modifier = Modifier(),
+        val label: String = "",
+        val placeholder: String = "YYYY-MM-DD",
+        val enabled: Boolean = true,
+        val onChange: ((String) -> Unit)? = null,
+    ) : UiNode {
+        override val key: String get() = id
+    }
 }

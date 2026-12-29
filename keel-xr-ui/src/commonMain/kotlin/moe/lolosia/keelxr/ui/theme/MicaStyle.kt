@@ -49,6 +49,8 @@ object MicaStyle {
     val dialogWidth: Float = 420f
     val fieldLabelGap: Float = 4f
     val dialogButtonHeight: Float = 40f
+    val tableHeaderHeight: Float = 40f
+    val tableRowHeight: Float = 38f
 
     val minRayTarget: Float = 32f
     val minPokeTarget: Float = 32f

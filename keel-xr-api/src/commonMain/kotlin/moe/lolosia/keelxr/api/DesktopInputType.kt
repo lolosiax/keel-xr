@@ -17,4 +17,11 @@ enum class DesktopInputType {
     RESIZE,
     FOCUS,
     BLUR,
+    KEY_DELETE,
+    KEY_LEFT,
+    KEY_RIGHT,
+    KEY_UP,
+    KEY_DOWN,
+    KEY_HOME,
+    KEY_END,
 }

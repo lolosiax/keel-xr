@@ -55,6 +55,7 @@ import moe.lolosia.keelxr.api.WheelHostMode
 import moe.lolosia.keelxr.api.WheelSector
 import moe.lolosia.keelxr.api.WheelSlot
 import moe.lolosia.keelxr.api.WindowAspect
+import moe.lolosia.keelxr.api.WindowCapabilities
 import moe.lolosia.keelxr.api.WindowDeclaration
 import moe.lolosia.keelxr.api.WindowEventSource
 import moe.lolosia.keelxr.api.WindowFramePayload
@@ -70,12 +71,15 @@ import moe.lolosia.keelxr.ui.gizmo.GizmoController
 import moe.lolosia.keelxr.ui.gizmo.GizmoMetrics
 import moe.lolosia.keelxr.ui.gallery.WidgetGalleryScreen
 import moe.lolosia.keelxr.ui.ime.XrKeyboardPopup
+import moe.lolosia.keelxr.ui.ime.KeyboardInputTarget
+import moe.lolosia.keelxr.ui.ime.VirtualKeyboardLanguage
 import moe.lolosia.keelxr.ui.graphics.DisplayList
 import moe.lolosia.keelxr.ui.graphics.DisplayListCodec
 import moe.lolosia.keelxr.ui.graphics.UiColor
 import moe.lolosia.keelxr.ui.runtime.UiRuntime
 import moe.lolosia.keelxr.ui.theme.VrcColorSchemePresets
 import moe.lolosia.keelxr.ui.theme.VrcTheme
+import moe.lolosia.keelxr.ui.window.WindowChromeMetrics
 import moe.lolosia.keelxr.ui.window.WindowCompositor
 import moe.lolosia.keelxr.ui.window.WindowEffect
 import moe.lolosia.keelxr.ui.window.WindowEntry
@@ -156,6 +160,7 @@ class KeelXrUiPlugin : Plugin {
         class SetWindowOpacity(val key: String, val opacity: Float, val reply: CompletableDeferred<String>) : HostCommand()
         class SetWindowLodOverride(val key: String, val tier: String, val reply: CompletableDeferred<String>) : HostCommand()
         class SubmitFrame(val source: String, val payload: WindowFramePayload) : HostCommand()
+        class SetWindowTextInput(val key: String, val focused: Boolean, val source: String) : HostCommand()
     }
 
     private var context: PluginContext? = null
@@ -171,11 +176,22 @@ class KeelXrUiPlugin : Plugin {
     private val lastExternalOwners: MutableMap<String, String> = mutableMapOf()
     private val commands: Channel<HostCommand> = Channel(Channel.UNLIMITED)
     private var configuredRuntime: String = ""
+    /** 当前在外部窗口中持有文本输入焦点的窗口 key（由拥有者经 window-text-input 通道上报）。 */
+    private var externalKeyboardKey: String? = null
+    /** 事件循环持有的键盘弹窗与文本目标（供受管窗口指针转发函数读取）。 */
+    private var keyboardPopupRef: XrKeyboardPopup? = null
+    private var keyboardTargetKeyRef: String? = null
+    /** Windows 系统输入法隐藏宿主（IMM32/TSF）与桥接适配器。 */
+    private var imeHost: ImeHostApi? = null
+    private var imeBridge: ImeBridgeAdapter? = null
 
     private companion object {
         private const val MAIN_KEY = "keel-xr.ui.gallery"
         private const val NOTES_KEY = "keel-xr.ui.notes"
         private const val KEYBOARD_OVERLAY_KEY = "keel-xr.ui.keyboard"
+        /** 键盘弹窗默认位置（正前较近处，便于阅读）；用户移动/缩放后的位姿与大小/DPI 会持久化恢复。 */
+        private const val KEYBOARD_FIXED_RADIUS = 0.75f
+        private const val KEYBOARD_FIXED_HEIGHT = 0.85f
         private const val PLUGIN_ID = XrHostProtocol.HOST_PLUGIN_ID
         private const val SETTINGS_SECTION = "xrUi"
         private val HOST_WINDOW_KEYS = setOf(MAIN_KEY, NOTES_KEY)
@@ -193,6 +209,15 @@ class KeelXrUiPlugin : Plugin {
                 return ByteArray(0)
             }
             Log.warn("窗口内容帧解码失败（source=${message.source}）")
+            return null
+        }
+        if (message.channel == XrHostProtocol.CHANNEL_WINDOW_TEXT_INPUT) {
+            val state = XrHostProtocol.decodeWindowTextInputState(message.payload)
+            if (state != null) {
+                commands.trySend(HostCommand.SetWindowTextInput(state.key, state.focused, message.source))
+                return ByteArray(0)
+            }
+            Log.warn("窗口文本输入状态解码失败（source=${message.source}）")
             return null
         }
         return null
@@ -319,6 +344,24 @@ class KeelXrUiPlugin : Plugin {
         val nativeDir = runCatching { ctx.materialize("native") }
             .onFailure { Log.warn("物化原生资源失败：${it.message}") }
             .getOrNull() ?: return
+        // 系统输入法隐藏宿主（IMM32）：先把 IME DLL 起起来，VR 键盘弹窗再挂桥
+        run {
+            val imeDll = "$nativeDir\\keel_xr_ime_host.dll"
+            val loadedIme = ImeHostApi.load(imeDll)
+            if (loadedIme == null) {
+                Log.warn("加载 keel_xr_ime_host.dll 失败：$imeDll（VR 键盘将只能直输 ASCII）")
+            } else {
+                val rc = loadedIme.start()
+                if (rc == 0) {
+                    imeHost = loadedIme
+                    imeBridge = ImeBridgeAdapter { imeHost }
+                    Log.info("IME 原生宿主已启动：keel_xr_ime_host.dll（ABI=${loadedIme.abiVersion()}）")
+                } else {
+                    Log.warn("启动 IME 原生宿主失败：rc=$rc（${loadedIme.lastError()}）")
+                    loadedIme.close()
+                }
+            }
+        }
         val dllPath = "$nativeDir\\keel_xr_openvr.dll"
         val loaded = KeelXrApi.load(dllPath)
         if (loaded == null) {
@@ -363,6 +406,17 @@ class KeelXrUiPlugin : Plugin {
     }
 
     override fun onDisable() {
+        imeBridge = null
+        val ime = imeHost
+        imeHost = null
+        if (ime != null) {
+            runCatching { ime.cancelComposition() }
+            runCatching { ime.blur() }
+            runCatching { ime.stop() }
+            runCatching { ime.close() }
+        }
+        keyboardPopupRef = null
+        keyboardTargetKeyRef = null
         val loaded = api ?: return
         val runningJob = job
         job = null
@@ -392,6 +446,7 @@ class KeelXrUiPlugin : Plugin {
                 is HostCommand.SetWindowOpacity -> cmd.reply.complete("宿主已停止")
                 is HostCommand.SetWindowLodOverride -> cmd.reply.complete("宿主已停止")
                 is HostCommand.SubmitFrame -> Unit
+                is HostCommand.SetWindowTextInput -> Unit
             }
         }
         externalWindows.clear()
@@ -407,6 +462,7 @@ class KeelXrUiPlugin : Plugin {
         val colors = VrcColorSchemePresets.all.firstOrNull { it.id == themeId } ?: VrcColorSchemePresets.default
         val theme = VrcTheme(colors)
         val windowManager = WindowManager(theme)
+        if (VrcColorSchemePresets.byId(themeId) != null) windowManager.applyThemeId(themeId)
         windowManager.setShowTitleInReadOnly(envFlag("KEEL_XR_SHOW_TITLE_READONLY", default = true))
         windowManager.setAutoExpandToolbar(envFlag("KEEL_XR_AUTO_EXPAND", default = true))
 
@@ -562,9 +618,9 @@ class KeelXrUiPlugin : Plugin {
         config.dpi = 1f
         config.stereo = if (stereo) 1u else 0u
         config.world_anchor = 1u
-        config.anchor_distance_meters = 1.20f
+        config.anchor_distance_meters = KEYBOARD_FIXED_RADIUS
         config.anchor_lateral_meters = 0f
-        config.anchor_height_meters = 0.95f
+        config.anchor_height_meters = KEYBOARD_FIXED_HEIGHT
         config.auto_show = 1u
         writeText(config.key, 128, KEYBOARD_OVERLAY_KEY)
         writeText(config.title, 128, "虚拟键盘")
@@ -577,9 +633,74 @@ class KeelXrUiPlugin : Plugin {
     }
 
     private fun applyKeyboardPopupPose(api: KeelXrApi) {
-        // 键盘弹窗固定在用户正前下方（略近于窗口），避免跟随侧边窗口偏移到视野外。
-        val rc = api.windowSetPolarPose(KEYBOARD_OVERLAY_KEY, 0f, 1.20f, 0.95f)
+        // 键盘弹窗默认出现在用户正前较近处；默认后仰俯仰角让面板法线朝向眼睛。
+        val rc = api.windowSetPolarPose(KEYBOARD_OVERLAY_KEY, 0f, KEYBOARD_FIXED_RADIUS, KEYBOARD_FIXED_HEIGHT)
         if (rc != 0) Log.warn("设置虚拟键盘弹窗位姿失败：$rc（${api.uiLastError()}）")
+        val rotRc = api.windowSetRotation(KEYBOARD_OVERLAY_KEY, 0f, XrKeyboardPopup.DEFAULT_PITCH_DEG, 0f)
+        if (rotRc != 0) Log.warn("设置虚拟键盘弹窗俯仰失败：$rotRc（${api.uiLastError()}）")
+    }
+
+    /**
+     * 以可操作窗口（带窗口控件：标题栏、工具栏、DPI 竖条、缩放按钮）模式注册键盘弹窗。
+     * 位置固定在前下方，仅恢复用户之前调整过的大小/DPI/俯仰/翻滚。
+     */
+    private fun registerManagedKeyboard(
+        api: KeelXrApi,
+        windowManager: WindowManager,
+        stereo: Boolean,
+        popup: XrKeyboardPopup,
+        nowMs: Long,
+    ) {
+        val declaration = WindowDeclaration(
+            key = KEYBOARD_OVERLAY_KEY,
+            title = "虚拟键盘",
+            aspect = WindowAspect.FREE,
+            logicalSizePx = WindowSize(
+                widthDp = popup.surfaceWidthDp,
+                heightDp = popup.surfaceHeightDp + WindowChromeMetrics.titleHeight,
+            ),
+            dpi = 1f,
+            widthMetersAtDpi1 = XrKeyboardPopup.WIDTH_METERS,
+            placement = WindowPlacementMode.WORLD,
+            capabilities = WindowCapabilities(
+                resizable = true,
+                dpiAdjustable = true,
+                movable = true,
+                closable = false,
+                gizmoEnabled = true,
+            ),
+            azimuthDeg = 0f,
+            radiusMeters = KEYBOARD_FIXED_RADIUS,
+            heightMeters = KEYBOARD_FIXED_HEIGHT,
+            pitchDeg = XrKeyboardPopup.DEFAULT_PITCH_DEG,
+        )
+        val entry = windowManager.addWindow(declaration)
+        val persisted = externalWindowStates[KEYBOARD_OVERLAY_KEY]
+        if (persisted != null) {
+            val restored = persisted.toPersistedState().copy(closed = false)
+            WindowStatePersistence.apply(
+                windowManager,
+                KEYBOARD_OVERLAY_KEY,
+                restored,
+                nowMs,
+                WindowEventSource.SETTINGS,
+                force = true,
+            )
+        }
+        registerNativeWindow(api, entry, stereo)
+        Log.info(
+            "虚拟键盘窗口控件已启用：${entry.logicalWidthDp.toInt()}x${entry.logicalHeightDp.toInt()} " +
+                "dpi=${entry.dpi} 距=${entry.pose.radiusMeters}m 高=${entry.pose.heightMeters}m",
+        )
+    }
+
+    /** 保存键盘窗口控件中用户调整过的位置/大小/DPI/俯仰等，并移除受管窗口。 */
+    private fun persistManagedKeyboard(windowManager: WindowManager, wheel: WheelManager) {
+        val entry = windowManager.window(KEYBOARD_OVERLAY_KEY) ?: return
+        val captured = WindowStatePersistence.capture(entry, closed = false).copy(closed = false)
+        externalWindowStates[KEYBOARD_OVERLAY_KEY] = captured.toWindowSettings()
+        windowManager.removeWindow(KEYBOARD_OVERLAY_KEY)
+        saveSettings(windowManager, wheel)
     }
 
     private fun registerNativeWindow(api: KeelXrApi, entry: WindowEntry, stereo: Boolean) = memScoped {
@@ -686,8 +807,13 @@ class KeelXrUiPlugin : Plugin {
         var wheelLastSignature = -1
         var keyboardPopup: XrKeyboardPopup? = null
         var keyboardRegistered = false
+        var keyboardChromeMode = false
         var keyboardRevision = 0
         var keyboardLastVersion = -1
+        var keyboardManagedLastVersion = -1
+        var keyboardManagedLastEpoch = -1
+        var keyboardManagedLastWidth = -1f
+        var keyboardManagedLastHeight = -1f
         var keyboardTargetKey: String? = null
         var gizmo: GizmoController? = null
         var gizmoWindowKey: String? = null
@@ -711,7 +837,7 @@ class KeelXrUiPlugin : Plugin {
                                 if (gizmo != null && wKey != null && wKey == gizmoOverlayKey) {
                                     gizmo.onPointerMove(event.x, event.y)
                                     contentPressedKey = null
-                                } else if (wKey == KEYBOARD_OVERLAY_KEY) {
+                                } else if (wKey == KEYBOARD_OVERLAY_KEY && !keyboardChromeMode) {
                                     keyboardPopup?.onPointerMove(event.x, event.y)
                                     contentPressedKey = null
                                 } else if (wKey == WheelDefaults.WHEEL_OVERLAY_KEY) {
@@ -759,7 +885,7 @@ class KeelXrUiPlugin : Plugin {
                                 if (gizmo != null && wKey != null && wKey == gizmoOverlayKey) {
                                     gizmo.onPointerDown(event.x, event.y, nowMs)
                                     contentPressedKey = null
-                                } else if (wKey == KEYBOARD_OVERLAY_KEY) {
+                                } else if (wKey == KEYBOARD_OVERLAY_KEY && !keyboardChromeMode) {
                                     keyboardPopup?.onPointerDown(event.x, event.y)
                                     contentPressedKey = null
                                 } else if (wKey == WheelDefaults.WHEEL_OVERLAY_KEY) {
@@ -788,8 +914,8 @@ class KeelXrUiPlugin : Plugin {
                                 if (gizmo != null && wKey != null && wKey == gizmoOverlayKey) {
                                     gizmo.onPointerUp(nowMs)
                                     contentPressedKey = null
-                                } else if (wKey == KEYBOARD_OVERLAY_KEY) {
-                                    val target = keyboardTargetKey?.let { windows[it]?.runtime }
+                                } else if (wKey == KEYBOARD_OVERLAY_KEY && !keyboardChromeMode) {
+                                    val target = keyboardTargetFor(keyboardTargetKey)
                                     val handled = keyboardPopup?.onPointerUp(event.x, event.y, target) ?: false
                                     if (handled) Log.info("虚拟键盘弹窗按键已触发（目标窗口=$keyboardTargetKey）")
                                     contentPressedKey = null
@@ -830,7 +956,8 @@ class KeelXrUiPlugin : Plugin {
                             KEEL_XR_UI_EVENT_KEY_BACKSPACE,
                             KEEL_XR_UI_EVENT_KEY_ENTER,
                             KEEL_XR_UI_EVENT_KEY_CLOSE -> {
-                                val activeKey = windowManager.keyboardTargetKey()
+                                val activeKeyRaw = windowManager.keyboardTargetKey()
+                                val activeKey = if (activeKeyRaw == KEYBOARD_OVERLAY_KEY) keyboardTargetKey else activeKeyRaw
                                 if (wKey != null && activeKey == wKey) {
                                     val pw = windows[wKey]
                                     if (pw != null) {
@@ -965,35 +1092,84 @@ class KeelXrUiPlugin : Plugin {
                 }
 
                 // 键盘/IME 只给激活窗口；切换激活或退出操作模式时清理其它窗口焦点。
-                // 宿主窗口的输入框聚焦时弹出 3D 悬浮虚拟键盘 Overlay（替代 SteamVR 系统键盘）。
-                val activeKey = windowManager.keyboardTargetKey()
+                // 宿主窗口与外部窗口（拥有者经 window-text-input 上报焦点）的输入框聚焦时
+                // 弹出 3D 悬浮虚拟键盘 Overlay（替代 SteamVR 系统键盘）。
+                val activeKeyRaw = windowManager.keyboardTargetKey()
+                // 受管键盘窗口被激活或键盘设置弹窗打开时，仍把文本焦点归到键盘目标窗口，避免误关焦点/收起键盘
+                val activeKey = when {
+                    activeKeyRaw == KEYBOARD_OVERLAY_KEY -> keyboardTargetKey
+                    activeKeyRaw == null && keyboardRegistered && windowManager.isSettingsModalOpen() -> keyboardTargetKey
+                    else -> activeKeyRaw
+                }
                 for ((key, pw) in windows) {
                     val active = key == activeKey
                     if (!active && pw.runtime.isTextInputFocused()) pw.runtime.clearFocus()
                     val shouldShow = active && pw.runtime.isTextInputFocused()
                     if (shouldShow != pw.keyboardVisible) pw.keyboardVisible = shouldShow
                 }
+                if (externalKeyboardKey != null && externalKeyboardKey != activeKey) {
+                    val staleKey = externalKeyboardKey
+                    externalKeyboardKey = null
+                    if (staleKey != null) {
+                        forwardExternalInput(windowManager, staleKey, WindowInputType.KEY_CLOSE)
+                    }
+                }
                 val keyboardWindow = activeKey?.let { windows[it] }
-                val showKeyboardPopup = keyboardWindow != null && keyboardWindow.runtime.isTextInputFocused()
-                if (showKeyboardPopup && activeKey != null && keyboardWindow != null) {
-                    val popup = keyboardPopup ?: XrKeyboardPopup(windowManager.theme).also {
-                        keyboardPopup = it
+                val externalFocused = activeKey != null && keyboardWindow == null &&
+                    externalKeyboardKey == activeKey && externalWindows.containsKey(activeKey)
+                val showKeyboardPopup =
+                    (keyboardWindow != null && keyboardWindow.runtime.isTextInputFocused()) || externalFocused
+                val popup = keyboardPopup ?: XrKeyboardPopup(windowManager.theme, imeBridge = imeBridge).also {
+                    keyboardPopup = it
+                }
+                keyboardPopupRef = popup
+                keyboardTargetKeyRef = keyboardTargetKey
+                val wantKeyboardChrome = popup.state.windowChromeVisible
+                if (showKeyboardPopup && activeKey != null) {
+                    if (keyboardRegistered && keyboardChromeMode != wantKeyboardChrome) {
+                        // 切换“窗口控件”显示模式：保存已调属性并注销当前窗口，下面按新模式重注册
+                        if (keyboardChromeMode) persistManagedKeyboard(windowManager, wheel)
+                        api.windowUnregister(KEYBOARD_OVERLAY_KEY)
+                        keyboardRegistered = false
+                        keyboardTargetKey = null
+                        keyboardLastVersion = -1
+                        keyboardManagedLastVersion = -1
+                        keyboardManagedLastEpoch = -1
+                        popup.clearInteraction()
                     }
                     if (!keyboardRegistered) {
-                        registerKeyboardWindow(api, stereo, popup)
                         keyboardRegistered = true
                         keyboardRevision = 0
                         keyboardLastVersion = -1
+                        keyboardManagedLastVersion = -1
+                        keyboardManagedLastEpoch = -1
                         keyboardTargetKey = activeKey
+                        keyboardTargetKeyRef = activeKey
                         popup.clearInteraction()
-                        Log.info("虚拟键盘弹窗已弹出：目标窗口=$activeKey（传统五排键盘，位于窗口前下方）")
+                        if (wantKeyboardChrome) {
+                            keyboardChromeMode = true
+                            registerManagedKeyboard(api, windowManager, stereo, popup, tickNow)
+                            Log.info("虚拟键盘弹窗已弹出（含窗口控件）：目标窗口=$activeKey，位置固定，俯仰=${XrKeyboardPopup.DEFAULT_PITCH_DEG}°")
+                        } else {
+                            keyboardChromeMode = false
+                            registerKeyboardWindow(api, stereo, popup)
+                            Log.info("虚拟键盘弹窗已弹出：目标窗口=$activeKey（传统五排键盘，位于窗口前下方）")
+                        }
+                        syncNativeImeFocus(popup, keyboardTargetFor(activeKey))
                     } else if (keyboardTargetKey != activeKey) {
+                        popup.resetIme(keyboardTargetFor(keyboardTargetKeyRef))
+                        if (imeBridge?.loaded == true) {
+                            imeHost?.cancelComposition()
+                            if (imeBridge?.focused == true) imeBridge?.blur()
+                        }
                         keyboardTargetKey = activeKey
+                        keyboardTargetKeyRef = activeKey
                         popup.clearInteraction()
-                        applyKeyboardPopupPose(api)
+                        if (!keyboardChromeMode) applyKeyboardPopupPose(api)
+                        syncNativeImeFocus(popup, keyboardTargetFor(activeKey))
                     }
-                    if (popup.version != keyboardLastVersion) {
-                        val bytes = DisplayListCodec.encode(popup.render())
+                    if (!keyboardChromeMode && popup.version != keyboardLastVersion) {
+                        val bytes = DisplayListCodec.encode(popup.render(keyboardTargetFor(keyboardTargetKeyRef)))
                         keyboardRevision += 1
                         val rc = api.windowSubmit(KEYBOARD_OVERLAY_KEY, bytes, keyboardRevision)
                         if (rc != 0) Log.warn("提交虚拟键盘弹窗帧失败：$rc（${api.uiLastError()}）")
@@ -1001,12 +1177,35 @@ class KeelXrUiPlugin : Plugin {
                     }
                 } else if (keyboardRegistered) {
                     keyboardRegistered = false
-                    keyboardTargetKey = null
                     keyboardLastVersion = -1
+                    keyboardManagedLastVersion = -1
+                    keyboardManagedLastEpoch = -1
+                    val hideTarget = keyboardTargetFor(keyboardTargetKeyRef)
+                    if (imeHost != null) {
+                        runCatching { imeHost?.cancelComposition() }
+                        if (imeBridge?.focused == true) runCatching { imeBridge?.blur() }
+                    }
+                    keyboardPopup?.resetIme(hideTarget)
+                    keyboardTargetKey = null
+                    keyboardTargetKeyRef = null
+                    if (keyboardChromeMode) {
+                        persistManagedKeyboard(windowManager, wheel)
+                        keyboardChromeMode = false
+                    }
                     keyboardPopup?.clearInteraction()
                     val rc = api.windowUnregister(KEYBOARD_OVERLAY_KEY)
                     if (rc != 0) Log.warn("注销虚拟键盘弹窗失败：$rc（${api.uiLastError()}）")
                     Log.info("虚拟键盘弹窗已收起")
+                }
+                // 轮询系统输入法事件并转交键盘弹窗（组合串/候选/选词/提交/状态）
+                val ime = imeHost
+                val imePopup = keyboardPopup
+                if (ime != null) {
+                    val imeTarget = if (keyboardRegistered) keyboardTargetFor(keyboardTargetKeyRef) else null
+                    while (true) {
+                        val ev = ime.pollEvent() ?: break
+                        if (keyboardRegistered && imePopup != null) imePopup.onImeEvent(ev, imeTarget)
+                    }
                 }
 
                 // 轮盘：展开时才注册独立 Overlay 并提交帧；收起即注销释放纹理与提权
@@ -1112,6 +1311,28 @@ class KeelXrUiPlugin : Plugin {
                 // 合成并提交每个窗口的 DisplayList（宿主窗口走 UiRuntime；外部窗口走拥有者提交的 KXDL 内容帧）
                 for (entry in windowManager.windows()) {
                     val layout = entry.layout()
+                    if (entry.key == KEYBOARD_OVERLAY_KEY) {
+                        if (!keyboardChromeMode || !keyboardRegistered) continue
+                        val popup = keyboardPopup ?: continue
+                        popup.resizeSurface(layout.content.width, layout.content.height)
+                        val content = popup.render(keyboardTargetFor(keyboardTargetKeyRef))
+                        if (popup.version != keyboardManagedLastVersion ||
+                            keyboardManagedLastEpoch != chromeEpoch ||
+                            keyboardManagedLastWidth != layout.content.width ||
+                            keyboardManagedLastHeight != layout.content.height
+                        ) {
+                            val composed = WindowCompositor.compose(windowManager, entry, content, tickNow)
+                            val bytes = DisplayListCodec.encode(composed)
+                            keyboardRevision += 1
+                            val rc = api.windowSubmit(KEYBOARD_OVERLAY_KEY, bytes, keyboardRevision)
+                            if (rc != 0) Log.warn("提交虚拟键盘窗口帧失败：$rc（${api.uiLastError()}）")
+                            keyboardManagedLastVersion = popup.version
+                            keyboardManagedLastEpoch = chromeEpoch
+                            keyboardManagedLastWidth = layout.content.width
+                            keyboardManagedLastHeight = layout.content.height
+                        }
+                        continue
+                    }
                     val pw = windows[entry.key]
                     if (pw != null) {
                         if (pw.runtime.viewportWidth != layout.content.width ||
@@ -1278,6 +1499,7 @@ class KeelXrUiPlugin : Plugin {
                         windows.remove(cmd.key)
                         externalWindows.remove(cmd.key)
                         lastExternalOwners.remove(cmd.key)
+                        if (externalKeyboardKey == cmd.key) externalKeyboardKey = null
                         Log.info("外部窗口已注销 key=${cmd.key}")
                         cmd.reply.complete("")
                     }
@@ -1404,6 +1626,25 @@ class KeelXrUiPlugin : Plugin {
                     ext.content = decoded
                     ext.contentRevision = payload.revision + 1
                 }
+                is HostCommand.SetWindowTextInput -> {
+                    val ext = externalWindows[cmd.key]
+                    if (ext != null && ext.owner == cmd.source) {
+                        val changed = if (cmd.focused) {
+                            val prev = externalKeyboardKey
+                            externalKeyboardKey = cmd.key
+                            prev != externalKeyboardKey
+                        } else {
+                            val prev = externalKeyboardKey
+                            if (prev == cmd.key) externalKeyboardKey = null
+                            prev != externalKeyboardKey
+                        }
+                        if (changed) {
+                            Log.info("外部窗口文本输入焦点变化：key=${cmd.key} focused=${cmd.focused}")
+                        }
+                    } else {
+                        Log.warn("忽略外部窗口文本输入状态：key=${cmd.key} source=${cmd.source}（窗口不存在或 owner 不匹配）")
+                    }
+                }
             }
         }
     }
@@ -1447,6 +1688,7 @@ class KeelXrUiPlugin : Plugin {
                     api.windowUnregister(key)
                     windows.remove(key)
                     val ext = externalWindows.remove(key)
+                    if (externalKeyboardKey == key) externalKeyboardKey = null
                     if (ext != null) {
                         lastExternalOwners[key] = ext.owner
                         val closedState = windowManager.lastClosedState(key)
@@ -1467,6 +1709,7 @@ class KeelXrUiPlugin : Plugin {
     private fun applyPersistedSettings(windowManager: WindowManager, wheel: WheelManager, settings: XrUiPluginSettings) {
         settings.showTitleInReadOnly?.let { windowManager.setShowTitleInReadOnly(it) }
         settings.autoExpandToolbar?.let { windowManager.setAutoExpandToolbar(it) }
+        settings.themeId?.let { windowManager.applyThemeId(it) }
         settings.wheelVisible?.let { wheel.setVisible(it) }
         settings.systemOperateSlot?.let { wheel.setSystemOperateEnabled(it) }
         for ((key, ws) in settings.windows) {
@@ -1505,6 +1748,7 @@ class KeelXrUiPlugin : Plugin {
             autoExpandToolbar = windowManager.autoExpandToolbar,
             wheelVisible = wheel.wheelVisible,
             systemOperateSlot = wheel.isSystemOperateEnabled(),
+            themeId = windowManager.themeId,
             windows = windowsMap,
         )
     }
@@ -1554,6 +1798,7 @@ class KeelXrUiPlugin : Plugin {
         curveRadius = curveRadius,
         lodOverride = lodOverride,
         resolutionScale = resolutionScale,
+        themeId = themeId,
         closed = closed,
     )
 
@@ -1576,6 +1821,7 @@ class KeelXrUiPlugin : Plugin {
         curveRadius = curveRadius,
         lodOverride = lodOverride,
         resolutionScale = resolutionScale,
+        themeId = themeId,
         closed = closed,
     )
 
@@ -1703,6 +1949,77 @@ class KeelXrUiPlugin : Plugin {
         }
     }
 
+    /** 虚拟键盘按键作用目标：宿主自身窗口直接驱动 UiRuntime，外部窗口经 window-input 事件转发给拥有者。 */
+    private fun keyboardTargetFor(key: String?): KeyboardInputTarget? {
+        if (key == null) return null
+        windows[key]?.let { return runtimeKeyboardTarget(it.runtime) }
+        val owner = externalWindows[key]?.owner.orEmpty()
+        if (owner.isEmpty() || owner == XrHostProtocol.HOST_PLUGIN_ID) return null
+        return externalKeyboardTarget(key, owner)
+    }
+
+    /** 弹窗显示/切换目标时把系统 IME 隐藏宿主焦点接管到当前键盘目标；中/英模式交由系统输入法与 Shift 键控制。 */
+    private fun syncNativeImeFocus(popup: XrKeyboardPopup, target: KeyboardInputTarget?) {
+        val bridge = imeBridge ?: return
+        if (!bridge.loaded) return
+        if (target != null && !target.acceptsChineseIme) {
+            if (bridge.focused) bridge.blur()
+            return
+        }
+        if (!bridge.focused) {
+            bridge.focus()
+        }
+    }
+
+    private fun runtimeKeyboardTarget(runtime: UiRuntime): KeyboardInputTarget = object : KeyboardInputTarget {
+        override val acceptsChineseIme: Boolean
+            get() = runtime.currentInputAffinity()?.acceptsChineseIme ?: true
+        override val hasCommittedText: Boolean
+            get() = (runtime.currentInputAffinity()?.hasText == true) || runtime.compositionText.isNotEmpty()
+
+        override fun insertText(text: String): Boolean = runtime.insertText(text)
+        override fun onKeyBackspace(): Boolean = runtime.onKeyBackspace()
+        override fun onKeyEnter(): Boolean = runtime.onKeyEnter()
+        override fun onKeyDelete(): Boolean = runtime.onKeyDelete()
+        override fun onKeyEscape(): Boolean = runtime.onKeyEscape()
+        override fun onKeyHome(): Boolean = runtime.onKeyHome()
+        override fun onKeyEnd(): Boolean = runtime.onKeyEnd()
+        override fun focusNextTextField(): Boolean = runtime.focusNextTextField()
+        override fun clearFocus(): Boolean {
+            runtime.clearFocus()
+            return true
+        }
+        override fun moveCaret(delta: Int): Boolean = runtime.moveCaret(delta)
+        override fun commitImeText(text: String): Boolean = runtime.commitImeText(text)
+        override fun setImeComposition(text: String, cursor: Int): Boolean = runtime.setImeComposition(text, cursor)
+        override fun clearImeComposition(): Boolean = runtime.clearImeComposition()
+    }
+
+    private fun externalKeyboardTarget(key: String, owner: String): KeyboardInputTarget =
+        object : KeyboardInputTarget {
+            private fun send(type: WindowInputType, text: String = "", codepoint: Int = 0): Boolean {
+                val event = WindowInputEvent(type = type, key = key, text = text, codepoint = codepoint)
+                postToPlugin(owner, XrHostProtocol.CHANNEL_WINDOW_INPUT, XrHostProtocol.encodeWindowInputEvent(event))
+                return true
+            }
+
+            override fun insertText(text: String): Boolean = send(WindowInputType.TEXT_INPUT, text = text)
+            override fun onKeyBackspace(): Boolean = send(WindowInputType.KEY_BACKSPACE)
+            override fun onKeyEnter(): Boolean = send(WindowInputType.KEY_ENTER)
+            override fun onKeyDelete(): Boolean = send(WindowInputType.KEY_DELETE)
+            override fun onKeyEscape(): Boolean = send(WindowInputType.KEY_ESCAPE)
+            override fun onKeyHome(): Boolean = send(WindowInputType.KEY_HOME)
+            override fun onKeyEnd(): Boolean = send(WindowInputType.KEY_END)
+            override fun focusNextTextField(): Boolean = send(WindowInputType.KEY_TAB)
+            override fun clearFocus(): Boolean = send(WindowInputType.KEY_ESCAPE)
+            override fun moveCaret(delta: Int): Boolean =
+                send(if (delta < 0) WindowInputType.CARET_LEFT else WindowInputType.CARET_RIGHT)
+            override fun commitImeText(text: String): Boolean = send(WindowInputType.IME_COMMIT_TEXT, text = text)
+            override fun setImeComposition(text: String, cursor: Int): Boolean =
+                send(WindowInputType.IME_COMPOSITION, text = text, codepoint = cursor)
+            override fun clearImeComposition(): Boolean = send(WindowInputType.IME_CLEAR_COMPOSITION)
+        }
+
     private fun forwardWheelEvent(event: WheelEvent) {
         val target = when (event) {
             is WheelEvent.Opened -> event.pluginId
@@ -1758,8 +2075,23 @@ class KeelXrUiPlugin : Plugin {
         return (nx * layout.surfaceWidth) to (ny * layout.surfaceHeight - layout.content.y)
     }
 
+    /** 受管窗口表面归一化坐标 → 内容区归一化坐标（键盘弹窗使用自己的 0..1 坐标命中）。 */
+    private fun contentNormalizedPoint(entry: WindowEntry, nx: Float, ny: Float): Pair<Float, Float> {
+        val layout = entry.layout()
+        val cx = ((nx * layout.surfaceWidth - layout.content.x) / layout.content.width.coerceAtLeast(1f))
+            .coerceIn(0f, 1f)
+        val cy = ((ny * layout.surfaceHeight - layout.content.y) / layout.content.height.coerceAtLeast(1f))
+            .coerceIn(0f, 1f)
+        return cx to cy
+    }
+
     private fun forwardPointerMove(windowManager: WindowManager, key: String, nx: Float, ny: Float) {
         val entry = windowManager.window(key) ?: return
+        if (key == KEYBOARD_OVERLAY_KEY) {
+            val (cx, cy) = contentNormalizedPoint(entry, nx, ny)
+            keyboardPopupRef?.onPointerMove(cx, cy)
+            return
+        }
         val pw = windows[key]
         if (pw == null) {
             forwardExternalInput(windowManager, key, WindowInputType.POINTER_MOVE, nx, ny)
@@ -1775,6 +2107,11 @@ class KeelXrUiPlugin : Plugin {
 
     private fun forwardPointerDown(windowManager: WindowManager, key: String, nx: Float, ny: Float, button: Int) {
         val entry = windowManager.window(key) ?: return
+        if (key == KEYBOARD_OVERLAY_KEY) {
+            val (cx, cy) = contentNormalizedPoint(entry, nx, ny)
+            keyboardPopupRef?.onPointerDown(cx, cy)
+            return
+        }
         val pw = windows[key]
         if (pw == null) {
             forwardExternalInput(windowManager, key, WindowInputType.POINTER_DOWN, nx, ny, button)
@@ -1790,6 +2127,13 @@ class KeelXrUiPlugin : Plugin {
 
     private fun forwardPointerUp(windowManager: WindowManager, key: String, nx: Float, ny: Float, button: Int) {
         val entry = windowManager.window(key) ?: return
+        if (key == KEYBOARD_OVERLAY_KEY) {
+            val (cx, cy) = contentNormalizedPoint(entry, nx, ny)
+            val target = keyboardTargetFor(keyboardTargetKeyRef)
+            val handled = keyboardPopupRef?.onPointerUp(cx, cy, target) ?: false
+            if (handled) Log.info("虚拟键盘弹窗按键已触发（目标窗口=$keyboardTargetKeyRef）")
+            return
+        }
         val pw = windows[key]
         if (pw == null) {
             forwardExternalInput(windowManager, key, WindowInputType.POINTER_UP, nx, ny, button)

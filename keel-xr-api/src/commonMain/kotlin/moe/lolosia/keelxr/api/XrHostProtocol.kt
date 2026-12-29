@@ -19,6 +19,7 @@ object XrHostProtocol {
     const val CHANNEL_WINDOW_EVENT = "keel-xr/window-event"
     const val CHANNEL_WINDOW_INPUT = "keel-xr/window-input"
     const val CHANNEL_WINDOW_FRAME = "keel-xr/window-frame"
+    const val CHANNEL_WINDOW_TEXT_INPUT = "keel-xr/window-text-input"
 
     const val FRAME_MAGIC_VERSION = 1
     private const val FRAME_HEADER_BYTES = 8
@@ -42,6 +43,12 @@ object XrHostProtocol {
 
     fun decodeWindowInputEvent(bytes: ByteArray): WindowInputEvent? =
         runCatching { cbor.decodeFromByteArray(WindowInputEvent.serializer(), bytes) }.getOrNull()
+
+    fun encodeWindowTextInputState(state: WindowTextInputState): ByteArray =
+        cbor.encodeToByteArray(WindowTextInputState.serializer(), state)
+
+    fun decodeWindowTextInputState(bytes: ByteArray): WindowTextInputState? =
+        runCatching { cbor.decodeFromByteArray(WindowTextInputState.serializer(), bytes) }.getOrNull()
 
     /** 编码窗口内容帧：`u8 version | u8 flags | u32 revision(LE) | u16 keyLen(LE) | key(UTF-8) | KXDL`。 */
     fun encodeWindowFrame(payload: WindowFramePayload): ByteArray {

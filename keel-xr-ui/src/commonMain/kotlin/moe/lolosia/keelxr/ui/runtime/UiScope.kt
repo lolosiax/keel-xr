@@ -428,6 +428,68 @@ class UiScope {
         )
     }
 
+    fun dropdown(
+        id: String,
+        value: String,
+        options: List<ChoiceItem>,
+        modifier: Modifier = Modifier(),
+        label: String = "",
+        placeholder: String = "",
+        selected: String = "",
+        enabled: Boolean = true,
+        errorText: String = "",
+        onSelect: ((String) -> Unit)? = null,
+    ) {
+        children += UiNode.Dropdown(
+            id = id,
+            value = value,
+            modifier = modifier,
+            label = label,
+            placeholder = placeholder,
+            options = options,
+            selected = selected,
+            enabled = enabled,
+            errorText = errorText,
+            onSelect = onSelect,
+        )
+    }
+
+    fun table(
+        id: String,
+        columns: List<UiNode.Table.Column>,
+        rows: List<List<String>>,
+        modifier: Modifier = Modifier(),
+        emptyText: String = "",
+    ) {
+        children += UiNode.Table(
+            id = id,
+            columns = columns,
+            rows = rows,
+            modifier = modifier,
+            emptyText = emptyText,
+        )
+    }
+
+    fun datePicker(
+        id: String,
+        value: String,
+        modifier: Modifier = Modifier(),
+        label: String = "",
+        placeholder: String = "YYYY-MM-DD",
+        enabled: Boolean = true,
+        onChange: ((String) -> Unit)? = null,
+    ) {
+        children += UiNode.DatePicker(
+            id = id,
+            value = value,
+            modifier = modifier,
+            label = label,
+            placeholder = placeholder,
+            enabled = enabled,
+            onChange = onChange,
+        )
+    }
+
     fun column(
         modifier: Modifier = Modifier(),
         spacing: Float = 0f,

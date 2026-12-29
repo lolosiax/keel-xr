@@ -11,5 +11,7 @@ data class XrUiPluginSettings(
     val autoExpandToolbar: Boolean? = null,
     val wheelVisible: Boolean? = null,
     val systemOperateSlot: Boolean? = null,
+    /** 全局系统主题配色 id（空串恢复默认蓝白云母）；缺省表示未保存，不覆盖环境变量。 */
+    val themeId: String? = null,
     val windows: Map<String, XrUiWindowSettings> = emptyMap(),
 )

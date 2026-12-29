@@ -300,13 +300,14 @@ class ImeDemoTest {
         assertTrue(layout.keys.none { it.key.id == "vk.symbol_lock" })
         val bottomKeys = layout.keys.filter { it.rect.y == symbolsKey.rect.y }.sortedBy { it.rect.x }
         assertEquals("vk.symbols", bottomKeys.first().key.id)
-        // 移除语音键；语言键位于左 Alt 与空格之间；输入法键位于右方向键右侧
+        // 移除语音键；输入法键插在左 Alt 右侧、语言键之前；最右下角为窗口控件切换键
         assertTrue(layout.keys.none { it.key.action == VirtualKeyboardAction.VOICE })
         val keyById = bottomKeys.associateBy { it.key.id }
-        assertTrue(keyById.getValue("vk.alt.left").rect.x < keyById.getValue("vk.language").rect.x)
+        assertTrue(keyById.getValue("vk.alt.left").rect.x < keyById.getValue("vk.input_method").rect.x)
+        assertTrue(keyById.getValue("vk.input_method").rect.x < keyById.getValue("vk.language").rect.x)
         assertTrue(keyById.getValue("vk.language").rect.x < keyById.getValue("vk.space").rect.x)
-        assertTrue(keyById.getValue("vk.arrow.right").rect.x < keyById.getValue("vk.input_method").rect.x)
-        assertEquals("vk.input_method", bottomKeys.last().key.id)
+        assertTrue(keyById.getValue("vk.arrow.right").rect.x < keyById.getValue("vk.window_chrome").rect.x)
+        assertEquals("vk.window_chrome", bottomKeys.last().key.id)
 
         // Shift 与 CapsLock 都只改变字母输出，不改变键位 id
         val shifted = VirtualKeyboardGeometry.layout(1280f, 800f, state.copy(shifted = true), candidates)
@@ -404,7 +405,9 @@ class ImeDemoTest {
         clickKey("vk.symbols")
         assertEquals(VirtualKeyboardPage.LETTERS, popup.state.page)
 
-        // Shift 点击切换上档；渲染输出非空 DisplayList
+        // Shift 点击：English 布局先切回中文，中文布局再切换上档；渲染输出非空 DisplayList
+        clickKey("vk.shift.left")
+        assertEquals(VirtualKeyboardLanguage.CHINESE, popup.state.language)
         clickKey("vk.shift.left")
         assertTrue(popup.state.shifted)
         assertTrue(popup.render().commands.isNotEmpty())
@@ -454,7 +457,11 @@ class ImeDemoTest {
         assertEquals("搜狗", inputMethod.key.label)
         assertEquals("中/英", shift.key.hint)
         val arrowRight = traditional.keys.first { it.key.action == VirtualKeyboardAction.MOVE_RIGHT }
-        assertTrue(inputMethod.rect.x > arrowRight.rect.x)
+        val altLeft = traditional.keys.first { it.key.id == "vk.alt.left" }
+        val windowChrome = traditional.keys.first { it.key.action == VirtualKeyboardAction.TOGGLE_WINDOW_CHROME }
+        assertTrue(inputMethod.rect.x > altLeft.rect.x)
+        assertTrue(inputMethod.rect.x < language.rect.x)
+        assertTrue(windowChrome.rect.x > arrowRight.rect.x)
         assertTrue(language.rect.x < traditional.keys.first { it.key.id == "vk.space" }.rect.x)
         val english = VirtualKeyboardGeometry.layout(
             1280f,

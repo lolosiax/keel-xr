@@ -23,6 +23,8 @@ data class XrUiWindowSettings(
     val curveRadius: Float? = null,
     val lodOverride: String = "",
     val resolutionScale: Float = 1.0f,
+    /** 窗口主题配色 id；空串表示跟随系统主题。 */
+    val themeId: String = "",
     /** 用户是否通过窗口边框关闭；重新注册同 key 即重新打开并清除。 */
     val closed: Boolean = false,
 )

@@ -11,6 +11,9 @@ object UiTextMetrics {
 
     data class Result(val width: Float, val height: Float, val lines: Int)
 
+    /** 折行后的行切片（UTF-16 下标区间），用于文本绘制与输入框光标定位共享同一套排版。 */
+    data class Slice(val start: Int, val end: Int)
+
     fun measure(
         text: String,
         fontSize: Float,
@@ -31,7 +34,7 @@ object UiTextMetrics {
     /** 单行不换行的宽度。 */
     fun lineWidth(text: String, fontSize: Float, weight: Int, monospace: Boolean = false): Float {
         widthProvider?.let { provider -> return maxOf(0f, provider(text, fontSize, weight, monospace)) }
-        val boldFactor = if (weight >= 600) 1.03f else 1.0f
+        val boldFactor = if (weight >= 600) 1.05f else 1.0f
         var width = 0f
         var i = 0
         while (i < text.length) {
@@ -43,6 +46,59 @@ object UiTextMetrics {
         return width
     }
 
+    /**
+     * 按 [maxWidth] 折行并返回每行在原文中的 UTF-16 区间；`maxWidth<=0` 时只按换行符分段。
+     * 绘制与光标命中/上下移动共用此结果，保证视觉行与逻辑下标一致。
+     */
+    fun layoutSlices(
+        text: String,
+        fontSize: Float,
+        weight: Int,
+        maxWidth: Float,
+        monospace: Boolean = false,
+    ): List<Slice> {
+        if (text.isEmpty()) return listOf(Slice(0, 0))
+        val out = mutableListOf<Slice>()
+        val paragraphs = text.split('\n')
+        var paraStart = 0
+        for (paragraph in paragraphs) {
+            val paraEnd = paraStart + paragraph.length
+            if (paragraph.isEmpty()) {
+                out += Slice(paraStart, paraStart)
+            } else if (maxWidth <= 0f) {
+                out += Slice(paraStart, paraEnd)
+            } else {
+                var lineStart = paraStart
+                var lineW = 0f
+                var i = 0
+                while (i < paragraph.length) {
+                    val cp = paragraph.codePointAt(i)
+                    val chars = if (cp > 0xFFFF) 2 else 1
+                    val piece = paragraph.substring(i, i + chars)
+                    val w = lineWidth(piece, fontSize, weight, monospace)
+                    val absolute = paraStart + i
+                    if (lineStart < absolute && lineW + w > maxWidth + 0.01f) {
+                        if (piece == " ") {
+                            out += Slice(lineStart, absolute)
+                            lineStart = absolute + chars
+                            lineW = 0f
+                            i += chars
+                            continue
+                        }
+                        out += Slice(lineStart, absolute)
+                        lineStart = absolute
+                        lineW = 0f
+                    }
+                    lineW += w
+                    i += chars
+                }
+                out += Slice(lineStart, paraEnd)
+            }
+            paraStart = paraEnd + 1
+        }
+        return if (out.isEmpty()) listOf(Slice(0, 0)) else out
+    }
+
     /** 按 maxWidth 折行；maxWidth<=0 时只按换行符分段。 */
     fun wrapLines(
         text: String,
@@ -52,44 +108,20 @@ object UiTextMetrics {
         monospace: Boolean = false,
     ): List<String> {
         if (text.isEmpty()) return listOf("")
-        val out = mutableListOf<String>()
-        val paragraphs = text.split('\n')
-        for (paragraph in paragraphs) {
-            if (paragraph.isEmpty()) {
-                out += ""
-                continue
-            }
-            if (maxWidth <= 0f) {
-                out += paragraph
-                continue
-            }
-            val builder = StringBuilder()
-            var lineWidth = 0f
-            var i = 0
-            while (i < paragraph.length) {
-                val cp = paragraph.codePointAt(i)
-                val chars = if (cp > 0xFFFF) 2 else 1
-                val piece = paragraph.substring(i, i + chars)
-                val w = lineWidth(piece, fontSize, weight, monospace)
-                if (builder.isNotEmpty() && lineWidth + w > maxWidth + 0.01f) {
-                    if (piece == " ") {
-                        out += builder.toString()
-                        builder.clear()
-                        lineWidth = 0f
-                        i += chars
-                        continue
-                    }
-                    out += builder.toString()
-                    builder.clear()
-                    lineWidth = 0f
-                }
-                builder.append(piece)
-                lineWidth += w
-                i += chars
-            }
-            if (builder.isNotEmpty()) out += builder.toString()
+        return layoutSlices(text, fontSize, weight, maxWidth, monospace).map { slice ->
+            text.substring(slice.start.coerceIn(0, text.length), slice.end.coerceIn(0, text.length))
         }
-        return if (out.isEmpty()) listOf("") else out
+    }
+
+    /** 光标下标落在哪一条视觉行；边界优先归上一行末尾。 */
+    fun sliceIndexOfCaret(slices: List<Slice>, caret: Int): Int {
+        if (slices.isEmpty()) return 0
+        val index = caret.coerceAtLeast(0)
+        for (i in slices.indices) {
+            val slice = slices[i]
+            if (index >= slice.start && index <= slice.end) return i
+        }
+        return slices.lastIndex
     }
 
     /** 单行超出 maxWidth 时截断并追加省略号；用于 Text/LIstItem 的单行省略。 */
@@ -121,15 +153,19 @@ object UiTextMetrics {
         return high in 0xD800..0xDBFF
     }
 
+    /**
+     * 拉丁字符宽度取偏保守（略大于 Segoe UI 实际 advance），避免 DirectWrite 实测略宽于启发式时
+     * 文本盒按测量宽度裁切导致末字被切掉；CJK 全角仍按 1em。
+     */
     private fun charWidth(cp: Int, fontSize: Float, monospace: Boolean): Float = when {
         monospace && cp < 0x2E80 -> fontSize * 0.6f
         cp >= 0x2E80 -> fontSize
-        cp == ' '.code -> fontSize * 0.28f
-        cp in '0'.code..'9'.code -> fontSize * 0.58f
-        cp in 'A'.code..'Z'.code -> fontSize * 0.64f
-        cp in 'a'.code..'z'.code -> fontSize * 0.54f
-        cp == '.'.code || cp == ','.code || cp == ':'.code || cp == ';'.code || cp == '!'.code || cp == '|'.code -> fontSize * 0.32f
-        else -> fontSize * 0.56f
+        cp == ' '.code -> fontSize * 0.30f
+        cp in '0'.code..'9'.code -> fontSize * 0.62f
+        cp in 'A'.code..'Z'.code -> fontSize * 0.70f
+        cp in 'a'.code..'z'.code -> fontSize * 0.58f
+        cp == '.'.code || cp == ','.code || cp == ':'.code || cp == ';'.code || cp == '!'.code || cp == '|'.code -> fontSize * 0.36f
+        else -> fontSize * 0.60f
     }
 
     private fun String.codePointAt(index: Int): Int {

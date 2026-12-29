@@ -80,11 +80,13 @@ object VirtualKeyboardGeometry {
         surfaceHeight: Float,
         state: VirtualKeyboardState,
         candidates: List<String>,
+        maxPanelWidth: Float = -1f,
     ): Layout {
         val m = VirtualKeyboardMetrics
         val variant = state.variant
         val rows = VirtualKeyboardLayout.rows(state)
-        val panelWidth = min(m.maxWidth(variant), max(360f, surfaceWidth - 32f))
+        val widthLimit = if (maxPanelWidth > 0f) maxPanelWidth else m.maxWidth(variant)
+        val panelWidth = min(widthLimit, max(360f, surfaceWidth - 32f))
         val padding = m.panelPadding(variant)
         val innerWidth = panelWidth - padding * 2f
         val gapRatio = m.keyGapRatio(variant)

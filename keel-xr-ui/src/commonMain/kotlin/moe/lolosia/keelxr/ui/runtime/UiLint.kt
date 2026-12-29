@@ -71,6 +71,9 @@ object UiLint {
             is UiNode.Snackbar -> "Snackbar"
             is UiNode.AlertDialog -> "AlertDialog"
             is UiNode.Image -> "Image"
+            is UiNode.Dropdown -> "Dropdown"
+            is UiNode.Table -> "Table"
+            is UiNode.DatePicker -> "DatePicker"
         }
         val extra = when (node) {
             is UiNode.Text -> ":${node.text.take(16)}"
@@ -87,6 +90,9 @@ object UiLint {
             is UiNode.Snackbar -> ":${node.message.take(16)}"
             is UiNode.AlertDialog -> ":${node.title}"
             is UiNode.Image -> ":${node.contentScale.name}"
+            is UiNode.Dropdown -> ":${node.label.ifEmpty { node.placeholder }}"
+            is UiNode.Table -> ":${node.columns.size}x${node.rows.size}"
+            is UiNode.DatePicker -> ":${node.label}"
             else -> ""
         }
         return kind + (if (node.key.isNotEmpty()) "[${node.key}]" else "") + extra

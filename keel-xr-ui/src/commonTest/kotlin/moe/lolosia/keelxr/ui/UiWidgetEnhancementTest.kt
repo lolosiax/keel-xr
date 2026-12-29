@@ -636,4 +636,107 @@ class UiWidgetEnhancementTest {
         assertTrue(navigator.isSelected("p4"))
         assertFalse(navigator.isSelected("p1"))
     }
+
+    @Test
+    fun dropdownOpensScrollableOverlaySelectsAndCloses() {
+        val options = listOf(
+            ChoiceItem("en", "英语"),
+            ChoiceItem("ja", "日语"),
+            ChoiceItem("zh", "简体中文"),
+        )
+        val rt = runtime(480f, 480f) { ui, rt ->
+            ui.column(modifier = Modifier().fillMaxWidth().padding(16f), spacing = 12f) {
+                ui.dropdown(
+                    id = "lang",
+                    value = rt.state.text("lang", "en"),
+                    label = "目标语言",
+                    options = options,
+                    selected = rt.state.text("lang", "en"),
+                    modifier = Modifier().fillMaxWidth(),
+                    onSelect = {
+                        rt.state.setText("lang", it)
+                        rt.invalidate()
+                    },
+                )
+            }
+        }
+        assertNull(rt.openDropdownId)
+        rt.clickId("lang")
+        assertEquals("lang", rt.openDropdownId)
+        assertNotNull(rt.findInteractive("dropdown.option.lang.ja"))
+        assertNotNull(rt.findInteractive("dropdown.option.lang.zh"))
+        // 点击选项后回写并关闭覆盖层
+        rt.clickId("dropdown.option.lang.ja")
+        assertEquals("ja", rt.state.text("lang"))
+        assertNull(rt.openDropdownId)
+        assertNull(rt.findInteractive("dropdown.option.lang.zh"))
+        // 再打开后 Esc 收起
+        rt.clickId("lang")
+        assertEquals("lang", rt.openDropdownId)
+        assertTrue(rt.onKeyEscape())
+        assertNull(rt.openDropdownId)
+    }
+
+    @Test
+    fun tableRendersHeaderRowsAndEmptyState() {
+        val rt = runtime(480f, 480f) { ui, rt ->
+            ui.column(modifier = Modifier().fillMaxWidth().padding(16f), spacing = 12f) {
+                ui.table(
+                    id = "usage",
+                    columns = listOf(
+                        UiNode.Table.Column("日期", 1.2f),
+                        UiNode.Table.Column("次数", 1f, TextAlign.Right),
+                    ),
+                    rows = listOf(listOf("2026-12-28", "42"), listOf("2026-12-29", "7")),
+                    modifier = Modifier().fillMaxWidth(),
+                )
+                ui.table(
+                    id = "empty",
+                    columns = listOf(UiNode.Table.Column("日期")),
+                    rows = emptyList(),
+                    emptyText = "暂无用量",
+                    modifier = Modifier().fillMaxWidth(),
+                )
+            }
+        }
+        val texts = rt.displayList().commands.filterIsInstance<DrawCommand.Text>().map { it.text }
+        assertTrue(texts.contains("日期"))
+        assertTrue(texts.contains("2026-12-28"))
+        assertTrue(texts.contains("42"))
+        assertTrue(texts.contains("暂无用量"))
+        val table = findBox(rt.layoutRoot(), "usage")!!
+        val empty = findBox(rt.layoutRoot(), "empty")!!
+        assertTrue(table.height > empty.height)
+    }
+
+    @Test
+    fun datePickerOpensCalendarNavigatesAndSelectsDay() {
+        val rt = runtime(480f, 480f) { ui, rt ->
+            ui.column(modifier = Modifier().fillMaxWidth().padding(16f), spacing = 12f) {
+                ui.datePicker(
+                    id = "from",
+                    value = rt.state.text("from", "2026-12-29"),
+                    label = "开始日期",
+                    modifier = Modifier().fillMaxWidth(),
+                    onChange = {
+                        rt.state.setText("from", it)
+                        rt.invalidate()
+                    },
+                )
+            }
+        }
+        rt.clickId("from")
+        assertEquals("from", rt.openDatePickerId)
+        assertNotNull(rt.findInteractive("datepick.day.from.2026-12-15"))
+        assertNotNull(rt.findInteractive("datepick.from.prev"))
+        rt.clickId("datepick.day.from.2026-12-15")
+        assertEquals("2026-12-15", rt.state.text("from"))
+        assertNull(rt.openDatePickerId)
+        // 打开后切到上个月并选择 11 月的一天
+        rt.clickId("from")
+        rt.clickId("datepick.from.prev")
+        assertNotNull(rt.findInteractive("datepick.day.from.2026-11-10"))
+        rt.clickId("datepick.day.from.2026-11-10")
+        assertEquals("2026-11-10", rt.state.text("from"))
+    }
 }

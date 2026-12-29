@@ -23,4 +23,5 @@ enum class VirtualKeyboardAction {
     MOVE_RIGHT,
     VOICE,
     MODIFIER,
+    TOGGLE_WINDOW_CHROME,
 }

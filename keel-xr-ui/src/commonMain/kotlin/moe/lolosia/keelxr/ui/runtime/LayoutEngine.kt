@@ -134,6 +134,9 @@ object LayoutEngine {
             is UiNode.Spinner -> measureSpinner(node, constraints, theme)
             is UiNode.Snackbar -> measureSnackbar(node, constraints, theme)
             is UiNode.AlertDialog -> measureAlertDialog(node, constraints, theme)
+            is UiNode.Dropdown -> measureDropdown(node, constraints, theme)
+            is UiNode.Table -> measureTable(node, constraints, theme)
+            is UiNode.DatePicker -> measureDatePicker(node, constraints, theme)
         }
     }
 
@@ -754,6 +757,69 @@ object LayoutEngine {
             )
         }
         box.slots = slots
+        return box
+    }
+
+    private data class FieldShell(
+        val width: Float,
+        val height: Float,
+        val fieldOffsetY: Float,
+        val fieldHeight: Float,
+    )
+
+    /** 单选字段（Dropdown / DatePicker）与 TextField 单行形态一致：标题 + 输入框 + 错误行。 */
+    private fun measureFieldShell(
+        modifier: Modifier,
+        label: String,
+        errorText: String,
+        constraints: LayoutConstraints,
+        theme: VrcTheme,
+    ): FieldShell {
+        val style = theme.style
+        val padH = modifier.paddingStart + modifier.paddingEnd
+        val padV = modifier.paddingTop + modifier.paddingBottom
+        val captionLine = style.fontSizeCaption * 1.45f
+        val labelHeight = if (label.isNotEmpty()) captionLine + style.fieldLabelGap else 0f
+        val errorHeight = if (errorText.isNotEmpty()) captionLine + 2f else 0f
+        val fieldBase = style.fieldHeight
+        val width = resolveWidth(modifier, 260f + padH, constraints)
+        val overall = resolveHeight(modifier, labelHeight + fieldBase + errorHeight + padV, constraints)
+        val fieldH = max(0f, overall - padV - labelHeight - errorHeight)
+        return FieldShell(width, overall, modifier.paddingTop + labelHeight, fieldH)
+    }
+
+    private fun measureDropdown(node: UiNode.Dropdown, constraints: LayoutConstraints, theme: VrcTheme): LayoutBox {
+        val shell = measureFieldShell(node.modifier, node.label, node.errorText, constraints, theme)
+        return LayoutBox(node).apply {
+            width = shell.width
+            height = shell.height
+            fieldOffsetY = shell.fieldOffsetY
+            fieldHeight = shell.fieldHeight
+        }
+    }
+
+    private fun measureDatePicker(node: UiNode.DatePicker, constraints: LayoutConstraints, theme: VrcTheme): LayoutBox {
+        val shell = measureFieldShell(node.modifier, node.label, "", constraints, theme)
+        return LayoutBox(node).apply {
+            width = shell.width
+            height = shell.height
+            fieldOffsetY = shell.fieldOffsetY
+            fieldHeight = shell.fieldHeight
+        }
+    }
+
+    private fun measureTable(node: UiNode.Table, constraints: LayoutConstraints, theme: VrcTheme): LayoutBox {
+        val modifier = node.modifier
+        val style = theme.style
+        val box = LayoutBox(node)
+        val padH = modifier.paddingStart + modifier.paddingEnd
+        val padV = modifier.paddingTop + modifier.paddingBottom
+        val fill = if (modifier.widthDp == null && !modifier.fillMaxWidth) modifier.copy(fillMaxWidth = true) else modifier
+        box.width = resolveWidth(fill, constraints.maxWidth, constraints).let { max(0f, it) }
+        if (box.width < 1f) box.width = max(0f, constraints.maxWidth - padH)
+        val headerH = if (node.columns.isEmpty()) 0f else style.tableHeaderHeight
+        val bodyH = if (node.rows.isEmpty()) style.tableRowHeight else node.rows.size * style.tableRowHeight
+        box.height = resolveHeight(modifier, headerH + bodyH + padV, constraints)
         return box
     }
 

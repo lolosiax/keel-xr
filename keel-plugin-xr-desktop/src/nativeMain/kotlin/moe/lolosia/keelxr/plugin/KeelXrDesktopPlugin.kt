@@ -6,8 +6,15 @@ import keelxrdesktop.KEEL_XR_DESKTOP_EVENT_FILE_DROP
 import keelxrdesktop.KEEL_XR_DESKTOP_EVENT_FOCUS
 import keelxrdesktop.KEEL_XR_DESKTOP_EVENT_KEY_BACKSPACE
 import keelxrdesktop.KEEL_XR_DESKTOP_EVENT_KEY_CHAR
+import keelxrdesktop.KEEL_XR_DESKTOP_EVENT_KEY_DELETE
+import keelxrdesktop.KEEL_XR_DESKTOP_EVENT_KEY_DOWN
+import keelxrdesktop.KEEL_XR_DESKTOP_EVENT_KEY_END
 import keelxrdesktop.KEEL_XR_DESKTOP_EVENT_KEY_ENTER
 import keelxrdesktop.KEEL_XR_DESKTOP_EVENT_KEY_ESC
+import keelxrdesktop.KEEL_XR_DESKTOP_EVENT_KEY_HOME
+import keelxrdesktop.KEEL_XR_DESKTOP_EVENT_KEY_LEFT
+import keelxrdesktop.KEEL_XR_DESKTOP_EVENT_KEY_RIGHT
+import keelxrdesktop.KEEL_XR_DESKTOP_EVENT_KEY_UP
 import keelxrdesktop.KEEL_XR_DESKTOP_EVENT_POINTER_DOWN
 import keelxrdesktop.KEEL_XR_DESKTOP_EVENT_POINTER_MOVE
 import keelxrdesktop.KEEL_XR_DESKTOP_EVENT_POINTER_UP
@@ -329,6 +336,13 @@ class KeelXrDesktopPlugin : Plugin {
             KEEL_XR_DESKTOP_EVENT_KEY_BACKSPACE -> forwardKey(DesktopInputType.KEY_BACKSPACE)
             KEEL_XR_DESKTOP_EVENT_KEY_ENTER -> forwardKey(DesktopInputType.KEY_ENTER)
             KEEL_XR_DESKTOP_EVENT_KEY_ESC -> forwardKey(DesktopInputType.KEY_ESCAPE)
+            KEEL_XR_DESKTOP_EVENT_KEY_DELETE -> forwardKey(DesktopInputType.KEY_DELETE)
+            KEEL_XR_DESKTOP_EVENT_KEY_LEFT -> forwardKey(DesktopInputType.KEY_LEFT)
+            KEEL_XR_DESKTOP_EVENT_KEY_RIGHT -> forwardKey(DesktopInputType.KEY_RIGHT)
+            KEEL_XR_DESKTOP_EVENT_KEY_UP -> forwardKey(DesktopInputType.KEY_UP)
+            KEEL_XR_DESKTOP_EVENT_KEY_DOWN -> forwardKey(DesktopInputType.KEY_DOWN)
+            KEEL_XR_DESKTOP_EVENT_KEY_HOME -> forwardKey(DesktopInputType.KEY_HOME)
+            KEEL_XR_DESKTOP_EVENT_KEY_END -> forwardKey(DesktopInputType.KEY_END)
             KEEL_XR_DESKTOP_EVENT_FILE_DROP -> {
                 val page = selectedPage() ?: return
                 sendInput(

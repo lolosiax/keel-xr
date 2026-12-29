@@ -26,6 +26,9 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
 
     var theme: VrcTheme = initialTheme
         private set
+    /** 全局系统主题配色 id；空串表示内置默认（蓝白云母）。 */
+    var themeId: String = ""
+        private set
     var operateMode: Boolean = false
         private set
     var activeKey: String? = null
@@ -122,6 +125,34 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
 
     fun setTheme(value: VrcTheme) {
         theme = value
+        themeId = VrcColorSchemePresets.byId(value.colors.id)?.id.orEmpty()
+    }
+
+    /** 切换系统主题（空串恢复默认）；所有未单独指定主题的窗口跟随变化。 */
+    fun applyThemeId(id: String): Boolean {
+        val normalized = id.takeIf { it.isNotBlank() && VrcColorSchemePresets.byId(it) != null }.orEmpty()
+        if (normalized == themeId) return false
+        themeId = normalized
+        theme = VrcTheme(VrcColorSchemePresets.byId(normalized) ?: VrcColorSchemePresets.default)
+        return true
+    }
+
+    /** 给单个窗口指定主题配色；空串表示自动跟随系统主题。 */
+    fun setWindowThemeId(key: String, themeId: String): Boolean {
+        val entry = window(key) ?: return false
+        val normalized = themeId.takeIf { it.isNotBlank() && VrcColorSchemePresets.byId(it) != null }.orEmpty()
+        if (entry.declaration.themeId == normalized) return false
+        entry.declaration = entry.declaration.copy(themeId = normalized)
+        return true
+    }
+
+    fun systemThemeLabel(): String =
+        VrcColorSchemePresets.byId(themeId)?.displayName ?: "自动（${VrcColorSchemePresets.default.displayName}）"
+
+    private fun cycleThemeId(current: String): String {
+        val ids = listOf("") + VrcColorSchemePresets.all.map { it.id }
+        val index = ids.indexOf(current)
+        return ids[(index + 1).mod(ids.size)]
     }
 
     fun setShowTitleInReadOnly(value: Boolean) {
@@ -631,7 +662,8 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
 
     /** 视觉状态签名（悬停/提示/工具栏/锁定/DPI/尺寸等）；宿主据此判断是否需要重绘合成帧。 */
     fun visualSignature(): Int {
-        var h = operateMode.hashCode()
+        var h = themeId.hashCode()
+        h = h * 31 + operateMode.hashCode()
         h = h * 31 + (activeKey?.hashCode() ?: 0)
         h = h * 31 + showTitleInReadOnly.hashCode()
         h = h * 31 + theme.colors.id.hashCode()
@@ -789,6 +821,8 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
             WindowSettingsId.SHOW_TITLE -> setShowTitleInReadOnly(!showTitleInReadOnly)
             WindowSettingsId.AUTO_EXPAND -> setAutoExpandToolbar(!autoExpandToolbar)
             WindowSettingsId.OPACITY -> setOpacity(entry.key, entry.opacity + sign * 0.05f)
+            WindowSettingsId.SYSTEM_THEME -> applyThemeId(cycleThemeId(themeId))
+            WindowSettingsId.WINDOW_THEME -> setWindowThemeId(entry.key, cycleThemeId(entry.declaration.themeId))
             WindowSettingsId.PLACEMENT -> setPlacementInternal(
                 entry,
                 if (entry.placement == WindowPlacementMode.WORLD) WindowPlacementMode.FOLLOW_HEAD else WindowPlacementMode.WORLD,

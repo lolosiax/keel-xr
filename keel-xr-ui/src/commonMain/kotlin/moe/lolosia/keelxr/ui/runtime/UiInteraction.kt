@@ -14,6 +14,8 @@ object UiInteraction {
             is UiNode.Slider -> node.id.takeIf { it.isNotEmpty() && node.enabled }
             is UiNode.Chip -> node.id.takeIf { it.isNotEmpty() && node.enabled }
             is UiNode.ListItem -> node.id.takeIf { it.isNotEmpty() && node.enabled }
+            is UiNode.Dropdown -> node.id.takeIf { it.isNotEmpty() && node.enabled }
+            is UiNode.DatePicker -> node.id.takeIf { it.isNotEmpty() && node.enabled }
             else -> null
         }
         if (widgetId != null) return widgetId
@@ -66,6 +68,8 @@ object UiInteraction {
         is UiNode.Rating -> !node.readOnly && node.enabled && node.max > 0
         is UiNode.Snackbar -> node.actionText.isNotEmpty() && node.onAction != null
         is UiNode.AlertDialog -> true
+        is UiNode.Dropdown -> node.enabled && node.options.isNotEmpty()
+        is UiNode.DatePicker -> node.enabled && node.onChange != null
         else -> interactiveId(node) != null
     }
 }

@@ -5,6 +5,8 @@ enum class WindowSettingsId {
     SHOW_TITLE,
     AUTO_EXPAND,
     OPACITY,
+    SYSTEM_THEME,
+    WINDOW_THEME,
     PLACEMENT,
     KEEP_HORIZON,
     CURVED,

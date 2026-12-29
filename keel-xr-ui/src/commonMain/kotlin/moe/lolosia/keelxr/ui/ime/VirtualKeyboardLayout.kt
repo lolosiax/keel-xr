@@ -285,21 +285,21 @@ object VirtualKeyboardLayout {
 
     private fun traditionalBottomRow(state: VirtualKeyboardState): List<VirtualKey> {
         val symbolPage = state.page == VirtualKeyboardPage.SYMBOLS
-        // 符号键固定左下角；锁定/解锁只在符号页出现并排在符号键右侧，空出的 1 位由空格补足。
-        val spaceWeight = if (symbolPage) 6.5f else 7.5f
+        // 符号键固定左下角；锁定/解锁只在符号页出现并排在符号键右侧，空出的权重由空格补足。
+        // VR 模式底排：左 Alt 右侧插入输入法键，最右下角改为“窗口控件”显示/隐藏切换键。
+        val spaceWeight = if (symbolPage) 5.5f else 6.5f
         return buildList {
             add(symbolKey(state, weight = 1f))
             if (symbolPage) add(lockKey(state, weight = 1f))
             add(functionKey("vk.alt.left", "Alt", VirtualKeyboardAction.MODIFIER, weight = 1f))
-            // 语言键放在原语音键位置（左 Alt 与空格之间）
+            add(inputMethodKey(state, weight = 1f))
             add(languageKey(state, weight = 1f))
             add(VirtualKey("vk.space", "空格", VirtualKeyboardAction.SPACE, text = " ", weight = spaceWeight))
             add(functionKey("vk.alt.right", "Alt", VirtualKeyboardAction.MODIFIER, weight = 1f))
             add(arrowKey("vk.arrow.left", VirtualKeyboardAction.MOVE_LEFT, VirtualKeyIcon.ARROW_LEFT, weight = 1f))
             add(arrowKey("vk.arrow.down", VirtualKeyboardAction.MOVE_DOWN, VirtualKeyIcon.ARROW_DOWN, weight = 1f))
             add(arrowKey("vk.arrow.right", VirtualKeyboardAction.MOVE_RIGHT, VirtualKeyIcon.ARROW_RIGHT, weight = 1f))
-            // 输入法切换键移到右方向键右侧，补足 1 位使方向键与上行对齐
-            add(inputMethodKey(state, weight = 1f))
+            add(windowChromeKey(state, weight = 1f))
         }
     }
 
@@ -441,6 +441,15 @@ object VirtualKeyboardLayout {
         action = VirtualKeyboardAction.SWITCH_LANGUAGE,
         weight = weight,
         hint = "语言",
+        hintCorner = true,
+    )
+
+    private fun windowChromeKey(state: VirtualKeyboardState, weight: Float): VirtualKey = VirtualKey(
+        id = "vk.window_chrome",
+        label = "窗口控件",
+        action = VirtualKeyboardAction.TOGGLE_WINDOW_CHROME,
+        weight = weight,
+        hint = if (state.windowChromeVisible) "隐藏" else "显示",
         hintCorner = true,
     )
 }

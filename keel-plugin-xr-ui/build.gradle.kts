@@ -84,10 +84,14 @@ kotlin {
 
 val copyNative by tasks.registering(Sync::class) {
     group = "keel"
-    description = "把 keel_xr_openvr.dll 复制进插件资源目录"
+    description = "把 keel_xr_openvr.dll 与 keel_xr_ime_host.dll 复制进插件资源目录"
     dependsOn(":keel-xr-openvr:nativeBuild")
+    dependsOn(":keel-xr-ui-preview:imeNativeBuild")
     from(rootProject.layout.projectDirectory.dir("keel-xr-openvr/build/cmake/Release")) {
         include("keel_xr_openvr.dll")
+    }
+    from(rootProject.layout.projectDirectory.dir("keel-xr-ui-preview/build/native/cmake/Release")) {
+        include("keel_xr_ime_host.dll")
     }
     into(layout.buildDirectory.dir("generated/pluginResources/native"))
 }

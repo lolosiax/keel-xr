@@ -8,4 +8,7 @@ data class HitTarget(
     val y: Float,
     val width: Float,
     val height: Float,
+    /** TextField 输入区相对节点顶部的偏移与高度（布局时写入，用于多行光标命中）。 */
+    val fieldOffsetY: Float = 0f,
+    val fieldHeight: Float = 0f,
 )

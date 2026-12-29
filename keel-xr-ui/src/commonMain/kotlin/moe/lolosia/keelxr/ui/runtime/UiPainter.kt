@@ -101,6 +101,31 @@ object UiPainter {
             is UiNode.Rating -> paintRating(box, node, theme, runtime, out)
             is UiNode.Snackbar -> paintSnackbar(box, node, theme, runtime, out)
             is UiNode.AlertDialog -> paintAlertDialog(box, node, theme, runtime, out)
+            is UiNode.Dropdown -> paintSelectorField(
+                box = box,
+                label = node.label,
+                value = node.value,
+                placeholder = node.placeholder,
+                errorText = node.errorText,
+                enabled = node.enabled,
+                open = runtime.openDropdownId == node.id,
+                hovered = hovered,
+                theme = theme,
+                out = out,
+            )
+            is UiNode.DatePicker -> paintSelectorField(
+                box = box,
+                label = node.label,
+                value = node.value,
+                placeholder = node.placeholder,
+                errorText = "",
+                enabled = node.enabled,
+                open = runtime.openDatePickerId == node.id,
+                hovered = hovered,
+                theme = theme,
+                out = out,
+            )
+            is UiNode.Table -> paintTable(box, node, theme, out)
             is UiNode.Divider -> {
                 out += DrawCommand.RoundRect(
                     x = box.x,
@@ -570,16 +595,32 @@ object UiPainter {
         if (node.multiline) {
             val baseText = if (node.value.isEmpty()) "" else if (masked) "•".repeat(node.value.length) else node.value
             val composed = if (preedit.isNotEmpty()) baseText + preedit else baseText
-            val lines = if (isPlaceholder) listOf(node.placeholder) else UiTextMetrics.wrapLines(composed, fontSize, style.weightRegular, innerW)
+            val composedCaret = (caret + preeditCursor).coerceIn(0, composed.length)
+            val slices = if (isPlaceholder) {
+                listOf(UiTextMetrics.Slice(0, 0))
+            } else {
+                UiTextMetrics.layoutSlices(composed, fontSize, style.weightRegular, innerW)
+            }
             val maxLines = max(1, floor((fieldH - padY * 2f + 0.5f) / lineHeight).toInt())
-            // 超出可视行数时滚动到末尾，保证正在输入的光标行可见
-            val firstLine = max(0, lines.size - maxLines)
-            val visible = lines.drop(firstLine).take(maxLines)
-            for ((i, line) in visible.withIndex()) {
-                if (line.isEmpty()) continue
+            val maxTop = max(0, slices.size - maxLines)
+            val caretLineIndex = if (isPlaceholder) 0 else UiTextMetrics.sliceIndexOfCaret(slices, composedCaret)
+            var top = runtime.multilineTopLines[node.id] ?: maxTop
+            if (focusedEditing) {
+                if (caretLineIndex < top) top = caretLineIndex
+                if (caretLineIndex >= top + maxLines) top = caretLineIndex - maxLines + 1
+            } else {
+                top = maxTop
+            }
+            top = top.coerceIn(0, maxTop)
+            runtime.multilineTopLines[node.id] = top
+            val visibleCount = min(maxLines, slices.size - top)
+            for (vis in 0 until visibleCount) {
+                val slice = slices[top + vis]
+                if (slice.end <= slice.start) continue
+                val line = composed.substring(slice.start, slice.end)
                 out += DrawCommand.Text(
                     x = fieldX + padX,
-                    y = fieldY + padY + i * lineHeight,
+                    y = fieldY + padY + vis * lineHeight,
                     text = line,
                     fontSize = fontSize,
                     color = textColor,
@@ -587,13 +628,20 @@ object UiPainter {
                     maxHeight = 0f,
                 )
             }
-            if (focused && enabled) {
-                val caretLine = (lines.size - 1 - firstLine).coerceIn(0, max(0, visible.size - 1))
-                val caretText = if (isPlaceholder) "" else lines.getOrNull(lines.size - 1).orEmpty()
-                val caretX = (fieldX + padX + UiTextMetrics.lineWidth(caretText, fontSize, style.weightRegular) + 1f)
-                    .coerceAtMost(fieldX + fieldW - padX - rightReserve - 1f)
-                val caretY = fieldY + padY + caretLine * lineHeight
-                out += DrawCommand.Line(caretX, caretY + 3f, caretX, caretY + lineHeight - 3f, colors.accent, 1.6f)
+            if (focusedEditing) {
+                val caretVis = caretLineIndex - top
+                if (caretVis in 0 until maxLines) {
+                    val slice = slices.getOrNull(caretLineIndex)
+                    val prefix = if (isPlaceholder || slice == null) {
+                        ""
+                    } else {
+                        composed.substring(slice.start, composedCaret.coerceIn(slice.start, slice.end))
+                    }
+                    val caretX = (fieldX + padX + UiTextMetrics.lineWidth(prefix, fontSize, style.weightRegular) + 1f)
+                        .coerceAtMost(fieldX + fieldW - padX - rightReserve - 1f)
+                    val caretY = fieldY + padY + caretVis * lineHeight
+                    out += DrawCommand.Line(caretX, caretY + 3f, caretX, caretY + lineHeight - 3f, colors.accent, 1.6f)
+                }
             }
         } else if (focusedEditing) {
             // 聚焦单行输入框：组合串按光标插入显示，并在过宽时横向滚动保持光标可见
@@ -610,16 +658,24 @@ object UiPainter {
             val scroll = if (caretLogical > innerW - 2f) caretLogical - innerW + 2f else 0f
             val originX = fieldX + padX - scroll
             val textTop = fieldY + (fieldH - lineHeight) / 2f
-            if (isPlaceholder) {
-                out += DrawCommand.Text(
-                    x = originX,
-                    y = textTop,
-                    text = node.placeholder,
-                    fontSize = fontSize,
-                    color = textColor,
-                    maxWidth = 0f,
-                    maxHeight = 0f,
-                )
+            val shownSingle = when {
+                isPlaceholder -> node.placeholder
+                masked -> "•".repeat(node.value.length)
+                else -> node.value.replace('\n', ' ')
+            }
+            if (preeditShown.isEmpty()) {
+                // 无组合串时整行一次绘制，避免按测量宽度拆分 before/after 与实际字形不一致导致文字间出现缝隙
+                if (shownSingle.isNotEmpty()) {
+                    out += DrawCommand.Text(
+                        x = originX,
+                        y = textTop,
+                        text = shownSingle,
+                        fontSize = fontSize,
+                        color = textColor,
+                        maxWidth = 0f,
+                        maxHeight = 0f,
+                    )
+                }
             } else {
                 if (before.isNotEmpty()) {
                     out += DrawCommand.Text(
@@ -1659,6 +1715,234 @@ object UiPainter {
                 fontSize = style.fontSizeLabel,
                 color = if (clickable) colors.accent else colors.textSecondary,
                 weight = style.weightSemiBold,
+            )
+        }
+    }
+
+    /** 下拉框 / 日期框的收起态：沿用 TextField 的标题、输入框与错误行排版，右侧显示下拉箭头。 */
+    private fun paintSelectorField(
+        box: LayoutBox,
+        label: String,
+        value: String,
+        placeholder: String,
+        errorText: String,
+        enabled: Boolean,
+        open: Boolean,
+        hovered: Boolean,
+        theme: VrcTheme,
+        out: MutableList<DrawCommand>,
+    ) {
+        val colors = theme.colors
+        val style = theme.style
+        val modifier = box.node.modifier
+        val captionSize = style.fontSizeCaption
+        val captionLine = captionSize * 1.45f
+        if (label.isNotEmpty()) {
+            out += DrawCommand.Text(
+                x = box.x + modifier.paddingStart + 2f,
+                y = box.y + modifier.paddingTop,
+                text = label,
+                fontSize = captionSize,
+                color = when {
+                    !enabled -> colors.textSecondary.withAlpha(0.5f)
+                    errorText.isNotEmpty() -> colors.danger
+                    open -> colors.accent
+                    else -> colors.textSecondary
+                },
+                weight = style.weightMedium,
+                maxWidth = max(0f, box.width - modifier.paddingStart - modifier.paddingEnd - 4f),
+                maxHeight = captionLine + 2f,
+            )
+        }
+        val fieldX = box.x + modifier.paddingStart
+        val fieldW = max(0f, box.width - modifier.paddingStart - modifier.paddingEnd)
+        val fieldY = box.y + box.fieldOffsetY
+        val fieldH = if (box.fieldHeight > 0f) box.fieldHeight else style.fieldHeight
+        val borderColor = when {
+            !enabled -> colors.outline.withAlpha(0.4f)
+            errorText.isNotEmpty() -> colors.danger
+            open -> colors.accent
+            hovered -> colors.accent.withAlpha(0.5f)
+            else -> colors.outline
+        }
+        val borderWidth = when {
+            open -> 2f
+            errorText.isNotEmpty() -> 1.6f
+            else -> 1f
+        }
+        out += DrawCommand.RoundRect(
+            x = fieldX,
+            y = fieldY,
+            width = fieldW,
+            height = fieldH,
+            radius = style.radiusControl,
+            fill = colors.surface.withAlpha(if (enabled) 0.92f else 0.55f),
+            border = borderColor,
+            borderWidth = borderWidth,
+        )
+        val padX = style.space16
+        val arrowReserve = 30f
+        val innerW = max(0f, fieldW - padX * 2f - arrowReserve)
+        val fontSize = style.fontSizeInput
+        val lineHeight = fontSize * 1.45f
+        val textColor = when {
+            !enabled -> colors.textSecondary.withAlpha(0.5f)
+            value.isEmpty() -> colors.textSecondary.withAlpha(0.65f)
+            else -> colors.textPrimary
+        }
+        val shown = UiTextMetrics.ellipsize(
+            (value.ifEmpty { placeholder }).replace('\n', ' '),
+            fontSize,
+            style.weightRegular,
+            innerW,
+        )
+        if (shown.isNotEmpty()) {
+            out += DrawCommand.Text(
+                x = fieldX + padX,
+                y = fieldY + (fieldH - lineHeight) / 2f,
+                text = shown,
+                fontSize = fontSize,
+                color = textColor,
+                maxWidth = innerW,
+                maxHeight = lineHeight + 1f,
+            )
+        }
+        IconRegistry.draw(
+            out = out,
+            name = "chevronDown",
+            cx = fieldX + fieldW - padX - 8f,
+            cy = fieldY + fieldH / 2f,
+            size = 16f,
+            color = when {
+                !enabled -> colors.textSecondary.withAlpha(0.4f)
+                open -> colors.accent
+                else -> colors.textSecondary
+            },
+        )
+        if (errorText.isNotEmpty()) {
+            out += DrawCommand.Text(
+                x = fieldX + 2f,
+                y = box.y + box.height - captionLine,
+                text = errorText,
+                fontSize = captionSize,
+                color = colors.danger,
+                maxWidth = fieldW,
+                maxHeight = captionLine + 2f,
+            )
+        }
+    }
+
+    private fun paintTable(
+        box: LayoutBox,
+        node: UiNode.Table,
+        theme: VrcTheme,
+        out: MutableList<DrawCommand>,
+    ) {
+        val colors = theme.colors
+        val style = theme.style
+        val modifier = box.node.modifier
+        val x0 = box.x + modifier.paddingStart
+        val y0 = box.y + modifier.paddingTop
+        val totalW = max(0f, box.width - modifier.paddingStart - modifier.paddingEnd)
+        if (node.columns.isEmpty() || totalW <= 1f) return
+        val weightSum = node.columns.sumOf { it.weight.coerceAtLeast(0.01f).toDouble() }.toFloat()
+        val widths = node.columns.map { totalW * it.weight.coerceAtLeast(0.01f) / weightSum }
+        val headerH = style.tableHeaderHeight
+        out += DrawCommand.RoundRect(
+            x = x0,
+            y = y0,
+            width = totalW,
+            height = headerH,
+            radius = style.radiusControl,
+            fill = colors.accentSoft.withAlpha(if (colors.isDark) 0.5f else 0.75f),
+        )
+        val headerFont = style.fontSizeCaption
+        var colX = x0
+        for ((i, column) in node.columns.withIndex()) {
+            val cw = widths.getOrElse(i) { 0f }
+            val maxW = max(0f, cw - 20f)
+            val text = UiTextMetrics.ellipsize(column.label, headerFont, style.weightSemiBold, maxW)
+            val tw = UiTextMetrics.lineWidth(text, headerFont, style.weightSemiBold)
+            val tx = when (column.align) {
+                TextAlign.Center -> colX + (cw - tw) / 2f
+                TextAlign.Right -> colX + cw - 10f - tw
+                else -> colX + 10f
+            }
+            out += DrawCommand.Text(
+                x = tx,
+                y = y0 + (headerH - headerFont * 1.45f) / 2f,
+                text = text,
+                fontSize = headerFont,
+                color = colors.textSecondary,
+                weight = style.weightSemiBold,
+                maxWidth = maxW,
+                maxHeight = headerFont * 1.45f + 1f,
+            )
+            colX += cw
+        }
+        val rowH = style.tableRowHeight
+        if (node.rows.isEmpty()) {
+            val emptyFont = style.fontSizeBody
+            val emptyY = y0 + headerH + max(0f, (rowH - emptyFont * 1.45f) / 2f)
+            out += DrawCommand.Text(
+                x = x0 + 10f,
+                y = emptyY,
+                text = UiTextMetrics.ellipsize(node.emptyText.ifEmpty { "暂无数据" }, emptyFont, style.weightRegular, max(0f, totalW - 20f)),
+                fontSize = emptyFont,
+                color = colors.textSecondary,
+                maxWidth = max(0f, totalW - 20f),
+                maxHeight = emptyFont * 1.45f + 1f,
+            )
+            return
+        }
+        val cellFont = style.fontSizeBody
+        val cellLine = cellFont * 1.45f
+        for ((rowIndex, row) in node.rows.withIndex()) {
+            val rowY = y0 + headerH + rowIndex * rowH
+            if (rowIndex % 2 == 1) {
+                out += DrawCommand.RoundRect(
+                    x = x0,
+                    y = rowY,
+                    width = totalW,
+                    height = rowH,
+                    radius = 0f,
+                    fill = colors.surfaceAlt.withAlpha(if (colors.isDark) 0.28f else 0.45f),
+                )
+            }
+            var cellX = x0
+            for (i in node.columns.indices) {
+                val cw = widths.getOrElse(i) { 0f }
+                val column = node.columns[i]
+                val maxW = max(0f, cw - 20f)
+                val raw = row.getOrNull(i).orEmpty()
+                val text = UiTextMetrics.ellipsize(raw, cellFont, style.weightRegular, maxW)
+                val tw = UiTextMetrics.lineWidth(text, cellFont, style.weightRegular)
+                val tx = when (column.align) {
+                    TextAlign.Center -> cellX + (cw - tw) / 2f
+                    TextAlign.Right -> cellX + cw - 10f - tw
+                    else -> cellX + 10f
+                }
+                if (text.isNotEmpty()) {
+                    out += DrawCommand.Text(
+                        x = tx,
+                        y = rowY + (rowH - cellLine) / 2f,
+                        text = text,
+                        fontSize = cellFont,
+                        color = colors.textPrimary,
+                        weight = style.weightRegular,
+                        maxWidth = maxW,
+                        maxHeight = cellLine + 1f,
+                    )
+                }
+                cellX += cw
+            }
+            out += DrawCommand.Line(
+                x1 = x0,
+                y1 = rowY + rowH,
+                x2 = x0 + totalW,
+                y2 = rowY + rowH,
+                width = 1f,
+                color = colors.outline.withAlpha(0.45f),
             )
         }
     }
