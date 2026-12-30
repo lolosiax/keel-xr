@@ -8,7 +8,9 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import moe.lolosia.keelxr.ui.graphics.DrawCommand
 import moe.lolosia.keelxr.ui.ime.KeyboardControl
+import moe.lolosia.keelxr.ui.ime.KeyboardInputTarget
 import moe.lolosia.keelxr.ui.ime.SymbolCategory
+import moe.lolosia.keelxr.ui.ime.XrKeyboardPopup
 import moe.lolosia.keelxr.ui.ime.VirtualKeyboardAction
 import moe.lolosia.keelxr.ui.ime.VirtualKeyboardCompositor
 import moe.lolosia.keelxr.ui.ime.VirtualKeyboardGeometry
@@ -27,6 +29,20 @@ import moe.lolosia.keelxr.ui.theme.VrcColorSchemePresets
 import moe.lolosia.keelxr.ui.theme.VrcTheme
 
 class ImeDemoTest {
+
+    private class RecordingKeyboardTarget : KeyboardInputTarget {
+        val text = StringBuilder()
+        override fun insertText(text: String): Boolean {
+            this.text.append(text)
+            return true
+        }
+        override fun onKeyBackspace(): Boolean = true
+        override fun onKeyEnter(): Boolean = true
+        override fun onKeyDelete(): Boolean = true
+        override fun focusNextTextField(): Boolean = true
+        override fun clearFocus(): Boolean = true
+        override fun moveCaret(delta: Int): Boolean = true
+    }
 
     private class FieldScreen : UiScreen {
         override fun build(ui: UiScope, runtime: UiRuntime) {
@@ -412,6 +428,49 @@ class ImeDemoTest {
         assertTrue(popup.state.shifted)
         assertTrue(popup.render().commands.isNotEmpty())
         assertTrue(popup.version > 0)
+    }
+
+    @Test
+    fun xrKeyboardMultiPointerHoldShiftTypesUppercase() {
+        val popup = XrKeyboardPopup(VrcTheme(VrcColorSchemePresets.BlueWhite))
+        val target = RecordingKeyboardTarget()
+        fun keyCenter(id: String): Pair<Float, Float> {
+            val layout = VirtualKeyboardGeometry.layout(
+                popup.surfaceWidthDp,
+                popup.surfaceHeightDp,
+                popup.state,
+                emptyList(),
+            )
+            val key = layout.keys.first { it.key.id == id }
+            return key.rect.centerX / popup.surfaceWidthDp to key.rect.centerY / popup.surfaceHeightDp
+        }
+        fun click(id: String, pointer: Int) {
+            val (x, y) = keyCenter(id)
+            assertTrue(popup.onPointerDown(x, y, pointer))
+            assertTrue(popup.onPointerUp(x, y, target, pointer))
+        }
+        // 先切到英文布局，避免 Shift 轻点切换语言干扰握持上档断言
+        click("vk.language", pointer = 0)
+        assertEquals(VirtualKeyboardLanguage.ENGLISH, popup.state.language)
+
+        // 指针 1 按住 Shift：立即临时上档
+        val (sx, sy) = keyCenter("vk.shift.left")
+        assertTrue(popup.onPointerDown(sx, sy, pointer = 1))
+        assertTrue(popup.state.shifted)
+
+        // 指针 2 同时按 A：应输出大写 A，且仍保持 Shift 握持状态
+        click("vk.letter.r2.a", pointer = 2)
+        assertEquals("A", target.text.toString())
+        assertTrue(popup.state.shifted)
+
+        // 指针 1 松开 Shift：清理上档，不触发轻点切换语言
+        assertTrue(popup.onPointerUp(sx, sy, target, pointer = 1))
+        assertFalse(popup.state.shifted)
+        assertEquals(VirtualKeyboardLanguage.ENGLISH, popup.state.language)
+
+        // 松开 Shift 后再按 B 恢复小写
+        click("vk.letter.r3.b", pointer = 0)
+        assertEquals("Ab", target.text.toString())
     }
 
     @Test

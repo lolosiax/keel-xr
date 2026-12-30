@@ -57,6 +57,9 @@ class WindowEntry(
     var hoveredButton: WindowChromeButton? = null
     var hoverButtonSinceMs: Long = 0L
     var pressedButton: WindowChromeButton? = null
+    /** 当前按下窗口按钮 / 拖拽所属的指针身份，多指针同时操作时只允许发起指针驱动状态。 */
+    var pressedButtonPointer: Int = 0
+    var dragPointer: Int = 0
     var tooltipButton: WindowChromeButton? = null
     var tooltipText: String? = null
     var stripHover: Boolean = false

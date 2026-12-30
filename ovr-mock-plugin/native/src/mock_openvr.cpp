@@ -1027,10 +1027,13 @@ void CompositeOverlaysToBuffer(uint8_t* target, int target_w, int target_h, cons
     }
 }
 
-void PushOverlayMouseEvent(uint32_t handle, vr::EVREventType type, int x, int y_top, uint32_t button, int image_height) {
+void PushOverlayMouseEvent(uint32_t handle, vr::EVREventType type, int x, int y_top, uint32_t button,
+                           int image_height, int32_t device_index = 0) {
     vr::VREvent_t event = {};
     event.eventType = type;
     event.eventAgeSeconds = 0.0f;
+    // 追踪设备索引映射指针身份：0=默认鼠标，1=左手，2=右手（与 GetControllerRoleForTrackedDeviceIndex 一致）
+    event.trackedDeviceIndex = static_cast<vr::TrackedDeviceIndex_t>(device_index);
     event.data.mouse.x = static_cast<float>(x);
     // OpenVR 鼠标坐标左下原点；vrc-panel 再翻回 RmlUi 左上原点
     event.data.mouse.y = static_cast<float>(std::max(image_height - 1 - y_top, 0));
@@ -2716,27 +2719,39 @@ HttpReply HandleHttpCommand(const std::string& path, const std::string& body) {
         uint32_t button = vr::VRMouseButton_Left;
         if (button_name == "right") button = vr::VRMouseButton_Right;
         else if (button_name == "middle") button = vr::VRMouseButton_Middle;
+        // 多点触控：pointer/hand 选择独立指针（0 默认鼠标，1 左手激光，2 右手激光），默认 0 保持旧行为
+        int32_t pointer = 0;
+        bool has_pointer = false;
+        const double pointer_number = JsonNumber(body, "pointer", 0.0, &has_pointer);
+        if (has_pointer) pointer = static_cast<int32_t>(pointer_number);
+        const std::string hand = JsonString(body, "hand", "");
+        if (hand == "left" || hand == "0") pointer = 1;
+        else if (hand == "right" || hand == "1") pointer = 2;
+        if (pointer < 0 || pointer > 2) {
+            return JsonReply(400, "{\"ok\":false,\"error\":\"pointer must be 0(default)|1(left)|2(right)\"}");
+        }
         if (type == "move") {
-            PushOverlayMouseEvent(handle, vr::VREvent_MouseMove, px, py, 0, height);
+            PushOverlayMouseEvent(handle, vr::VREvent_MouseMove, px, py, 0, height, pointer);
         } else if (type == "down") {
-            PushOverlayMouseEvent(handle, vr::VREvent_MouseButtonDown, px, py, button, height);
+            PushOverlayMouseEvent(handle, vr::VREvent_MouseButtonDown, px, py, button, height, pointer);
         } else if (type == "up") {
-            PushOverlayMouseEvent(handle, vr::VREvent_MouseButtonUp, px, py, button, height);
+            PushOverlayMouseEvent(handle, vr::VREvent_MouseButtonUp, px, py, button, height, pointer);
         } else if (type == "click") {
-            PushOverlayMouseEvent(handle, vr::VREvent_MouseMove, px, py, 0, height);
-            PushOverlayMouseEvent(handle, vr::VREvent_MouseButtonDown, px, py, button, height);
-            PushOverlayMouseEvent(handle, vr::VREvent_MouseButtonUp, px, py, button, height);
+            PushOverlayMouseEvent(handle, vr::VREvent_MouseMove, px, py, 0, height, pointer);
+            PushOverlayMouseEvent(handle, vr::VREvent_MouseButtonDown, px, py, button, height, pointer);
+            PushOverlayMouseEvent(handle, vr::VREvent_MouseButtonUp, px, py, button, height, pointer);
         } else if (type == "scroll") {
             const double delta = JsonNumber(body, "delta", -1.0);
-            PushOverlayMouseEvent(handle, vr::VREvent_MouseMove, px, py, 0, height);
+            PushOverlayMouseEvent(handle, vr::VREvent_MouseMove, px, py, 0, height, pointer);
             PushOverlayScrollEvent(handle, static_cast<float>(px), static_cast<float>(height - 1 - py), 0.0f,
                                    static_cast<float>(delta));
         } else {
             return JsonReply(400, "{\"ok\":false,\"error\":\"type must be move|down|up|click|scroll\"}");
         }
-        char response[160] = {};
-        snprintf(response, sizeof(response), "{\"ok\":true,\"overlay\":%u,\"px\":%d,\"py\":%d,\"type\":\"%s\"}",
-                 static_cast<unsigned>(handle), px, py, type.c_str());
+        char response[200] = {};
+        snprintf(response, sizeof(response),
+                 "{\"ok\":true,\"overlay\":%u,\"px\":%d,\"py\":%d,\"type\":\"%s\",\"pointer\":%d}",
+                 static_cast<unsigned>(handle), px, py, type.c_str(), pointer);
         return JsonReply(200, response);
     }
     if (path == "/overlay") {

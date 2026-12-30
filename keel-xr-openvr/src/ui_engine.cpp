@@ -1098,15 +1098,33 @@ void PushEvent(UiEngine& engine, const keel_xr_window_event& event) {
 }
 
 void PushPointerEvent(UiEngine& engine, uint32_t type, const std::string& key, float x, float y, int32_t button,
-                      float wheel = 0.0f) {
+                      float wheel = 0.0f, int32_t pointer = KEEL_XR_POINTER_DEFAULT) {
     keel_xr_window_event out = {};
     out.type = type;
     SetEventKey(out, key);
     out.x = x;
     out.y = y;
     out.button = button;
+    out.pointer = pointer;
     out.wheel = wheel;
     PushEvent(engine, out);
+}
+
+/** 动作 slot（0=左手 / 1=右手）→ C ABI 指针身份。 */
+int32_t PointerIdForSlot(int slot) {
+    return slot == 0 ? KEEL_XR_POINTER_LEFT : KEEL_XR_POINTER_RIGHT;
+}
+
+/** 追踪设备索引 → 指针身份；鼠标/未知设备归为默认指针 0。 */
+int32_t PointerIdForDevice(vr::IVRSystem* system, vr::TrackedDeviceIndex_t device) {
+    if (system != nullptr && device != vr::k_unTrackedDeviceIndexInvalid) {
+        const vr::ETrackedControllerRole role = system->GetControllerRoleForTrackedDeviceIndex(device);
+        if (role == vr::TrackedControllerRole_LeftHand) return KEEL_XR_POINTER_LEFT;
+        if (role == vr::TrackedControllerRole_RightHand) return KEEL_XR_POINTER_RIGHT;
+    }
+    if (device == 1) return KEEL_XR_POINTER_LEFT;
+    if (device == 2) return KEEL_XR_POINTER_RIGHT;
+    return KEEL_XR_POINTER_DEFAULT;
 }
 
 vr::HmdMatrix34_t IdentityMat34() {
@@ -1744,13 +1762,14 @@ void UpdateScene3dTransform(EngineWindow& window, const vr::TrackedDevicePose_t&
     }
 }
 
-void PollWindowOverlayEvents(UiEngine& engine, EngineWindow& window, bool suppress_mouse, bool pass_mouse_up,
-                             const std::string* capture_key, float* capture_radius_target) {
+void PollWindowOverlayEvents(UiEngine& engine, vr::IVRSystem* system, EngineWindow& window, bool suppress_mouse,
+                             bool pass_mouse_up, const std::string* capture_key, float* capture_radius_target) {
     if (window.overlay == nullptr || window.handle == vr::k_ulOverlayHandleInvalid) return;
     vr::VREvent_t event = {};
     while (window.overlay->PollNextOverlayEvent(window.handle, &event, sizeof(event))) {
         keel_xr_window_event out = {};
         SetEventKey(out, window.key);
+        out.pointer = PointerIdForDevice(system, event.trackedDeviceIndex);
         switch (event.eventType) {
             case vr::VREvent_MouseMove:
             case vr::VREvent_MouseButtonDown:
@@ -1793,6 +1812,7 @@ void PollWindowOverlayEvents(UiEngine& engine, EngineWindow& window, bool suppre
                 leave.type = KEEL_XR_UI_EVENT_POINTER_MOVE;
                 leave.x = -1.0f;
                 leave.y = -1.0f;
+                leave.pointer = PointerIdForDevice(system, event.trackedDeviceIndex);
                 PushEvent(engine, leave);
                 break;
             }
@@ -1898,17 +1918,23 @@ bool IntersectWindowRay(const EngineWindow& window, const vr::HmdMatrix34_t& pan
 }
 
 struct PointerPumpState {
-    bool outside_down = false;
-    bool button_down = false;
-    bool prev_trigger[2] = {false, false};
-    int32_t pointer_slot = 1;
-    std::string hover_key;
-    float hover_x = -1.0f;
-    float hover_y = -1.0f;
-    std::string down_key;
-    float down_x = -1.0f;
-    float down_y = -1.0f;
-    std::chrono::steady_clock::time_point last_scroll = std::chrono::steady_clock::now();
+    /**
+     * 单手独立指针状态；下标为动作 slot：0=左手，1=右手。
+     * 两只手可同时悬停/按下不同目标（例如左手按住 Shift、右手点 A），松开一只手不会抢走另一只手的状态。
+     */
+    struct HandState {
+        bool outside_down = false;
+        bool button_down = false;
+        bool prev_trigger = false;
+        std::string hover_key;
+        float hover_x = -1.0f;
+        float hover_y = -1.0f;
+        std::string down_key;
+        float down_x = -1.0f;
+        float down_y = -1.0f;
+        std::chrono::steady_clock::time_point last_scroll = std::chrono::steady_clock::now();
+    };
+    HandState hands[2];
 };
 
 struct PointerCaptureState {
@@ -2173,6 +2199,7 @@ void PollPointerCapture(UiEngine& engine, std::vector<std::unique_ptr<EngineWind
         capture = PointerCaptureState{};
         return;
     }
+    const int32_t capture_pointer = PointerIdForDevice(system, capture.hand);
     // 位姿统一用 GetDeviceToAbsoluteTrackingPose（与轮盘光标同一条已知可用路径），
     // 控制器按键状态作为可选补充，避免 GetControllerStateWithPose 在覆盖层应用里失败导致捕获失效
     vr::TrackedDevicePose_t poses[vr::k_unMaxTrackedDeviceCount] = {};
@@ -2198,14 +2225,16 @@ void PollPointerCapture(UiEngine& engine, std::vector<std::unique_ptr<EngineWind
         button_down = true;
     }
     if (capture.button_was_down && !button_down) {
-        PushPointerEvent(engine, KEEL_XR_UI_EVENT_POINTER_UP, capture.key, capture.last_x, capture.last_y, 0);
+        PushPointerEvent(engine, KEEL_XR_UI_EVENT_POINTER_UP, capture.key, capture.last_x, capture.last_y, 0, 0.0f,
+                         capture_pointer);
         capture = PointerCaptureState{};
         return;
     }
     if (capture.mode == KEEL_XR_UI_CAPTURE_MODE_CYLINDER) {
         EngineWindow* target = FindWindow(windows, capture.key);
         if (target == nullptr) {
-            PushPointerEvent(engine, KEEL_XR_UI_EVENT_POINTER_UP, capture.key, capture.last_x, capture.last_y, 0);
+            PushPointerEvent(engine, KEEL_XR_UI_EVENT_POINTER_UP, capture.key, capture.last_x, capture.last_y, 0, 0.0f,
+                             capture_pointer);
             capture = PointerCaptureState{};
             return;
         }
@@ -2243,7 +2272,7 @@ void PollPointerCapture(UiEngine& engine, std::vector<std::unique_ptr<EngineWind
         // 捕获激活后先补发初始点（按下位置），让宿主 rebase 到原生捕获坐标基准
         capture.initial_sent = true;
         PushPointerEvent(engine, KEEL_XR_UI_EVENT_POINTER_MOVE, capture.key, capture.last_x, capture.last_y, 0,
-                         7777.0f);
+                         7777.0f, capture_pointer);
         return;
     }
     const vr::HmdMatrix34_t& m = pose.mDeviceToAbsoluteTracking;
@@ -2274,7 +2303,8 @@ void PollPointerCapture(UiEngine& engine, std::vector<std::unique_ptr<EngineWind
     capture.last_x = capture.smooth_x;
     capture.last_y = capture.smooth_y;
     // wheel 写哨兵值，宿主日志可区分原生捕获坐标与 SteamVR 鼠标事件
-    PushPointerEvent(engine, KEEL_XR_UI_EVENT_POINTER_MOVE, capture.key, capture.last_x, capture.last_y, 0, 7777.0f);
+    PushPointerEvent(engine, KEEL_XR_UI_EVENT_POINTER_MOVE, capture.key, capture.last_x, capture.last_y, 0, 7777.0f,
+                     capture_pointer);
 }
 
 /**
@@ -2354,24 +2384,29 @@ void PollWindowsPointer(UiEngine& engine, const std::vector<std::unique_ptr<Engi
         }
     }
     const bool operate = engine.operate_mode.load() != 0;
-    const bool trig[2] = {trigger_held != nullptr && trigger_held[0], trigger_held != nullptr && trigger_held[1]};
+    // trigger_held 按动作 slot 索引：0=左手 / 1=右手
+    const bool trig_slot[2] = {trigger_held != nullptr && trigger_held[0], trigger_held != nullptr && trigger_held[1]};
+    auto cancelHand = [&](int slot) {
+        auto& hs = state.hands[slot];
+        const int32_t pointer_id = PointerIdForSlot(slot);
+        if (hs.outside_down) {
+            hs.outside_down = false;
+            PushPointerEvent(engine, KEEL_XR_UI_EVENT_POINTER_UP, "", -1.0f, -1.0f, 0, 0.0f, pointer_id);
+        }
+        hs.button_down = false;
+        hs.down_key.clear();
+        if (!hs.hover_key.empty()) {
+            PushPointerEvent(engine, KEEL_XR_UI_EVENT_POINTER_MOVE, "", -1.0f, -1.0f, 0, 0.0f, pointer_id);
+            hs.hover_key.clear();
+            hs.hover_x = -1.0f;
+            hs.hover_y = -1.0f;
+        }
+        hs.prev_trigger = trig_slot[slot];
+    };
     if (wheel_active) {
         // 轮盘展开期间窗口交互完全让位：冻结 pointer_interacting_mask，避免激光扫过轮盘下方窗口时
         // 该位翻转导致 action set 优先级变化、SteamVR 瞬时失活 X 键被误判为松开而反复开关轮盘。
-        if (state.outside_down) {
-            state.outside_down = false;
-            PushPointerEvent(engine, KEEL_XR_UI_EVENT_POINTER_UP, "", -1.0f, -1.0f, 0);
-        }
-        state.button_down = false;
-        state.down_key.clear();
-        if (!state.hover_key.empty()) {
-            PushPointerEvent(engine, KEEL_XR_UI_EVENT_POINTER_MOVE, "", -1.0f, -1.0f, 0);
-            state.hover_key.clear();
-            state.hover_x = -1.0f;
-            state.hover_y = -1.0f;
-        }
-        state.prev_trigger[0] = trig[0];
-        state.prev_trigger[1] = trig[1];
+        for (int slot = 0; slot < 2; ++slot) cancelHand(slot);
         visuals.Update(false, {}, hmd_pose.mDeviceToAbsoluteTracking, false, 1.0f, nullptr);
         if (!operate) engine.pointer_interacting_mask.store(0);
         return;
@@ -2389,128 +2424,120 @@ void PollWindowsPointer(UiEngine& engine, const std::vector<std::unique_ptr<Engi
         }
     }
     engine.pointer_interacting_mask.store(interacting_mask);
-    // 选活动手：按下中的手优先；否则有扳机按下的手；否则命中的手（右手优先）
-    int active = -1;
-    if (state.button_down) {
-        for (int h = 0; h < 2; ++h) {
-            if (hand_slots[h] == state.pointer_slot) active = h;
-        }
+    if (!operate || capture_active) {
+        for (int slot = 0; slot < 2; ++slot) cancelHand(slot);
+        return;
     }
-    if (active < 0) {
-        for (int h = 0; h < 2; ++h) {
-            if (trig[hand_slots[h]]) {
-                active = h;
-                break;
+
+    // 双手各自维护悬停/按下/抬起状态，按 pointer 身份投递事件：
+    // 左手按住某键时右手可以同时按另一个键，两只手的指针互不抢占。
+    int visual_hand = -1;
+    int visual_score = -1;
+    for (int h = 0; h < 2; ++h) {
+        const int slot = hand_slots[h];
+        const int32_t pointer_id = PointerIdForSlot(slot);
+        auto& hs = state.hands[slot];
+        const vr::TrackedDeviceIndex_t hand_index = hand_indices[h];
+        const bool pose_ok = hand_index != vr::k_unTrackedDeviceIndexInvalid &&
+                             hand_index < vr::k_unMaxTrackedDeviceCount && poses[hand_index].bPoseIsValid &&
+                             aim_ok[h];
+        const RayHit hit = pose_ok ? hits[h] : RayHit{};
+        if (hit.valid) {
+            if (hs.hover_key != hit.key || std::fabs(hit.x - hs.hover_x) > 1e-4f ||
+                std::fabs(hit.y - hs.hover_y) > 1e-4f) {
+                PushPointerEvent(engine, KEEL_XR_UI_EVENT_POINTER_MOVE, hit.key, hit.x, hit.y, 0, 0.0f, pointer_id);
+                hs.hover_key = hit.key;
+                hs.hover_x = hit.x;
+                hs.hover_y = hit.y;
+            }
+        } else if (!hs.hover_key.empty()) {
+            PushPointerEvent(engine, KEEL_XR_UI_EVENT_POINTER_MOVE, "", -1.0f, -1.0f, 0, 0.0f, pointer_id);
+            hs.hover_key.clear();
+            hs.hover_x = -1.0f;
+            hs.hover_y = -1.0f;
+        }
+
+        const bool trig_down = pose_ok && trig_slot[slot];
+        if (trig_down && !hs.prev_trigger && !hs.button_down) {
+            hs.button_down = true;
+            if (hit.valid) {
+                hs.down_key = hit.key;
+                hs.down_x = hit.x;
+                hs.down_y = hit.y;
+                engine.last_overlay_mouse_key = hit.key;
+                engine.last_overlay_mouse_x = hit.x;
+                engine.last_overlay_mouse_y = hit.y;
+                engine.last_overlay_mouse_device = hand_index;
+                PushPointerEvent(engine, KEEL_XR_UI_EVENT_POINTER_DOWN, hit.key, hit.x, hit.y, 0, 0.0f, pointer_id);
+            } else {
+                hs.down_key.clear();
+                hs.outside_down = true;
+                PushPointerEvent(engine, KEEL_XR_UI_EVENT_POINTER_DOWN, "", -1.0f, -1.0f, 0, 0.0f, pointer_id);
+            }
+        } else if (!trig_down && hs.button_down) {
+            hs.button_down = false;
+            if (hs.outside_down) {
+                hs.outside_down = false;
+                PushPointerEvent(engine, KEEL_XR_UI_EVENT_POINTER_UP, "", -1.0f, -1.0f, 0, 0.0f, pointer_id);
+            } else if (!hs.down_key.empty()) {
+                float ux = hs.down_x;
+                float uy = hs.down_y;
+                if (hit.valid && hit.key == hs.down_key) {
+                    ux = hit.x;
+                    uy = hit.y;
+                } else if (!hs.hover_key.empty() && hs.hover_key == hs.down_key) {
+                    ux = hs.hover_x;
+                    uy = hs.hover_y;
+                }
+                PushPointerEvent(engine, KEEL_XR_UI_EVENT_POINTER_UP, hs.down_key, ux, uy, 0, 0.0f, pointer_id);
+                hs.down_key.clear();
             }
         }
-    }
-    if (active < 0) {
-        if (hits[0].valid) active = 0;
-        else if (hits[1].valid) active = 1;
-        else active = 0;
-    }
-    const int active_index = hand_indices[active];
-    const int active_slot = hand_slots[active];
-    const bool active_pose_ok = active_index != vr::k_unTrackedDeviceIndexInvalid &&
-                                active_index < vr::k_unMaxTrackedDeviceCount && poses[active_index].bPoseIsValid &&
-                                aim_ok[active];
-    RayHit hit = active_pose_ok ? hits[active] : RayHit{};
-    if (operate && active_pose_ok) {
-        const vr::HmdMatrix34_t& aim = aim_poses[active];
-        float hit_point[3] = {0.0f, 0.0f, 0.0f};
-        if (hit.valid) {
-            hit_point[0] = aim.m[0][3] - aim.m[0][2] * hit.t;
-            hit_point[1] = aim.m[1][3] - aim.m[1][2] * hit.t;
-            hit_point[2] = aim.m[2][3] - aim.m[2][2] * hit.t;
+        hs.prev_trigger = trig_down;
+
+        // 视觉只展示一只主指针（按下 > 扳机 > 命中 > 右手优先），不影响另一只手的输入状态
+        int score = -1;
+        if (pose_ok) {
+            if (hs.button_down) score = 4;
+            else if (trig_slot[slot]) score = 3;
+            else if (hit.valid) score = 2;
+            else score = 0;
         }
-        visuals.Update(true, aim, hmd_pose.mDeviceToAbsoluteTracking, hit.valid, hit.t, hit_point);
+        if (score > visual_score) {
+            visual_score = score;
+            visual_hand = h;
+        }
+    }
+    if (visual_hand >= 0) {
+        const int vh = visual_hand;
+        const RayHit& vhit = hits[vh];
+        const vr::HmdMatrix34_t& aim = aim_poses[vh];
+        float hit_point[3] = {0.0f, 0.0f, 0.0f};
+        if (vhit.valid) {
+            hit_point[0] = aim.m[0][3] - aim.m[0][2] * vhit.t;
+            hit_point[1] = aim.m[1][3] - aim.m[1][2] * vhit.t;
+            hit_point[2] = aim.m[2][3] - aim.m[2][2] * vhit.t;
+        }
+        visuals.Update(true, aim, hmd_pose.mDeviceToAbsoluteTracking, vhit.valid, vhit.t, hit_point);
     } else {
         visuals.Update(false, {}, hmd_pose.mDeviceToAbsoluteTracking, false, 1.0f, nullptr);
     }
 
-    if (!operate || capture_active) {
-        if (state.outside_down) {
-            state.outside_down = false;
-            PushPointerEvent(engine, KEEL_XR_UI_EVENT_POINTER_UP, "", -1.0f, -1.0f, 0);
-        }
-        if (capture_active) {
-            state.button_down = false;
-            state.down_key.clear();
-        }
-        if (!state.hover_key.empty()) {
-            PushPointerEvent(engine, KEEL_XR_UI_EVENT_POINTER_MOVE, "", -1.0f, -1.0f, 0);
-            state.hover_key.clear();
-            state.hover_x = -1.0f;
-            state.hover_y = -1.0f;
-        }
-        state.prev_trigger[0] = trig[0];
-        state.prev_trigger[1] = trig[1];
-        return;
-    }
-
-    if (hit.valid) {
-        if (state.hover_key != hit.key || std::fabs(hit.x - state.hover_x) > 1e-4f ||
-            std::fabs(hit.y - state.hover_y) > 1e-4f) {
-            PushPointerEvent(engine, KEEL_XR_UI_EVENT_POINTER_MOVE, hit.key, hit.x, hit.y, 0);
-            state.hover_key = hit.key;
-            state.hover_x = hit.x;
-            state.hover_y = hit.y;
-        }
-    } else if (!state.hover_key.empty()) {
-        PushPointerEvent(engine, KEEL_XR_UI_EVENT_POINTER_MOVE, "", -1.0f, -1.0f, 0);
-        state.hover_key.clear();
-        state.hover_x = -1.0f;
-        state.hover_y = -1.0f;
-    }
-
-    const bool trig_down = active_pose_ok && trig[active_slot];
-    if (trig_down && !state.prev_trigger[active_slot] && !state.button_down) {
-        state.button_down = true;
-        state.pointer_slot = active_slot;
-        if (hit.valid) {
-            state.down_key = hit.key;
-            state.down_x = hit.x;
-            state.down_y = hit.y;
-            engine.last_overlay_mouse_key = hit.key;
-            engine.last_overlay_mouse_x = hit.x;
-            engine.last_overlay_mouse_y = hit.y;
-            engine.last_overlay_mouse_device = active_index;
-            PushPointerEvent(engine, KEEL_XR_UI_EVENT_POINTER_DOWN, hit.key, hit.x, hit.y, 0);
-        } else {
-            state.down_key.clear();
-            state.outside_down = true;
-            PushPointerEvent(engine, KEEL_XR_UI_EVENT_POINTER_DOWN, "", -1.0f, -1.0f, 0);
-        }
-    } else if (!trig_down && state.button_down) {
-        state.button_down = false;
-        if (state.outside_down) {
-            state.outside_down = false;
-            PushPointerEvent(engine, KEEL_XR_UI_EVENT_POINTER_UP, "", -1.0f, -1.0f, 0);
-        } else if (!state.down_key.empty()) {
-            float ux = state.down_x;
-            float uy = state.down_y;
-            if (hit.valid && hit.key == state.down_key) {
-                ux = hit.x;
-                uy = hit.y;
-            } else if (!state.hover_key.empty() && state.hover_key == state.down_key) {
-                ux = state.hover_x;
-                uy = state.hover_y;
-            }
-            PushPointerEvent(engine, KEEL_XR_UI_EVENT_POINTER_UP, state.down_key, ux, uy, 0);
-            state.down_key.clear();
-        }
-    }
-
     // 瞄准窗口时右摇杆滚动内容（与 EasyVR 一致；拖拽捕获期间摇杆用于调半径）
-    if (hit.valid && stick_active && std::fabs(stick_y) > 0.25f) {
-        const auto now = std::chrono::steady_clock::now();
-        if (now - state.last_scroll >= std::chrono::milliseconds(60)) {
-            state.last_scroll = now;
-            PushPointerEvent(engine, KEEL_XR_UI_EVENT_WHEEL, hit.key, hit.x, hit.y, 0, -stick_y * 0.6f);
+    for (int h = 0; h < 2; ++h) {
+        if (!hits[h].valid) continue;
+        const int slot = hand_slots[h];
+        auto& hs = state.hands[slot];
+        if (stick_active && std::fabs(stick_y) > 0.25f) {
+            const auto now = std::chrono::steady_clock::now();
+            if (now - hs.last_scroll >= std::chrono::milliseconds(60)) {
+                hs.last_scroll = now;
+                PushPointerEvent(engine, KEEL_XR_UI_EVENT_WHEEL, hits[h].key, hits[h].x, hits[h].y, 0,
+                                 -stick_y * 0.6f, PointerIdForSlot(slot));
+            }
         }
+        break;
     }
-    state.prev_trigger[0] = trig[0];
-    state.prev_trigger[1] = trig[1];
 }
 
 // ---------------------------------------------------------------------------
@@ -3712,7 +3739,8 @@ void EngineThreadMain() {
         for (auto& item : windows) {
             if (item != nullptr) {
                 PollWindowOverlayEvents(
-                    engine, *item, pointer_capture.active, pointer_capture.active && !pointer_capture.button_was_down,
+                    engine, system, *item, pointer_capture.active,
+                    pointer_capture.active && !pointer_capture.button_was_down,
                     pointer_capture.active ? &pointer_capture.key : nullptr,
                     pointer_capture.active ? &pointer_capture.radius_target : nullptr);
             }

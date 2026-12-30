@@ -45,6 +45,7 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
     private var lastActiveKey: String? = null
     private var sequence: Long = 0L
     private var blankDown: Boolean = false
+    private var blankDownPointer: Int = 0
 
     fun windows(): List<WindowEntry> = entries
 
@@ -292,7 +293,13 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
     // ------------------------------------------------------------------ 指针输入
 
     /** 指针悬停在某窗口上（归一化坐标 0..1，表面左上原点）；windowKey=null 或负坐标表示离开全部窗口。 */
-    fun onPointerMove(windowKey: String?, normX: Float, normY: Float, nowMs: Long): WindowPointerAction {
+    fun onPointerMove(
+        windowKey: String?,
+        normX: Float,
+        normY: Float,
+        nowMs: Long,
+        pointer: Int = 0,
+    ): WindowPointerAction {
         if (windowKey == null || normX < 0f || normY < 0f) {
             for (entry in entries) {
                 leavePointer(entry, nowMs)
@@ -321,6 +328,8 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
         val y = normY * layout.surfaceHeight
         val drag = entry.drag
         if (drag != null) {
+            // 拖拽归属单个指针；另一指针移动不得干扰进行中的窗口移动/缩放
+            if (entry.dragPointer != pointer) return WindowPointerAction.IGNORE
             updateDrag(entry, drag, layout, normX, normY, nowMs)
             return WindowPointerAction.CHROME
         }
@@ -341,10 +350,17 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
         return if (hit.kind == WindowHitKind.CONTENT) WindowPointerAction.CONTENT else WindowPointerAction.IGNORE
     }
 
-    fun onPointerDown(windowKey: String?, normX: Float, normY: Float, nowMs: Long): WindowPointerAction {
+    fun onPointerDown(
+        windowKey: String?,
+        normX: Float,
+        normY: Float,
+        nowMs: Long,
+        pointer: Int = 0,
+    ): WindowPointerAction {
         val entry = windowKey?.let { window(it) } ?: return WindowPointerAction.IGNORE
         if (!entry.visible) return WindowPointerAction.IGNORE
         if (!operateMode) return WindowPointerAction.IGNORE
+        if (entry.drag != null && entry.dragPointer != pointer) return WindowPointerAction.IGNORE
         val modalOwner = settingsOwner()
         if (modalOwner != null) {
             if (modalOwner.key != windowKey) return WindowPointerAction.IGNORE
@@ -367,6 +383,7 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
         val hit = hitTestWindow(entry, layout, x, y)
         if (hit.kind == WindowHitKind.BLANK) {
             blankDown = true
+            blankDownPointer = pointer
             return WindowPointerAction.BLANK
         }
         blankDown = false
@@ -392,9 +409,11 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
                 if (button == WindowChromeButton.MOVE) {
                     entry.pressedButton = null
                     startMoveDrag(entry, layout, normX, normY, nowMs)
+                    entry.dragPointer = pointer
                     return WindowPointerAction.CHROME
                 }
                 entry.pressedButton = button
+                entry.pressedButtonPointer = pointer
                 return WindowPointerAction.CHROME
             }
             WindowHitKind.RESIZE -> {
@@ -411,6 +430,7 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
                         lastNormY = normY,
                         lastEmitMs = nowMs,
                     )
+                    entry.dragPointer = pointer
                 }
                 return WindowPointerAction.CHROME
             }
@@ -423,6 +443,7 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
                         surfaceHeightDp = layout.surfaceHeight,
                         lastEmitMs = nowMs,
                     )
+                    entry.dragPointer = pointer
                     applyDpi(entry, dpiFromY(y, layout.dpiTrack), nowMs, emitEvent = false)
                 }
                 return WindowPointerAction.CHROME
@@ -430,12 +451,19 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
         }
     }
 
-    fun onPointerUp(windowKey: String?, normX: Float, normY: Float, nowMs: Long): WindowPointerAction {
+    fun onPointerUp(
+        windowKey: String?,
+        normX: Float,
+        normY: Float,
+        nowMs: Long,
+        pointer: Int = 0,
+    ): WindowPointerAction {
         val modalOwner = settingsOwner()
         if (modalOwner != null) {
             return if (windowKey == modalOwner.key) WindowPointerAction.CHROME else WindowPointerAction.IGNORE
         }
         if (blankDown) {
+            if (blankDownPointer != pointer) return WindowPointerAction.IGNORE
             blankDown = false
             // 窗口内空白区点击不再退出交互态：只读/交互切换只由轮盘槽位控制
             return WindowPointerAction.BLANK
@@ -447,12 +475,16 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
         val y = normY * layout.surfaceHeight
         val drag = entry.drag
         if (drag != null) {
+            if (entry.dragPointer != pointer) return WindowPointerAction.IGNORE
             val latestLayout = entry.layout()
             finishDrag(entry, drag, latestLayout, normX, normY, nowMs)
             return WindowPointerAction.CHROME
         }
         val pressed = entry.pressedButton
-        entry.pressedButton = null
+        if (pressed != null) {
+            if (entry.pressedButtonPointer != pointer) return WindowPointerAction.IGNORE
+            entry.pressedButton = null
+        }
         if (!operateMode) return WindowPointerAction.IGNORE
         if (pressed != null) {
             val hit = hitTestWindow(entry, layout, x, y)
@@ -467,14 +499,15 @@ class WindowManager(initialTheme: VrcTheme = VrcTheme(VrcColorSchemePresets.defa
     }
 
     /** 指针在全部窗口之外按下（控制器射线未命中任何窗口）；点击窗口外不再退出交互态。 */
-    fun onOutsidePointerDown(nowMs: Long): WindowPointerAction {
+    fun onOutsidePointerDown(nowMs: Long, pointer: Int = 0): WindowPointerAction {
         if (!operateMode || isSettingsModalOpen()) return WindowPointerAction.IGNORE
         blankDown = true
+        blankDownPointer = pointer
         return WindowPointerAction.BLANK
     }
 
-    fun onOutsidePointerUp(nowMs: Long): WindowPointerAction {
-        if (!blankDown || isSettingsModalOpen()) return WindowPointerAction.IGNORE
+    fun onOutsidePointerUp(nowMs: Long, pointer: Int = 0): WindowPointerAction {
+        if (!blankDown || blankDownPointer != pointer || isSettingsModalOpen()) return WindowPointerAction.IGNORE
         blankDown = false
         return WindowPointerAction.BLANK
     }

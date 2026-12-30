@@ -25,7 +25,12 @@
 extern "C" {
 #endif
 
-#define KEEL_XR_UI_ABI_VERSION 4
+#define KEEL_XR_UI_ABI_VERSION 5
+
+/* 指针身份：同一表面可同时存在多个独立指针（左右手激光同时戳键盘等）。 */
+#define KEEL_XR_POINTER_DEFAULT 0
+#define KEEL_XR_POINTER_LEFT 1
+#define KEEL_XR_POINTER_RIGHT 2
 
 #define KEEL_XR_UI_EVENT_POINTER_MOVE 1
 #define KEEL_XR_UI_EVENT_POINTER_DOWN 2
@@ -80,6 +85,8 @@ typedef struct keel_xr_window_event {
     float x;         /* 0..1 归一化（相对窗口表面左上原点）；-1 表示窗口外 */
     float y;
     int32_t button;  /* 0 左键 / 1 右键 / 2 中键 */
+    /* 指针身份（KEEL_XR_POINTER_*）：多指针按下/移动/抬起按此隔离状态，同一表面可多点同时操作 */
+    int32_t pointer;
     float wheel;     /* 滚轮增量，正数向下滚动 */
     uint32_t codepoint;
 } keel_xr_window_event;

@@ -23,7 +23,7 @@
 | --- | --- | --- |
 | `GET /state` | 当前相机、触觉计数、预览视图模式（`view.stereo`）、所有 Overlay（handle/key/visible/dashboard/flags/transform/尺寸/alpha/sbs/backdrop_blur/transparent）、虚拟键盘状态（open/overlay/text）、轮盘状态（`wheel.visible/key_down/request`）、已注册与注入的 Action | 无 body |
 | `GET /screenshot` | 返回最近一帧预览 PNG（场景 + 合成后的 Overlay） | `curl -s -o shot.png http://127.0.0.1:17171/screenshot` |
-| `POST /mouse` | 注入 Overlay 鼠标事件（归一化坐标 0..1，左上原点） | `{"type":"click","x":0.5,"y":0.4}`；`type`: `move/down/up/click/scroll`；可选 `overlay`（key 或 handle，默认选中可见普通 Overlay，否则 Dashboard）、`button`（left/right/middle）、`delta`（scroll） |
+| `POST /mouse` | 注入 Overlay 鼠标事件（归一化坐标 0..1，左上原点） | `{"type":"click","x":0.5,"y":0.4}`；`type`: `move/down/up/click/scroll`；可选 `overlay`（key 或 handle，默认选中可见普通 Overlay，否则 Dashboard）、`button`（left/right/middle）、`delta`（scroll）、`pointer`（0 默认鼠标 / 1 左手 / 2 右手；也可写 `hand: "left"|"right"`），用于模拟多点触控 |
 | `POST /key` | 注入系统虚拟键盘事件（经 `PollNextOverlayEvent` 的 `KeyboardCharInput/KeyboardDone/KeyboardClosed` 送达）；`type=esc` 另行经 mock 导出 `keel_xr_mock_take_key_esc_request` 触发 `KEY_ESC` | `{"text":"你好VR"}`；或 `{"type":"backspace"}` / `{"type":"enter"}` / `{"type":"close"}` / `{"type":"esc"}`；可选 `overlay`（默认当前打开键盘的 Overlay）。`text` 按 UTF-8 码点切分，模拟 SteamVR 每段 ≤7 字节的输入片段；模拟键盘的 `GetKeyboardText` 同步累积文本 |
 | `POST /overlay` | 调整 Overlay | `{"key":"keel-xr.ui.gallery","visible":true,"alpha":0.8,"width":1.2,"sort_order":10,"input":"mouse","transform_kind":"hmd","x":0,"y":1.6,"z":-1.2,"yaw":0,"pitch":0,"roll":0,"premultiplied":true,"backdrop_blur":16}`（字段都可选） |
 | `POST /view` | 切换预览渲染模式（单目 ↔ 双目 SBS 调试视图），窗口快捷键 `B` 等价 | `{"stereo":true}` 或 `{"toggle":true}` |
@@ -67,6 +67,16 @@
 ### 3.3 OpenVR 输入系统
 
 - Overlay 鼠标：用 `/mouse` 注入移动/按下/抬起/滚轮/点击，验证窗口事件泵（插件 16ms 轮询 → `WindowManager` 边框命中或内容区转发 `UiRuntime` → 合成重绘 → 提交）。多窗口时必须用 `overlay` 指定窗口 key/handle；坐标是相对该窗口表面的归一化坐标（左上原点，含透明外延操作区：底部控制胶囊/扩展工具栏、右侧 DPI 竖条、右下缩放按钮）。预览窗口直接点选在单目与双目调试视图下均可用（双目时按光标所在半边选择对应眼相机）。
+- **多点触控（键盘 Shift+A 场景）**：`/mouse` 的 `pointer`/`hand` 字段为 0/1/2 独立指针，C ABI 事件 `keel_xr_window_event.pointer` 透传，原生激光泵双手各自维护悬停/按下状态，键盘弹窗按指针隔离按下状态并支持 Shift 握持上档。示例（先点语言键切英文、再用左右手分别按住 Shift 与 A）：
+  ```bash
+  # 1) 鼠标默认指针点击语言键切英文
+  curl -s -X POST http://127.0.0.1:17171/mouse -d '{"overlay":"keel-xr.ui.keyboard","type":"click","x":0.9,"y":0.96}'
+  # 2) 左手(1)按住 Shift，不抬起；右手(2)点 A 后抬起；最后左手松开
+  curl -s -X POST http://127.0.0.1:17171/mouse -d '{"overlay":"keel-xr.ui.keyboard","type":"down","x":0.1,"y":0.86,"pointer":1}'
+  curl -s -X POST http://127.0.0.1:17171/mouse -d '{"overlay":"keel-xr.ui.keyboard","type":"click","x":0.3,"y":0.68,"pointer":2}'
+  curl -s -X POST http://127.0.0.1:17171/mouse -d '{"overlay":"keel-xr.ui.keyboard","type":"up","x":0.1,"y":0.86,"pointer":1}'
+  ```
+  预期目标输入框插入大写 `A`，松开 Shift 后状态复位为小写；坐标以实际键盘 Overlay 截图/布局为准。
 - 窗口操作模式：默认操作态显示基准边框控件；点击卡片底部透明空白、或 `POST /operate {"mode":"exit"}` 退出为只读（仅隐藏控件，内容区尺寸不变并冻结）；`POST /operate {"mode":"enter"}` 恢复操作态并恢复上次激活窗口。
   ```bash
   # 主窗口（默认 1280×720dp 卡片 → 表面 1310×766dp）锁定按钮中心约 (0.430, 0.965)

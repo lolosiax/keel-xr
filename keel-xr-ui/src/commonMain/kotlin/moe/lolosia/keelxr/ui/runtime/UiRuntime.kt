@@ -41,6 +41,10 @@ class UiRuntime(initialTheme: VrcTheme, initialScreen: UiScreen) {
     var pressedId: String? = null
     var focusedId: String? = null
 
+    /** 多指针按下状态（pointer → 按下目标 id）；同一表面可同时按住两个按钮，松开一只指针不影响另一只。 */
+    private val pointerPresses: MutableMap<Int, String> = mutableMapOf()
+    private val pointerHover: MutableMap<Int, String?> = mutableMapOf()
+
     /** 当前聚焦输入框的光标位置（UTF-16 code unit，0..value.length）；组合串不写入 value。 */
     var caretIndex: Int = 0
         private set
@@ -78,8 +82,10 @@ class UiRuntime(initialTheme: VrcTheme, initialScreen: UiScreen) {
     /** 覆盖整个 surface 的底色；null 跟随主题 canvas，透明色用于透出 VR 场景。 */
     private var backgroundOverride: UiColor? = null
     private var activeSliderId: String? = null
+    private var activeSliderPointer: Int? = null
     private val revealedPasswords = mutableSetOf<String>()
     private var draggingScrollKey: String? = null
+    private var scrollDragPointer: Int? = null
     private var dragStartY: Float = 0f
     private var dragStartOffset: Float = 0f
     private var activeDialogs: List<UiNode.AlertDialog> = emptyList()
@@ -225,12 +231,14 @@ class UiRuntime(initialTheme: VrcTheme, initialScreen: UiScreen) {
         return best
     }
 
-    fun onPointerMove(x: Float, y: Float): Boolean {
+    fun onPointerMove(x: Float, y: Float, pointer: Int = 0): Boolean {
         var changed = false
         val hit = hitTest(x, y)
         val nextHover = hit?.id
-        if (nextHover != hoveredId) {
-            hoveredId = nextHover
+        pointerHover[pointer] = nextHover
+        val summaryHover = nextHover ?: pointerHover.entries.lastOrNull { it.value != null }?.value
+        if (summaryHover != hoveredId) {
+            hoveredId = summaryHover
             changed = true
         }
         val hoverScroll = findScrollAt(x, y)?.node?.key
@@ -239,7 +247,7 @@ class UiRuntime(initialTheme: VrcTheme, initialScreen: UiScreen) {
             changed = true
         }
         val dragKey = draggingScrollKey
-        if (dragKey != null) {
+        if (dragKey != null && scrollDragPointer == pointer) {
             val scrollBox = findScrollByKey(dragKey)
             if (scrollBox != null) {
                 val next = (dragStartOffset + (dragStartY - y)).coerceIn(0f, scrollBox.maxScroll)
@@ -250,7 +258,7 @@ class UiRuntime(initialTheme: VrcTheme, initialScreen: UiScreen) {
             }
         }
         val sliderId = activeSliderId
-        if (sliderId != null) {
+        if (sliderId != null && activeSliderPointer == pointer) {
             val target = findInteractive(sliderId)
             val node = target?.node
             if (target != null && node is UiNode.Slider) {
@@ -263,12 +271,18 @@ class UiRuntime(initialTheme: VrcTheme, initialScreen: UiScreen) {
         return changed
     }
 
-    fun onPointerDown(x: Float, y: Float, button: Int = 0): Boolean {
+    private fun pressPointer(pointer: Int, id: String) {
+        pointerPresses[pointer] = id
+        pressedId = id
+    }
+
+    fun onPointerDown(x: Float, y: Float, button: Int = 0, pointer: Int = 0): Boolean {
         val hit = hitTest(x, y)
         if (hit == null) {
             val scroll = findScrollAt(x, y)
             if (scroll != null && scroll.maxScroll > 0.5f) {
                 draggingScrollKey = scroll.node.key
+                scrollDragPointer = pointer
                 dragStartY = y
                 dragStartOffset = scroll.scrollOffset
                 hoveredScrollKey = scroll.node.key
@@ -291,6 +305,7 @@ class UiRuntime(initialTheme: VrcTheme, initialScreen: UiScreen) {
         when (val node = hit.node) {
             is UiNode.Slider -> {
                 activeSliderId = hit.id
+                activeSliderPointer = pointer
                 val value = ((x - hit.x) / max(1f, hit.width)).coerceIn(0f, 1f)
                 node.onChange?.invoke(value)
                 invalidate()
@@ -298,7 +313,7 @@ class UiRuntime(initialTheme: VrcTheme, initialScreen: UiScreen) {
             }
             is UiNode.TextField -> {
                 if (hit.id == UiInteraction.revealSlotId(node)) {
-                    pressedId = hit.id
+                    pressPointer(pointer, hit.id)
                     invalidate()
                     return true
                 }
@@ -316,20 +331,20 @@ class UiRuntime(initialTheme: VrcTheme, initialScreen: UiScreen) {
             is UiNode.AlertDialog, is UiNode.Tabs, is UiNode.SegmentedControl,
             is UiNode.NavigationRail, is UiNode.Rating, is UiNode.Snackbar,
             is UiNode.Dropdown, is UiNode.DatePicker -> {
-                pressedId = hit.id
+                pressPointer(pointer, hit.id)
                 invalidate()
                 return true
             }
             is UiNode.Button, is UiNode.IconButton, is UiNode.Chip,
             is UiNode.Checkbox, is UiNode.Switch, is UiNode.ListItem -> {
-                pressedId = hit.id
+                pressPointer(pointer, hit.id)
                 invalidate()
                 return true
             }
             else -> {
                 val stateId = UiInteraction.interactiveId(node)
                 if (stateId == null) return false
-                pressedId = hit.id
+                pressPointer(pointer, hit.id)
                 if (UiInteraction.clickHandler(node) != null) {
                     if (focusedId != hit.id) clearTextFieldEditing()
                     focusedId = hit.id
@@ -340,18 +355,25 @@ class UiRuntime(initialTheme: VrcTheme, initialScreen: UiScreen) {
         }
     }
 
-    fun onPointerUp(x: Float, y: Float, button: Int = 0): Boolean {
+    fun onPointerUp(x: Float, y: Float, button: Int = 0, pointer: Int = 0): Boolean {
         if (activeSliderId != null) {
-            activeSliderId = null
+            if (activeSliderPointer == pointer) {
+                activeSliderId = null
+                activeSliderPointer = null
+            }
             return false
         }
         if (draggingScrollKey != null) {
-            draggingScrollKey = null
-            return true
+            if (scrollDragPointer == pointer) {
+                draggingScrollKey = null
+                scrollDragPointer = null
+                return true
+            }
+            return false
         }
-        val pressed = pressedId ?: return false
+        val pressed = pointerPresses.remove(pointer) ?: return false
+        pressedId = pointerPresses.values.lastOrNull()
         val hit = hitTest(x, y)
-        pressedId = null
         if (hit != null && hit.id == pressed) {
             when (val node = hit.node) {
                 is UiNode.Button -> node.onClick?.invoke()

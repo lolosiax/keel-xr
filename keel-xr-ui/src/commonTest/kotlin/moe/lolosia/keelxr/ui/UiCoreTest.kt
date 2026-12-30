@@ -46,6 +46,27 @@ class UiCoreTest {
     }
 
     @Test
+    fun pointerStateIsolatedPerPointer() {
+        val rt = runtime()
+        val first = rt.findInteractive("btn.primary")
+        val second = rt.findInteractive("btn.secondary")
+        assertNotNull(first)
+        assertNotNull(second)
+        // 两个指针同时按下两个按钮，松开其中一个不应影响另一个的按下状态
+        val (x1, y1) = (first.x + first.width / 2f) to (first.y + first.height / 2f)
+        val (x2, y2) = (second.x + second.width / 2f) to (second.y + second.height / 2f)
+        assertTrue(rt.onPointerDown(x1, y1, pointer = 1))
+        assertTrue(rt.onPointerDown(x2, y2, pointer = 2))
+        assertEquals("btn.secondary", rt.pressedId)
+        assertTrue(rt.onPointerUp(x1, y1, pointer = 1))
+        assertEquals(1f, rt.state.number("clicks"))
+        assertEquals("btn.secondary", rt.pressedId)
+        assertTrue(rt.onPointerUp(x2, y2, pointer = 2))
+        assertEquals(2f, rt.state.number("clicks"))
+        assertEquals(null, rt.pressedId)
+    }
+
+    @Test
     fun themeChipSwitchesPalette() {
         val rt = runtime(960f, 760f)
         val target = rt.findInteractive("theme.purple-white")

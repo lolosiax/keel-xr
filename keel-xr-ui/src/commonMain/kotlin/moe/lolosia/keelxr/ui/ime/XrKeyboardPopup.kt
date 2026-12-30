@@ -69,7 +69,22 @@ class XrKeyboardPopup(
     var version: Int = 0
         private set
 
-    private var pressedHit: VirtualKeyboardHit? = null
+    /**
+     * 每个指针独立的悬停/按下状态：左右手激光或触屏多指可同时按住不同按键，
+     * 例如一只手指按住 Shift 时另一只手指按 A 应输入大写 A。
+     */
+    private data class PointerTrack(
+        var hoveredId: String? = null,
+        var pressed: VirtualKeyboardHit? = null,
+    )
+
+    private val pointerTracks: MutableMap<Int, PointerTrack> = linkedMapOf()
+
+    /** Shift 握持上档：pointerDown 短暂上档，若期间按下其它键则直接消费；否则松开时退化为传统轻点行为。 */
+    private var shiftHoldPointer: Int? = null
+    private var shiftHoldConsumed: Boolean = false
+    private var shiftBeforeHold: Boolean = false
+
     private var hostComposing: Boolean = false
     private var prefetchInProgress: Boolean = false
     private var autoPrefetchAttempted: Boolean = false
@@ -92,41 +107,76 @@ class XrKeyboardPopup(
         return layout.hit(nx.coerceIn(0f, 1f) * surfaceWidthDp, ny.coerceIn(0f, 1f) * surfaceHeightDp)
     }
 
-    fun onPointerMove(nx: Float, ny: Float): Boolean {
-        val id = hitAt(nx, ny)?.hoverId
-        if (id == hoveredId) return false
-        hoveredId = id
-        version += 1
+    private fun refreshHighlights(): Boolean {
+        val nextHover = pointerTracks.entries.lastOrNull { it.value.hoveredId != null }?.value?.hoveredId
+        val nextPressed = pointerTracks.values.lastOrNull { it.pressed != null }?.pressed?.hoverId
+        if (nextHover == hoveredId && nextPressed == pressedId) return false
+        hoveredId = nextHover
+        pressedId = nextPressed
         return true
     }
 
-    fun onPointerDown(nx: Float, ny: Float): Boolean {
+    fun onPointerMove(nx: Float, ny: Float, pointer: Int = 0): Boolean {
+        val id = hitAt(nx, ny)?.hoverId
+        val existing = pointerTracks[pointer]
+        if (existing != null && existing.hoveredId == id && pointerTracks.keys.lastOrNull() == pointer) return false
+        val track = existing ?: PointerTrack()
+        track.hoveredId = id
+        // 把最近移动的指针移到末尾，使其成为悬停视觉代表；不改变其它指针的按下状态
+        pointerTracks.remove(pointer)
+        pointerTracks[pointer] = track
+        val changed = refreshHighlights()
+        if (changed) version += 1
+        return changed
+    }
+
+    fun onPointerDown(nx: Float, ny: Float, pointer: Int = 0): Boolean {
         val hit = hitAt(nx, ny)
-        hoveredId = hit?.hoverId
-        pressedId = hit?.hoverId
-        pressedHit = hit
+        val track = pointerTracks.remove(pointer) ?: PointerTrack()
+        track.hoveredId = hit?.hoverId
+        track.pressed = hit
+        pointerTracks[pointer] = track
+        if (hit is VirtualKeyboardHit.Key && hit.key.action == VirtualKeyboardAction.SHIFT) {
+            beginShiftHold(pointer)
+        }
+        refreshHighlights()
         version += 1
         return hit != null
     }
 
     /** 抬起指针并在同一命中项上执行动作；返回是否有按键/控件被处理。 */
-    fun onPointerUp(nx: Float, ny: Float, target: KeyboardInputTarget?): Boolean {
+    fun onPointerUp(nx: Float, ny: Float, target: KeyboardInputTarget?, pointer: Int = 0): Boolean {
         val hit = hitAt(nx, ny)
-        val pressed = pressedHit
-        pressedHit = null
-        pressedId = null
-        hoveredId = hit?.hoverId
+        val track = pointerTracks[pointer]
+        val pressed = track?.pressed
+        if (track != null) {
+            track.pressed = null
+            track.hoveredId = hit?.hoverId
+        }
         val handled = pressed != null && hit?.hoverId == pressed.hoverId
-        if (handled && pressed != null) applyHit(pressed, target)
+        if (pressed != null && hit?.hoverId == pressed.hoverId) {
+            applyHit(pressed, target, pointer)
+        } else if (shiftHoldPointer == pointer) {
+            // 按下 Shift 后滑出键面松开：取消本次握持，不触发轻点语义
+            cancelShiftHold(pointer)
+        }
+        if (track != null && track.pressed == null && track.hoveredId == null) pointerTracks.remove(pointer)
+        refreshHighlights()
         version += 1
         return handled
     }
 
     /** 切换目标窗口或收起弹窗时清理指针交互状态。 */
     fun clearInteraction() {
+        pointerTracks.clear()
         hoveredId = null
         pressedId = null
-        pressedHit = null
+        if (shiftHoldPointer != null) {
+            if (state.shifted != shiftBeforeHold) state = state.copy(shifted = shiftBeforeHold)
+            shiftHoldPointer = null
+            shiftHoldConsumed = false
+            shiftBeforeHold = false
+        }
         version += 1
     }
 
@@ -278,14 +328,19 @@ class XrKeyboardPopup(
 
     // ---- 键盘动作 ----
 
-    private fun applyHit(hit: VirtualKeyboardHit, target: KeyboardInputTarget?) {
+    private fun applyHit(hit: VirtualKeyboardHit, target: KeyboardInputTarget?, pointer: Int = 0) {
+        if (shiftHoldPointer != null &&
+            !(hit is VirtualKeyboardHit.Key && hit.key.action == VirtualKeyboardAction.SHIFT)
+        ) {
+            shiftHoldConsumed = true
+        }
         if (hit is VirtualKeyboardHit.Key && hit.key.action != VirtualKeyboardAction.TOGGLE_WINDOW_CHROME &&
             hit.key.action != VirtualKeyboardAction.ESCAPE
         ) {
             ensureImeFocus(target)
         }
         when (hit) {
-            is VirtualKeyboardHit.Key -> applyKey(hit.key, target)
+            is VirtualKeyboardHit.Key -> applyKey(hit.key, target, pointer)
             is VirtualKeyboardHit.Candidate -> {
                 ensureImeFocus(target)
                 commitCandidate(hit.index, target)
@@ -330,7 +385,7 @@ class XrKeyboardPopup(
         }
     }
 
-    private fun applyKey(key: VirtualKey, target: KeyboardInputTarget?) {
+    private fun applyKey(key: VirtualKey, target: KeyboardInputTarget?, pointer: Int = 0) {
         when (key.action) {
             VirtualKeyboardAction.CHARACTER -> handleCharacterKey(key.text, target)
             VirtualKeyboardAction.SPACE -> {
@@ -370,7 +425,7 @@ class XrKeyboardPopup(
             VirtualKeyboardAction.MOVE_DOWN -> if (isComposingState() && state.candidateExpanded) {
                 moveCandidateSelection(VirtualKeyboardMetrics.EXPANDED_COLUMNS)
             }
-            VirtualKeyboardAction.SHIFT -> handleShiftTap(target)
+            VirtualKeyboardAction.SHIFT -> applyShiftRelease(pointer, target)
             VirtualKeyboardAction.CAPS_LOCK -> state = state.copy(capsLocked = !state.capsLocked)
             VirtualKeyboardAction.SYMBOLS, VirtualKeyboardAction.SWITCH_PAGE -> {
                 if (state.page == VirtualKeyboardPage.SYMBOLS) {
@@ -413,7 +468,8 @@ class XrKeyboardPopup(
         if (key.action != VirtualKeyboardAction.SHIFT &&
             key.action != VirtualKeyboardAction.TOGGLE_SYMBOL_LOCK &&
             key.action != VirtualKeyboardAction.CAPS_LOCK &&
-            state.shifted
+            state.shifted &&
+            shiftHoldPointer == null
         ) {
             state = state.copy(shifted = false)
         }
@@ -448,7 +504,7 @@ class XrKeyboardPopup(
                 if (!state.symbolLocked) state = state.copy(page = VirtualKeyboardPage.LETTERS, shifted = false)
             }
         }
-        if (state.shifted) state = state.copy(shifted = false)
+        if (state.shifted && shiftHoldPointer == null) state = state.copy(shifted = false)
     }
 
     private fun switchLanguage(target: KeyboardInputTarget?) {
@@ -467,6 +523,42 @@ class XrKeyboardPopup(
             candidateExpanded = false,
         )
         if (next == VirtualKeyboardLanguage.CHINESE) ensureChineseInput(target)
+    }
+
+    private fun beginShiftHold(pointer: Int) {
+        if (shiftHoldPointer != null) return
+        shiftHoldPointer = pointer
+        shiftHoldConsumed = false
+        shiftBeforeHold = state.shifted
+        // 按下即临时上档，使另一指针能立刻按出大写/上档符号
+        state = state.copy(shifted = true)
+    }
+
+    private fun cancelShiftHold(pointer: Int) {
+        if (shiftHoldPointer != pointer) return
+        if (state.shifted != shiftBeforeHold) state = state.copy(shifted = shiftBeforeHold)
+        shiftHoldPointer = null
+        shiftHoldConsumed = false
+        shiftBeforeHold = false
+    }
+
+    private fun applyShiftRelease(pointer: Int, target: KeyboardInputTarget?) {
+        val holdPointer = shiftHoldPointer
+        if (holdPointer != null) {
+            if (holdPointer != pointer) return
+            val consumed = shiftHoldConsumed
+            val before = shiftBeforeHold
+            shiftHoldPointer = null
+            shiftHoldConsumed = false
+            shiftBeforeHold = false
+            if (consumed) {
+                // 握持期间已经消费过上档：松开只清理临时状态，不触发轻点切换语言/IME
+                state = state.copy(shifted = false)
+                return
+            }
+            state = state.copy(shifted = before)
+        }
+        handleShiftTap(target)
     }
 
     private fun handleShiftTap(target: KeyboardInputTarget?) {

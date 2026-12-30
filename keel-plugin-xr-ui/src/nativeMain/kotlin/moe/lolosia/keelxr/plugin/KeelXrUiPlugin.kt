@@ -798,10 +798,11 @@ class KeelXrUiPlugin : Plugin {
         var dragMaxX = -1e9f
         var dragMinY = 1e9f
         var dragMaxY = -1e9f
-        var pointerKey: String? = null
-        var pointerNx = -1f
-        var pointerNy = -1f
-        var contentPressedKey: String? = null
+        // 多点触控：按 pointer 身份分别记录各指针悬停的窗口/坐标与内容区按下状态
+        val pointerKeys = mutableMapOf<Int, String?>()
+        val pointerNx = mutableMapOf<Int, Float>()
+        val pointerNy = mutableMapOf<Int, Float>()
+        val contentPressedKeys = mutableMapOf<Int, String>()
         var wheelRegistered = false
         var wheelRevision = 0
         var wheelLastSignature = -1
@@ -832,27 +833,34 @@ class KeelXrUiPlugin : Plugin {
                         val type = event.type.toInt()
                         val key = event.key.toKString()
                         val wKey = key.ifEmpty { null }
+                        val pointer = event.pointer
                         when (type) {
                             KEEL_XR_UI_EVENT_POINTER_MOVE -> {
                                 if (gizmo != null && wKey != null && wKey == gizmoOverlayKey) {
                                     gizmo.onPointerMove(event.x, event.y)
-                                    contentPressedKey = null
+                                    contentPressedKeys.remove(pointer)
                                 } else if (wKey == KEYBOARD_OVERLAY_KEY && !keyboardChromeMode) {
-                                    keyboardPopup?.onPointerMove(event.x, event.y)
-                                    contentPressedKey = null
+                                    keyboardPopup?.onPointerMove(event.x, event.y, pointer)
+                                    contentPressedKeys.remove(pointer)
                                 } else if (wKey == WheelDefaults.WHEEL_OVERLAY_KEY) {
+                                    pointerKeys[pointer] = wKey
+                                    pointerNx[pointer] = event.x
+                                    pointerNy[pointer] = event.y
                                     wheel.onPointerMove(event.x, event.y, nowMs)
                                 } else {
                                     val capturedDrag = wKey != null && wKey == capturedKey &&
                                         windowManager.window(wKey)?.drag != null
-                                    if (wKey != pointerKey) {
-                                        if (pointerKey != null && !capturedDrag) {
-                                            windowManager.onPointerMove(null, -1f, -1f, nowMs)
+                                    if (wKey != pointerKeys[pointer]) {
+                                        val oldKey = pointerKeys[pointer]
+                                        if (oldKey != null && !capturedDrag &&
+                                            pointerKeys.none { it.key != pointer && it.value == oldKey }
+                                        ) {
+                                            windowManager.onPointerMove(null, -1f, -1f, nowMs, pointer)
                                         }
-                                        pointerKey = wKey
+                                        pointerKeys[pointer] = wKey
                                     }
-                                    pointerNx = event.x
-                                    pointerNy = event.y
+                                    pointerNx[pointer] = event.x
+                                    pointerNy[pointer] = event.y
                                     if (capturedDrag && wKey != null) {
                                         capturedMoveCount += 1
                                         if (event.wheel > 7000f) {
@@ -874,9 +882,9 @@ class KeelXrUiPlugin : Plugin {
                                         if (capturedKey != null && windowManager.window(capturedKey)?.drag != null) {
                                             fallbackMoveCount += 1
                                         }
-                                        val action = windowManager.onPointerMove(wKey, event.x, event.y, nowMs)
+                                        val action = windowManager.onPointerMove(wKey, event.x, event.y, nowMs, pointer)
                                         if (wKey != null && action == WindowPointerAction.CONTENT) {
-                                            forwardPointerMove(windowManager, wKey, event.x, event.y)
+                                            forwardPointerMove(windowManager, wKey, event.x, event.y, pointer)
                                         }
                                     }
                                 }
@@ -884,56 +892,64 @@ class KeelXrUiPlugin : Plugin {
                             KEEL_XR_UI_EVENT_POINTER_DOWN -> {
                                 if (gizmo != null && wKey != null && wKey == gizmoOverlayKey) {
                                     gizmo.onPointerDown(event.x, event.y, nowMs)
-                                    contentPressedKey = null
+                                    contentPressedKeys.remove(pointer)
                                 } else if (wKey == KEYBOARD_OVERLAY_KEY && !keyboardChromeMode) {
-                                    keyboardPopup?.onPointerDown(event.x, event.y)
-                                    contentPressedKey = null
+                                    keyboardPopup?.onPointerDown(event.x, event.y, pointer)
+                                    contentPressedKeys.remove(pointer)
                                 } else if (wKey == WheelDefaults.WHEEL_OVERLAY_KEY) {
+                                    pointerKeys[pointer] = wKey
+                                    pointerNx[pointer] = event.x
+                                    pointerNy[pointer] = event.y
                                     wheel.onPointerDown(event.x, event.y, nowMs)
-                                    contentPressedKey = null
+                                    contentPressedKeys.remove(pointer)
                                 } else if (wKey == null) {
-                                    windowManager.onOutsidePointerDown(nowMs)
-                                    contentPressedKey = null
+                                    windowManager.onOutsidePointerDown(nowMs, pointer)
+                                    contentPressedKeys.remove(pointer)
                                 } else {
-                                    if (wKey != pointerKey) {
-                                        if (pointerKey != null) windowManager.onPointerMove(null, -1f, -1f, nowMs)
-                                        pointerKey = wKey
+                                    if (wKey != pointerKeys[pointer]) {
+                                        val oldKey = pointerKeys[pointer]
+                                        if (oldKey != null &&
+                                            pointerKeys.none { it.key != pointer && it.value == oldKey }
+                                        ) {
+                                            windowManager.onPointerMove(null, -1f, -1f, nowMs, pointer)
+                                        }
+                                        pointerKeys[pointer] = wKey
                                     }
-                                    pointerNx = event.x
-                                    pointerNy = event.y
-                                    val action = windowManager.onPointerDown(wKey, event.x, event.y, nowMs)
+                                    pointerNx[pointer] = event.x
+                                    pointerNy[pointer] = event.y
+                                    val action = windowManager.onPointerDown(wKey, event.x, event.y, nowMs, pointer)
                                     if (action == WindowPointerAction.CONTENT) {
-                                        contentPressedKey = wKey
-                                        forwardPointerDown(windowManager, wKey, event.x, event.y, event.button)
+                                        contentPressedKeys[pointer] = wKey
+                                        forwardPointerDown(windowManager, wKey, event.x, event.y, event.button, pointer)
                                     } else {
-                                        contentPressedKey = null
+                                        contentPressedKeys.remove(pointer)
                                     }
                                 }
                             }
                             KEEL_XR_UI_EVENT_POINTER_UP -> {
                                 if (gizmo != null && wKey != null && wKey == gizmoOverlayKey) {
                                     gizmo.onPointerUp(nowMs)
-                                    contentPressedKey = null
+                                    contentPressedKeys.remove(pointer)
                                 } else if (wKey == KEYBOARD_OVERLAY_KEY && !keyboardChromeMode) {
                                     val target = keyboardTargetFor(keyboardTargetKey)
-                                    val handled = keyboardPopup?.onPointerUp(event.x, event.y, target) ?: false
-                                    if (handled) Log.info("虚拟键盘弹窗按键已触发（目标窗口=$keyboardTargetKey）")
-                                    contentPressedKey = null
+                                    val handled = keyboardPopup?.onPointerUp(event.x, event.y, target, pointer) ?: false
+                                    if (handled) Log.info("虚拟键盘弹窗按键已触发（目标窗口=$keyboardTargetKey pointer=$pointer）")
+                                    contentPressedKeys.remove(pointer)
                                 } else if (wKey == WheelDefaults.WHEEL_OVERLAY_KEY) {
-                                    contentPressedKey = null
+                                    contentPressedKeys.remove(pointer)
                                 } else if (wKey == null) {
-                                    contentPressedKey = null
-                                    windowManager.onOutsidePointerUp(nowMs)
-                                    pointerKey = null
+                                    contentPressedKeys.remove(pointer)
+                                    windowManager.onOutsidePointerUp(nowMs, pointer)
+                                    pointerKeys.remove(pointer)
                                 } else {
-                                    pointerNx = event.x
-                                    pointerNy = event.y
-                                    if (contentPressedKey == wKey) {
-                                        forwardPointerUp(windowManager, wKey, event.x, event.y, event.button)
-                                        windowManager.onPointerUp(wKey, event.x, event.y, nowMs)
-                                        contentPressedKey = null
+                                    pointerNx[pointer] = event.x
+                                    pointerNy[pointer] = event.y
+                                    val pressedKey = contentPressedKeys.remove(pointer)
+                                    if (pressedKey == wKey) {
+                                        forwardPointerUp(windowManager, wKey, event.x, event.y, event.button, pointer)
+                                        windowManager.onPointerUp(wKey, event.x, event.y, nowMs, pointer)
                                     } else {
-                                        windowManager.onPointerUp(wKey, event.x, event.y, nowMs)
+                                        windowManager.onPointerUp(wKey, event.x, event.y, nowMs, pointer)
                                     }
                                 }
                             }
@@ -948,8 +964,15 @@ class KeelXrUiPlugin : Plugin {
                                 }
                             }
                             KEEL_XR_UI_EVENT_WHEEL -> {
-                                if (wKey != null && wKey == pointerKey && windowManager.canRouteContent(wKey)) {
-                                    forwardPointerWheel(windowManager, wKey, pointerNx, pointerNy, event.wheel)
+                                val wheelPointer = pointerKeys.entries.firstOrNull { it.value == wKey }?.key ?: pointer
+                                if (wKey != null && windowManager.canRouteContent(wKey)) {
+                                    forwardPointerWheel(
+                                        windowManager,
+                                        wKey,
+                                        pointerNx[wheelPointer] ?: -1f,
+                                        pointerNy[wheelPointer] ?: -1f,
+                                        event.wheel,
+                                    )
                                 }
                             }
                             KEEL_XR_UI_EVENT_KEY_CHAR,
@@ -1231,7 +1254,7 @@ class KeelXrUiPlugin : Plugin {
                     wheelLastSignature = -1
                     api.uiSetWheelActive(false, -1)
                     api.windowUnregister(WheelDefaults.WHEEL_OVERLAY_KEY)
-                    pointerKey = null
+                    pointerKeys.clear()
                 }
 
                 // 坐标轴 Gizmo（系统级 3D Surface）：仅操作态且窗口开启坐标轴时注册/渲染；
@@ -1305,7 +1328,7 @@ class KeelXrUiPlugin : Plugin {
                     gizmoRevision = 0
                     gizmoLastSignature = -1
                     gizmoLastPose = null
-                    pointerKey = null
+                    pointerKeys.clear()
                 }
 
                 // 合成并提交每个窗口的 DisplayList（宿主窗口走 UiRuntime；外部窗口走拥有者提交的 KXDL 内容帧）
@@ -2085,11 +2108,11 @@ class KeelXrUiPlugin : Plugin {
         return cx to cy
     }
 
-    private fun forwardPointerMove(windowManager: WindowManager, key: String, nx: Float, ny: Float) {
+    private fun forwardPointerMove(windowManager: WindowManager, key: String, nx: Float, ny: Float, pointer: Int = 0) {
         val entry = windowManager.window(key) ?: return
         if (key == KEYBOARD_OVERLAY_KEY) {
             val (cx, cy) = contentNormalizedPoint(entry, nx, ny)
-            keyboardPopupRef?.onPointerMove(cx, cy)
+            keyboardPopupRef?.onPointerMove(cx, cy, pointer)
             return
         }
         val pw = windows[key]
@@ -2102,14 +2125,21 @@ class KeelXrUiPlugin : Plugin {
             pw.runtime.resize(layout.content.width, layout.content.height)
         }
         val (cx, cy) = contentPoint(entry, nx, ny)
-        pw.runtime.onPointerMove(cx, cy)
+        pw.runtime.onPointerMove(cx, cy, pointer)
     }
 
-    private fun forwardPointerDown(windowManager: WindowManager, key: String, nx: Float, ny: Float, button: Int) {
+    private fun forwardPointerDown(
+        windowManager: WindowManager,
+        key: String,
+        nx: Float,
+        ny: Float,
+        button: Int,
+        pointer: Int = 0,
+    ) {
         val entry = windowManager.window(key) ?: return
         if (key == KEYBOARD_OVERLAY_KEY) {
             val (cx, cy) = contentNormalizedPoint(entry, nx, ny)
-            keyboardPopupRef?.onPointerDown(cx, cy)
+            keyboardPopupRef?.onPointerDown(cx, cy, pointer)
             return
         }
         val pw = windows[key]
@@ -2122,15 +2152,22 @@ class KeelXrUiPlugin : Plugin {
             pw.runtime.resize(layout.content.width, layout.content.height)
         }
         val (cx, cy) = contentPoint(entry, nx, ny)
-        pw.runtime.onPointerDown(cx, cy, button)
+        pw.runtime.onPointerDown(cx, cy, button, pointer)
     }
 
-    private fun forwardPointerUp(windowManager: WindowManager, key: String, nx: Float, ny: Float, button: Int) {
+    private fun forwardPointerUp(
+        windowManager: WindowManager,
+        key: String,
+        nx: Float,
+        ny: Float,
+        button: Int,
+        pointer: Int = 0,
+    ) {
         val entry = windowManager.window(key) ?: return
         if (key == KEYBOARD_OVERLAY_KEY) {
             val (cx, cy) = contentNormalizedPoint(entry, nx, ny)
             val target = keyboardTargetFor(keyboardTargetKeyRef)
-            val handled = keyboardPopupRef?.onPointerUp(cx, cy, target) ?: false
+            val handled = keyboardPopupRef?.onPointerUp(cx, cy, target, pointer) ?: false
             if (handled) Log.info("虚拟键盘弹窗按键已触发（目标窗口=$keyboardTargetKeyRef）")
             return
         }
@@ -2140,7 +2177,7 @@ class KeelXrUiPlugin : Plugin {
             return
         }
         val (cx, cy) = contentPoint(entry, nx, ny)
-        pw.runtime.onPointerUp(cx, cy, button)
+        pw.runtime.onPointerUp(cx, cy, button, pointer)
     }
 
     private fun forwardPointerWheel(windowManager: WindowManager, key: String, nx: Float, ny: Float, delta: Float) {
